@@ -1,0 +1,433 @@
+package com.linas.zxys.ui.search
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowBackIosNew
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linas.zxys.data.AggResult
+import com.linas.zxys.data.SearchFilter
+import com.linas.zxys.data.VodClient
+import com.linas.zxys.data.VodItem
+import com.linas.zxys.data.VodSource
+import com.linas.zxys.theme.ZxTheme
+import com.linas.zxys.ui.LocalApp
+import com.linas.zxys.ui.Route
+import com.linas.zxys.ui.kit.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val ALL = "\u0000全部结果"
+
+/**
+ * 搜索：聚合搜索流式出结果（12.48，每源 15 秒封顶）、精准过滤（全部结果 = exactMatches / 按源）。
+ * 电视：OK 式三栏（历史 / 字母格子 / 建议），字母提交走 resolveSubmit（纯字母先转中文片名，转不了停在输入页提示）。
+ * 手机 / 电脑：系统输入法直接打中文，原样搜。
+ */
+@Composable
+fun SearchScreen(route: Route.Search) {
+    val app = LocalApp.current
+    val layout = LocalZxLayout.current
+    val tv = layout.tv
+    val keypad = layout.isTvDevice
+    val c = ZxTheme.colors
+    val scope = rememberCoroutineScope()
+
+    var query by remember { mutableStateOf(route.prefill) }
+    var searched by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<AggResult>>(emptyList()) }
+    var errors by remember { mutableStateOf<List<String>>(emptyList()) }
+    var history by remember { mutableStateOf(app.stores.loadSearchHistory()) }
+    var hot by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pool by remember { mutableStateOf((app.vod.homeItems + app.vod.items).map { it.name }.distinct()) }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var hint by remember { mutableStateOf("") }
+    var job by remember { mutableStateOf<Job?>(null) }
+    val sources = remember { app.stores.loadVodSources().filter { it.enabled } }
+
+    fun stopSearch() {
+        job?.cancel()
+        searching = false
+    }
+
+    fun doSearch(term: String) {
+        val t = term.trim()
+        if (t.isBlank()) return
+        query = t
+        hint = ""
+        app.stores.recordSearchHistory(t)
+        history = app.stores.loadSearchHistory()
+        searched = true
+        results = emptyList()
+        errors = emptyList()
+        job?.cancel()
+        val targets = SearchFilter.searchTargets(sources, app.stores.loadAggSearch(), app.stores.loadLastVod().first)
+            .filter { app.repo.isRunnable(it) }
+        if (targets.isEmpty()) {
+            errors = listOf("没有可搜索的源（去设置导入配置，或在源管理里打开“参与搜索”）")
+            return
+        }
+        searching = true
+        job = scope.launch {
+            try {
+                app.repo.searchAll(t, targets) { r, e ->
+                    results = r
+                    errors = e
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            } finally {
+                searching = false
+                // 12.51：搜过的片名进词池，下次打首字母就能建议出来
+                pool = (pool + results.map { it.name }).distinct()
+            }
+        }
+    }
+
+    fun submit() {
+        val q = query.trim()
+        if (q.isBlank()) return
+        // 12.48/12.51：TV 字母格子 → 纯字母先转中文片名；转不了停在输入页提示点建议词
+        val term = SearchFilter.resolveSubmit(q, keypad, SearchFilter.candidatePool(pool, hot, history))
+        if (term == null) hint = "没找到“$q”对应的中文片名，点右边的建议词按中文搜" else doSearch(term)
+    }
+
+    // 进页：预填（海报 / 收藏跳过来）直接搜；拉热搜 + 各源首屏片名进词池（整体 5 秒封顶）
+    LaunchedEffect(Unit) {
+        if (route.prefill.isNotBlank()) doSearch(route.prefill)
+        launch { hot = try { VodClient.hotSearchTerms() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() } }
+        launch {
+            val union = withTimeoutOrNull(5_000) {
+                app.repo.browsableSources().filter { app.repo.isRunnable(it) }.map { s ->
+                    async { try { app.repo.browse(s, "", 1).getOrNull()?.map { it.name } ?: emptyList() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() } }
+                }.awaitAll().flatten()
+            } ?: emptyList()
+            pool = (pool + union).distinct()
+        }
+    }
+    // 建议：本地拼音首字母匹配，300ms 防抖后拉联想
+    val candidate = remember(pool, hot, history) { SearchFilter.candidatePool(pool, hot, history) }
+    LaunchedEffect(query, candidate, searched) {
+        if (searched) return@LaunchedEffect
+        val local = SearchFilter.localMatches(query, candidate)
+        suggestions = local
+        if (query.isBlank()) return@LaunchedEffect
+        delay(300)
+        val remote = try { VodClient.suggestTitles(query).titles } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        suggestions = SearchFilter.mergeSuggestions(local, remote)
+    }
+    // 12.23：结果页按返回先回输入
+    ZxBackHandler(enabled = searched) { stopSearch(); searched = false }
+    DisposableEffect(Unit) { onDispose { job?.cancel() } }
+
+    val openItem: (AggResult, VodItem) -> Unit = { agg, item ->
+        val src = SearchFilter.findSourceFor(item, sources)
+        if (src == null) app.toast("找不到这个结果的源")
+        else if (!app.repo.isRunnable(src)) app.toast("${src.name}：${app.repo.spider.unavailableReason}")
+        else app.push(Route.Detail(src, item, agg.items))
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(c.bg)
+            .then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
+            .padding(top = if (tv) 44.dp else 4.dp)
+    ) {
+        // ---- 顶栏：返回 + 搜索框 ----
+        Row(Modifier.fillMaxWidth().padding(horizontal = if (tv) 96.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() })
+            Spacer(Modifier.width(if (tv) 24.dp else 10.dp))
+            SearchField(query, editable = !keypad, tv = tv, modifier = Modifier.weight(1f), autoFocus = !keypad && route.prefill.isBlank(),
+                onChange = { query = it; if (searched) { stopSearch(); searched = false } },
+                onSubmit = { submit() },
+                onClickWhenKeypad = { query = ""; searched = false; stopSearch() })
+            if (!keypad) {
+                Spacer(Modifier.width(if (tv) 20.dp else 10.dp))
+                ZxButton("搜索", Icons.Outlined.Search, primary = true, onClick = { submit() })
+            }
+        }
+        if (hint.isNotBlank() && !searched) Text(hint, color = c.accent, fontSize = if (tv) 17.sp else 13.sp, modifier = Modifier.padding(horizontal = if (tv) 96.dp else 18.dp, vertical = 10.dp))
+        Spacer(Modifier.height(if (tv) 24.dp else 8.dp))
+
+        if (!searched) {
+            if (keypad) {
+                TvInputArea(
+                    query, history, suggestions, Modifier.weight(1f),
+                    onKey = { k -> if (query.length < 20) query += k },
+                    onDelete = { if (query.isNotEmpty()) query = query.dropLast(1) },
+                    onClear = { query = "" },
+                    onSubmit = { submit() },
+                    onPick = { doSearch(it) },
+                    onDeleteHistory = { app.stores.saveSearchHistory(history - it); history = app.stores.loadSearchHistory() },
+                )
+            } else {
+                Column(Modifier.weight(1f).padding(horizontal = if (tv) 96.dp else 18.dp)) {
+                    if (history.isNotEmpty()) {
+                        SectionTitle("搜索历史", "", trailing = {
+                            Text("清空", color = c.text3, fontSize = if (tv) 16.sp else 13.sp,
+                                modifier = Modifier.zxFocusable(RoundedCornerShape(8.dp), { app.stores.saveSearchHistory(emptyList()); history = emptyList() }, glow = false))
+                        })
+                        Spacer(Modifier.height(12.dp))
+                        FlowChips(history) { doSearch(it) }
+                        Spacer(Modifier.height(if (tv) 28.dp else 18.dp))
+                    }
+                    if (suggestions.isNotEmpty()) {
+                        SectionTitle(if (query.isBlank()) "大家在搜" else "建议")
+                        Spacer(Modifier.height(12.dp))
+                        FlowChips(suggestions) { doSearch(it) }
+                    }
+                }
+            }
+        } else {
+            Results(query, searching, results, errors, tv, Modifier.weight(1f), openItem)
+        }
+    }
+}
+
+@Composable
+private fun FlowChips(items: List<String>, onPick: (String) -> Unit) {
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items.forEach { ZxChip(it, false, { onPick(it) }) }
+    }
+}
+
+@Composable
+private fun SearchField(
+    value: String, editable: Boolean, tv: Boolean, modifier: Modifier, autoFocus: Boolean,
+    onChange: (String) -> Unit, onSubmit: () -> Unit, onClickWhenKeypad: () -> Unit,
+) {
+    val c = ZxTheme.colors
+    val shape = RoundedCornerShape(50)
+    val fr = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        modifier.height(if (tv) 64.dp else 44.dp).clip(shape).background(c.surface2)
+            .border(if (focused) 2.dp else 1.dp, if (focused) c.accent else c.line, shape)
+            .then(if (!editable) Modifier.zxFocusable(shape, onClickWhenKeypad, 1.02f, glow = false) else Modifier)
+            .padding(horizontal = if (tv) 26.dp else 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Outlined.Search, null, tint = c.text3, modifier = Modifier.size(if (tv) 26.dp else 18.dp))
+        Spacer(Modifier.width(12.dp))
+        if (editable) {
+            BasicTextField(
+                value, onChange, singleLine = true,
+                textStyle = TextStyle(color = c.text, fontSize = if (tv) 22.sp else 16.sp, fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily),
+                cursorBrush = SolidColor(c.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                modifier = Modifier.weight(1f).focusRequester(fr).onFocusChanged { focused = it.isFocused },
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) Text("片名 / 演员", color = c.text3, fontSize = if (tv) 22.sp else 16.sp)
+                        inner()
+                    }
+                }
+            )
+            if (autoFocus) LaunchedEffect(Unit) { delay(150); runCatching { fr.requestFocus() } }
+        } else {
+            Text(
+                value.ifBlank { "用下面的字母格子输片名首字母" }, color = if (value.isBlank()) c.text3 else c.text,
+                fontSize = if (tv) 24.sp else 16.sp, fontWeight = if (value.isBlank()) FontWeight.Normal else FontWeight.Bold, letterSpacing = 2.sp
+            )
+        }
+    }
+}
+
+/** TV 输入区：左 历史、中 字母格子（6×6：A–Z + 0–9，删除/搜索/清空）、右 建议（两列）。 */
+@Composable
+private fun TvInputArea(
+    query: String, history: List<String>, suggestions: List<String>, modifier: Modifier,
+    onKey: (String) -> Unit, onDelete: () -> Unit, onClear: () -> Unit, onSubmit: () -> Unit,
+    onPick: (String) -> Unit, onDeleteHistory: (String) -> Unit,
+) {
+    val c = ZxTheme.colors
+    val firstKey = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(120); runCatching { firstKey.requestFocus() } }
+    Row(modifier.fillMaxWidth().padding(horizontal = 96.dp), horizontalArrangement = Arrangement.spacedBy(48.dp)) {
+        // 历史
+        Column(Modifier.weight(0.8f).fillMaxHeight()) {
+            Text("搜索历史", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(14.dp))
+            if (history.isEmpty()) Text("还没有搜过", color = c.text3, fontSize = 16.sp)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(history.take(12)) { _, h ->
+                    val shape = RoundedCornerShape(12.dp)
+                    Text(
+                        h, color = c.text, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().zxFocusable(shape, { onPick(h) }, 1.04f, glow = false, onLongClick = { onDeleteHistory(h) })
+                            .clip(shape).background(c.surface).padding(horizontal = 18.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+        // 字母格子
+        Column(Modifier.weight(1.15f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val keys = ('A'..'Z').map { it.toString() } + ('0'..'9').map { it.toString() }
+            for (row in 0 until 6) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (col in 0 until 6) {
+                        val k = keys[row * 6 + col]
+                        KeyCap(k, Modifier.weight(1f), if (row == 0 && col == 0) firstKey else null) { onKey(k) }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
+                KeyCap("删除", Modifier.weight(1f)) { onDelete() }
+                KeyCap("清空", Modifier.weight(1f)) { onClear() }
+                KeyCap("搜索", Modifier.weight(1.4f), gold = true) { onSubmit() }
+            }
+            Text("输片名首字母，右边点建议词按中文名搜", color = c.text3, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        // 建议
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Text(if (query.isBlank()) "热门" else "建议", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(14.dp))
+            LazyVerticalGrid(GridCells.Fixed(2), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                itemsIndexed(suggestions) { _, s ->
+                    val shape = RoundedCornerShape(12.dp)
+                    Text(
+                        s, color = c.text, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.zxFocusable(shape, { onPick(s) }, 1.05f, glow = false).clip(shape).background(c.surface).padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyCap(label: String, modifier: Modifier, fr: FocusRequester? = null, gold: Boolean = false, onClick: () -> Unit) {
+    val c = ZxTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier.height(58.dp).zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, fr).clip(shape)
+            .then(if (gold) Modifier.background(c.accentGradient) else Modifier.background(c.surface).border(1.dp, c.line, shape)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (gold) c.accentInk else c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 结果：左列源（全部结果 + 各源，光标到了就切）+ 右侧海报格子；手机顶部源筛选 chip + 3 列格子。 */
+@Composable
+private fun Results(
+    query: String, searching: Boolean, results: List<AggResult>, errors: List<String>, tv: Boolean, modifier: Modifier,
+    open: (AggResult, VodItem) -> Unit,
+) {
+    val c = ZxTheme.colors
+    val exact = remember(results, query) { SearchFilter.exactMatches(results, query) }
+    val names = remember(results, exact) {
+        val ns = results.flatMap { it.items }.map { it.sourceName }.distinct()
+        if (exact.isNotEmpty()) listOf(ALL) + ns else ns
+    }
+    var picked by remember { mutableStateOf<String?>(null) }
+    val sel = picked?.takeIf { it in names } ?: names.firstOrNull()
+    val shown = remember(results, sel, exact) {
+        when (sel) {
+            null -> emptyList()
+            ALL -> exact
+            else -> SearchFilter.resultsOfSource(results, sel)
+        }
+    }
+    Column(modifier.fillMaxWidth()) {
+        if (searching) Row(Modifier.padding(horizontal = if (tv) 96.dp else 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(if (tv) 22.dp else 16.dp))
+            Text("正在搜索…已出 ${results.size} 部", color = c.text3, fontSize = if (tv) 17.sp else 13.sp, modifier = Modifier.padding(start = 12.dp))
+        }
+        if (results.isEmpty()) {
+            if (!searching) EmptyHint("没搜到相关影片", Modifier.fillMaxWidth().weight(1f), errors.take(8).joinToString("\n"))
+            return@Column
+        }
+        fun label(n: String) = if (n == ALL) "全部结果" else n
+        fun count(n: String) = if (n == ALL) exact.size else results.count { r -> r.items.any { it.sourceName == n } }
+        if (tv) {
+            val grid = rememberLazyGridState()
+            LaunchedEffect(sel) { runCatching { grid.scrollToItem(0) } }
+            Row(Modifier.weight(1f).padding(start = 96.dp, end = 96.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+                LazyColumn(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(names, key = { _, n -> n }) { _, n ->
+                        val s = n == sel
+                        val shape = RoundedCornerShape(14.dp)
+                        Row(
+                            Modifier.fillMaxWidth().zxFocusable(shape, { picked = n }, 1.04f, glow = false, onHighlight = { if (it) picked = n })
+                                .clip(shape).background(if (s) c.text else c.surface).padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(label(n), color = if (s) c.bg else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("${count(n)} 部", color = if (s) c.bg.copy(alpha = 0.6f) else c.text3, fontSize = 15.sp)
+                        }
+                    }
+                }
+                ResultGrid(shown, sel == ALL, GridCells.Fixed(5), grid, Modifier.weight(1f), open)
+            }
+        } else {
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                itemsIndexed(names, key = { _, n -> n }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
+            }
+            ResultGrid(shown, sel == ALL, GridCells.Adaptive(104.dp), rememberLazyGridState(), Modifier.weight(1f).padding(horizontal = 16.dp), open)
+        }
+    }
+}
+
+@Composable
+private fun ResultGrid(
+    shown: List<Pair<AggResult, VodItem>>, allMode: Boolean, cells: GridCells,
+    state: androidx.compose.foundation.lazy.grid.LazyGridState, modifier: Modifier, open: (AggResult, VodItem) -> Unit,
+) {
+    val tv = LocalZxLayout.current.tv
+    LazyVerticalGrid(
+        cells, modifier, state = state,
+        contentPadding = PaddingValues(top = 8.dp, bottom = 60.dp, start = 6.dp, end = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),
+    ) {
+        itemsIndexed(shown, key = { i, (_, it) -> "$i:${it.sourceId}:${it.sourceName}:${it.id}" }) { _, (agg, it) ->
+            PosterCard(
+                it.name,
+                if (allMode) it.sourceName else if (agg.items.size > 1) "共 ${agg.items.size} 个源" else it.remarks,
+                it.pic.ifBlank { agg.pic }, it.remarks, Dp.Unspecified, onClick = { open(agg, it) }
+            )
+        }
+    }
+}
+
+@Suppress("unused")
+private fun unusedSource(s: VodSource) = s

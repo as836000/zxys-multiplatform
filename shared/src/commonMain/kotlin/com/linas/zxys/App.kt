@@ -2,156 +2,96 @@ package com.linas.zxys
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import com.linas.zxys.model.Vod
+import coil3.ImageLoader
+import coil3.compose.setSingletonImageLoaderFactory
+import coil3.network.ktor3.KtorNetworkFetcherFactory
+import coil3.request.crossfade
 import com.linas.zxys.platform.PlatformBackHandler
 import com.linas.zxys.theme.ZxTheme
+import com.linas.zxys.theme.ZxUiPrefs
 import com.linas.zxys.theme.ZxysTheme
-import com.linas.zxys.ui.*
-
-enum class Tab(val label: String, val icon: ImageVector) {
-    Vod("影视", Icons.Filled.Movie),
-    Live("直播", Icons.Filled.LiveTv),
-    Cast("投屏", Icons.Filled.Cast),
-    Toolbox("工具箱", Icons.Filled.Build),
-    Settings("设置", Icons.Filled.Settings),
-}
-
-sealed interface Route {
-    data class Detail(val vod: Vod) : Route
-    data class Player(val vod: Vod) : Route
-}
+import com.linas.zxys.ui.AppModel
+import com.linas.zxys.ui.LocalApp
+import com.linas.zxys.ui.Route
+import com.linas.zxys.ui.detail.DetailScreen
+import com.linas.zxys.ui.home.MainScreen
+import com.linas.zxys.ui.kit.*
+import com.linas.zxys.ui.player.PlayerScreen
+import com.linas.zxys.ui.search.SearchScreen
+import com.linas.zxys.ui.settings.SettingsScreen
+import com.linas.zxys.ui.settings.SourcesScreen
 
 /**
  * 四端共用入口。
- * @param isTv 安卓 TV（leanback）传 true：强制侧边导航 + 大尺寸 + 首个海报自动获得焦点。
+ * @param isTv 安卓 TV（leanback）传 true：TV 版式 + 遥控焦点；桌面/平板宽屏也用 TV 版式（鼠标悬停 = 焦点）。
  */
 @Composable
 fun App(isTv: Boolean = false) {
-    ZxysTheme {
-        var tab by remember { mutableStateOf(Tab.Vod) }
-        val stack = remember { mutableStateListOf<Route>() }
-        val back: () -> Unit = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
-        PlatformBackHandler(enabled = stack.isNotEmpty(), onBack = back)
+    setSingletonImageLoaderFactory { ctx ->
+        ImageLoader.Builder(ctx)
+            .components { add(KtorNetworkFetcherFactory()) }
+            .crossfade(true)
+            .build()
+    }
+    val scope = rememberCoroutineScope()
+    val toaster = remember { Toaster(scope) }
+    val app = remember { AppModel(isTv, scope, toaster) }
+    AppRoot(app)
+}
 
-        BoxWithConstraints(
-            Modifier
-                .fillMaxSize()
-                .background(ZxTheme.colors.bg)
-                .onPreviewKeyEvent {
-                    // 桌面 Esc 返回（安卓返回键交给 PlatformBackHandler）
-                    if (it.type == KeyEventType.KeyUp && it.key == Key.Escape && stack.isNotEmpty()) {
-                        back(); true
-                    } else false
+/** 根：主题 + 设计稿坐标缩放 + 页面栈 + 返回键 + 顶部提示。截图测试直接调它。 */
+@Composable
+fun AppRoot(app: AppModel) {
+    val back = remember { BackDispatcher() }
+    ZxysTheme(ZxUiPrefs(focusOutline = app.focusOutline)) {
+        CompositionLocalProvider(LocalApp provides app, LocalBack provides back, LocalToaster provides app.toaster) {
+            PlatformBackHandler(enabled = back.active) { back.dispatch() }
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .background(ZxTheme.colors.bg)
+                    .onPreviewKeyEvent {
+                        // 桌面 Esc = 返回（安卓返回键 / 遥控返回走 PlatformBackHandler）
+                        if (it.type == KeyEventType.KeyUp && it.key == Key.Escape) back.dispatch() else false
+                    }
+            ) {
+                val tvLayout = app.isTv || maxWidth >= 840.dp
+                // TV：整屏按 1920 设计稿坐标（效果图的 px 即 dp）；桌面/平板宽屏按 1600 设计宽缩放；手机不缩放。
+                val factor = when {
+                    app.isTv -> maxWidth.value / 1920f
+                    tvLayout -> (maxWidth.value / 1600f).coerceIn(0.62f, 1.25f)
+                    else -> 1f
                 }
-        ) {
-            val wide = isTv || maxWidth >= 840.dp
-            when (val top = stack.lastOrNull()) {
-                is Route.Detail -> DetailScreen(top.vod, wide, onPlay = { stack.add(Route.Player(top.vod)) }, onBack = back)
-                is Route.Player -> PlayerScreen(top.vod, onBack = back)
-                null -> Shell(tab, wide, onTab = { tab = it }) {
-                    TabContent(tab, wide) { stack.add(Route.Detail(it)) }
+                val base = LocalDensity.current
+                val density = if (factor == 1f) base else Density(base.density * factor, fontScale = 1f)
+                CompositionLocalProvider(
+                    LocalDensity provides density,
+                    LocalZxLayout provides ZxLayout(tv = tvLayout, isTvDevice = app.isTv),
+                ) {
+                    ZxBackHandler(enabled = app.stack.size > 1) { app.pop() }
+                    Box(Modifier.fillMaxSize()) {
+                        when (val top = app.stack.last()) {
+                            Route.Main -> MainScreen()
+                            is Route.Search -> key(top) { SearchScreen(top) }
+                            is Route.Detail -> key(top) { DetailScreen(top) }
+                            is Route.Player -> key(top) { PlayerScreen(top.args) }
+                            Route.Settings -> SettingsScreen(standalone = true)
+                            Route.Sources -> SourcesScreen()
+                        }
+                        TopPill(
+                            app.toaster.message,
+                            Modifier.align(Alignment.TopCenter).padding(top = if (tvLayout) 40.dp else 56.dp)
+                        )
+                    }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun TabContent(tab: Tab, wide: Boolean, onOpen: (Vod) -> Unit) = when (tab) {
-    Tab.Vod -> HomeScreen(wide, onOpen)
-    Tab.Live -> PlaceholderScreen("直播", "m3u / txt 直播源 + EPG —— 第二期", Icons.Filled.LiveTv)
-    Tab.Cast -> PlaceholderScreen("投屏", "ZXYS Cast（mDNS _zxys._tcp · 端口 9958）—— 第四期", Icons.Filled.Cast)
-    Tab.Toolbox -> PlaceholderScreen("电视工具箱", "ADB 装软件 / 遥控 / 截图 —— 第四期", Icons.Filled.Build)
-    Tab.Settings -> SettingsScreen()
-}
-
-/** 窄屏（手机）底部导航；宽屏（平板/电脑/TV）左侧导航。 */
-@Composable
-private fun Shell(tab: Tab, wide: Boolean, onTab: (Tab) -> Unit, content: @Composable () -> Unit) {
-    if (wide) {
-        Row(Modifier.fillMaxSize()) {
-            SideNav(tab, onTab)
-            Box(Modifier.weight(1f).fillMaxHeight()) { content() }
-        }
-    } else {
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)) { content() }
-            BottomNav(tab, onTab)
-        }
-    }
-}
-
-@Composable
-private fun Logo() {
-    val c = ZxTheme.colors
-    Row {
-        Text("ZX", color = c.text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-        Text("YS", color = c.accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-    }
-}
-
-@Composable
-private fun SideNav(tab: Tab, onTab: (Tab) -> Unit) {
-    val c = ZxTheme.colors
-    Column(
-        Modifier.fillMaxHeight().width(168.dp).background(c.bg2).padding(vertical = 32.dp, horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(Modifier.padding(start = 12.dp, bottom = 24.dp)) { Logo() }
-        Tab.entries.forEach { t -> NavItem(t, t == tab, horizontal = true) { onTab(t) } }
-    }
-}
-
-@Composable
-private fun BottomNav(tab: Tab, onTab: (Tab) -> Unit) {
-    val c = ZxTheme.colors
-    Row(
-        Modifier.fillMaxWidth().background(c.bg2).windowInsetsPadding(WindowInsets.navigationBars).padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-    ) {
-        Tab.entries.forEach { t -> NavItem(t, t == tab, horizontal = false, modifier = Modifier.weight(1f)) { onTab(t) } }
-    }
-}
-
-@Composable
-private fun NavItem(t: Tab, selected: Boolean, horizontal: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val c = ZxTheme.colors
-    val shape = RoundedCornerShape(50)
-    val fg = if (selected) c.accent else c.text2
-    val inner = Modifier
-        .zxFocusable(shape, onClick, focusScale = 1.06f)
-        .clip(shape)
-        .background(if (selected && horizontal) c.surface2 else androidx.compose.ui.graphics.Color.Transparent)
-    if (horizontal) {
-        Row(
-            modifier.fillMaxWidth().then(inner).padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(t.icon, null, tint = fg, modifier = Modifier.size(22.dp))
-            Text(t.label, color = if (selected) c.text else c.text2, style = MaterialTheme.typography.titleMedium)
-        }
-    } else {
-        Column(
-            modifier.then(inner).padding(vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(t.icon, null, tint = fg, modifier = Modifier.size(22.dp))
-            Text(t.label, color = fg, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

@@ -31,6 +31,10 @@ kotlin {
             implementation(compose.material3)
             implementation(compose.materialIconsExtended)
             implementation(compose.ui)
+            // 2b：内置字体（Noto Sans SC 子集）走 compose resources；海报 Coil 3
+            implementation(compose.components.resources)
+            implementation(libs.coil.compose)
+            implementation(libs.coil.network.ktor3)
             implementation(libs.kotlinx.coroutines.core)
             // 2a 数据层：org.json→kotlinx.serialization，HttpURLConnection→Ktor，文件→okio
             api(libs.kotlinx.serialization.json)
@@ -64,6 +68,8 @@ kotlin {
                 implementation(libs.slf4j.api)
                 implementation(libs.smbj)
                 implementation(libs.sardine.android)
+                // 扫码推送导入的二维码（旧版 ScanPushScreen 同款）
+                implementation(libs.zxing.core)
             }
         }
         val desktopMain by getting {
@@ -72,12 +78,19 @@ kotlin {
                 implementation(compose.desktop.common)
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.ktor.client.okhttp)
+                implementation(libs.zxing.core)
             }
         }
         iosMain.dependencies {
             implementation(libs.ktor.client.darwin)
         }
     }
+}
+
+compose.resources {
+    publicResClass = true
+    packageOfResClass = "com.linas.zxys.res"
+    generateResClass = always
 }
 
 android {

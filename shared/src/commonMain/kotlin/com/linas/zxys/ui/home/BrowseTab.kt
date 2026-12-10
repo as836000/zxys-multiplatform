@@ -1,0 +1,142 @@
+package com.linas.zxys.ui.home
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linas.zxys.data.FavoriteLive
+import com.linas.zxys.data.LiveChannel
+import com.linas.zxys.data.MergedChannel
+import com.linas.zxys.theme.ZxTheme
+import com.linas.zxys.ui.LocalApp
+import com.linas.zxys.ui.Route
+import com.linas.zxys.ui.kit.*
+import com.linas.zxys.ui.player.LiveArgs
+import com.linas.zxys.ui.player.PlayerArgs
+
+/** 影视：源选择 + 分类 + 海报墙（分页）。点海报 = 12.49 聚合搜索。 */
+@Composable
+fun BrowseTab() {
+    val app = LocalApp.current
+    val vod = app.vod
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val grid = rememberLazyGridState()
+    val pad = if (tv) 96.dp else 16.dp
+    LaunchedEffect(Unit) { vod.ensureStarted() }
+    // 滚到底自动翻页
+    val nearEnd by remember { derivedStateOf { val l = grid.layoutInfo; l.totalItemsCount > 0 && (l.visibleItemsInfo.lastOrNull()?.index ?: 0) >= l.totalItemsCount - 6 } }
+    LaunchedEffect(nearEnd, vod.items.size) { if (nearEnd && vod.items.isNotEmpty()) vod.loadMore() }
+
+    Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
+        if (!tv) PhoneHeader("影视")
+        // 源
+        LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
+            itemsIndexed(vod.sources, key = { _, s -> s.id }) { _, s ->
+                val runnable = app.repo.isRunnable(s)
+                ZxChip(
+                    s.name, s.id == vod.current?.id, { vod.selectSource(s) },
+                    tail = if (!runnable) "仅安卓可用" else if (s.isEngineKind) s.kind.uppercase() else "",
+                    check = true, dimmed = !runnable
+                )
+            }
+        }
+        // 分类
+        if (vod.types.isNotEmpty()) LazyRow(
+            contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
+            modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp)
+        ) {
+            item { ZxChip("全部", vod.type == "", { vod.selectType("") }) }
+            itemsIndexed(vod.types) { _, (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }) }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                vod.items.isEmpty() && vod.loading -> Loading(Modifier.align(Alignment.Center), "正在加载…")
+                vod.items.isEmpty() -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    EmptyHint(vod.error.ifBlank { "这里还没有内容" })
+                    if (vod.sources.isEmpty()) ZxButton("导入配置", onClick = { app.push(Route.Sources) })
+                    else ZxButton("重试", primary = false, onClick = { vod.browse(1) })
+                }
+                else -> LazyVerticalGrid(
+                    columns = if (tv) GridCells.Fixed(7) else GridCells.Adaptive(104.dp),
+                    state = grid,
+                    contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 24.dp else 10.dp, bottom = if (tv) 60.dp else 120.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 16.dp),
+                ) {
+                    itemsIndexed(vod.items, key = { i, it -> "$i:${it.sourceId}:${it.id}" }) { _, it ->
+                        PosterCard(
+                            it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
+                            it.pic, it.remarks, Dp.Unspecified, onClick = { openBySearch(app, it) }
+                        )
+                    }
+                    if (vod.loading) item(span = { GridItemSpan(maxLineSpan) }) { Loading(Modifier.fillMaxWidth().padding(16.dp)) }
+                }
+            }
+        }
+    }
+}
+
+/** 收藏：点播收藏（海报）+ 直播收藏（台）。长按取消收藏。 */
+@Composable
+fun FavoritesTab() {
+    val app = LocalApp.current
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    var favs by remember { mutableStateOf(app.favorites()) }
+    var lives by remember { mutableStateOf(app.stores.loadFavLives()) }
+    val pad = if (tv) 96.dp else 16.dp
+    Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
+        if (!tv) PhoneHeader("收藏")
+        if (favs.isEmpty() && lives.isEmpty()) {
+            EmptyHint("还没有收藏", Modifier.fillMaxSize(), "详情页点「收藏」；直播页台单里选中台按「收藏」")
+            return@Column
+        }
+        LazyVerticalGrid(
+            columns = if (tv) GridCells.Fixed(7) else GridCells.Adaptive(104.dp),
+            contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 24.dp else 8.dp, bottom = if (tv) 60.dp else 120.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),
+        ) {
+            if (lives.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("直播收藏", "长按取消") }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        itemsIndexed(lives, key = { _, l -> l.url }) { i, l ->
+                            ZxChip(l.name, false, {
+                                val chans = lives.map { f -> MergedChannel(f.name, f.group, "收藏", listOf(LiveChannel(f.name, f.url, f.group, "收藏", ua = f.ua, referer = f.referer))) }
+                                app.push(Route.Player(LiveArgs("收藏", chans, i, emptyList(), emptyList())))
+                            })
+                        }
+                    }
+                }
+            }
+            if (favs.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("点播收藏", "长按取消收藏", Modifier.padding(top = 8.dp)) }
+                itemsIndexed(favs, key = { i, f -> "$i:${f.sourceApi}:${f.vodId}" }) { _, f ->
+                    PosterCard(
+                        f.title, app.sourceByApi(f.sourceApi)?.name ?: "源已删除", f.pic, "", Dp.Unspecified,
+                        onClick = { openFavorite(app, f) },
+                        onLongClick = {
+                            app.stores.toggleFavVod(f)
+                            favs = app.favorites()
+                            app.toast("已取消收藏「${f.title}」")
+                        }
+                    )
+                }
+            }
+        }
+    }
+}

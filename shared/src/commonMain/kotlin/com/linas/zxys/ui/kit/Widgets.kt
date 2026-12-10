@@ -1,0 +1,382 @@
+package com.linas.zxys.ui.kit
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import com.linas.zxys.theme.ZxTheme
+
+/* ---------------- 图片 ---------------- */
+
+/** 网络图（Coil 3）。地址为空或加载失败时画占位（深色渐变 + 片名首字）。 */
+@Composable
+fun ZxImage(
+    url: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
+    placeholderText: String = "",
+    alpha: Float = 1f,
+) {
+    val c = ZxTheme.colors
+    val override = LocalImageOverride.current
+    Box(modifier) {
+        val painter = if (url.isNotBlank()) override?.invoke(url) else null
+        var failed by remember(url) { mutableStateOf(url.isBlank()) }
+        if (failed || (override != null && painter == null)) {
+            Box(
+                Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF2A2418), Color(0xFF111217)))),
+                contentAlignment = Alignment.Center
+            ) {
+                if (placeholderText.isNotBlank()) Text(
+                    placeholderText.take(1), color = c.accent.copy(alpha = 0.45f),
+                    fontSize = 34.sp, fontWeight = FontWeight.Black
+                )
+            }
+        }
+        if (painter != null) {
+            Image(painter, null, Modifier.fillMaxSize(), alignment = alignment, contentScale = contentScale, alpha = alpha)
+        } else if (override == null && url.isNotBlank()) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = contentScale,
+                alignment = alignment,
+                alpha = alpha,
+                onError = { failed = true },
+                onSuccess = { failed = false },
+            )
+        }
+    }
+}
+
+/* ---------------- 卡片 ---------------- */
+
+/** 2:3 海报卡：14 圆角、左上玻璃角标（更新至 N / 4K），焦点时片名变金色。 */
+@Composable
+fun PosterCard(
+    title: String,
+    subtitle: String,
+    pic: String,
+    badge: String,
+    width: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    dimmed: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onFocus: (() -> Unit)? = null,
+) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val shape = RoundedCornerShape(if (tv) 14.dp else 12.dp)
+    var lit by remember { mutableStateOf(false) }
+    Column(modifier.then(if (width != Dp.Unspecified) Modifier.width(width) else Modifier)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .zxFocusable(shape, onClick, CARD_FOCUS_SCALE, focusRequester, onLongClick = onLongClick, onHighlight = {
+                    lit = it
+                    if (it) onFocus?.invoke()
+                })
+                .clip(shape)
+                .background(Color(0xFF1A1C22)),
+        ) {
+            ZxImage(pic, Modifier.fillMaxSize(), placeholderText = title, alpha = if (dimmed) 0.45f else 1f)
+            if (badge.isNotBlank()) GlassBadge(badge, Modifier.align(Alignment.TopStart).padding(if (tv) 9.dp else 7.dp))
+        }
+        Spacer(Modifier.height(if (tv) 14.dp else 8.dp))
+        Text(
+            title,
+            fontSize = if (tv) 20.sp else 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (lit) c.accent2 else if (dimmed) c.text3 else c.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) Text(
+            subtitle, fontSize = if (tv) 14.sp else 12.sp, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 3.dp)
+        )
+    }
+}
+
+/** 继续观看：16:9 + 金色进度条。 */
+@Composable
+fun WideCard(
+    title: String,
+    subtitle: String,
+    pic: String,
+    progress: Float,
+    width: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    onLongClick: (() -> Unit)? = null,
+    onFocus: (() -> Unit)? = null,
+) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val shape = RoundedCornerShape(if (tv) 14.dp else 12.dp)
+    var lit by remember { mutableStateOf(false) }
+    Column(modifier.then(if (width != Dp.Unspecified) Modifier.width(width) else Modifier)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .zxFocusable(shape, onClick, CARD_FOCUS_SCALE, focusRequester, onLongClick = onLongClick, onHighlight = {
+                    lit = it
+                    if (it) onFocus?.invoke()
+                })
+                .clip(shape)
+                .background(Color(0xFF1A1C22)),
+        ) {
+            ZxImage(pic, Modifier.fillMaxSize(), placeholderText = title)
+        }
+        Spacer(Modifier.height(if (tv) 16.dp else 10.dp))
+        Text(
+            title, fontSize = if (tv) 19.sp else 15.sp, fontWeight = FontWeight.Bold,
+            color = if (lit) c.accent2 else c.text, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Text(subtitle, fontSize = if (tv) 14.sp else 12.sp, color = c.text3, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+        Spacer(Modifier.height(if (tv) 12.dp else 8.dp))
+        GoldProgress(progress, Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+fun GlassBadge(text: String, modifier: Modifier = Modifier) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    Text(
+        text,
+        modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.58f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        fontSize = if (tv) 12.sp else 10.sp,
+        fontWeight = FontWeight.Bold,
+        color = c.accent2,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/* ---------------- 按钮 / 胶囊 ---------------- */
+
+/** 主按钮：香槟金渐变胶囊；ghost：玻璃胶囊。 */
+@Composable
+fun ZxButton(
+    text: String,
+    icon: ImageVector? = null,
+    primary: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    big: Boolean = LocalZxLayout.current.tv,
+    onFocus: ((Boolean) -> Unit)? = null,
+) {
+    val c = ZxTheme.colors
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier
+            .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester, onHighlight = onFocus)
+            .clip(shape)
+            .then(
+                if (primary) Modifier.background(c.accentGradient)
+                else Modifier.background(c.surface2).border(1.dp, c.line, shape)
+            )
+            .padding(horizontal = if (big) 36.dp else 20.dp, vertical = if (big) 17.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (big) 12.dp else 8.dp),
+    ) {
+        val fg = if (primary) c.accentInk else c.text
+        icon?.let { Icon(it, null, tint = fg, modifier = Modifier.size(if (big) 24.dp else 18.dp)) }
+        Text(text, color = fg, fontSize = if (big) 22.sp else 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/** 选择胶囊：选中 = 暖白底深字；未选 = 玻璃。[tail] 小号金色尾标（如 1080P）。 */
+@Composable
+fun ZxChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tail: String = "",
+    check: Boolean = false,
+    dimmed: Boolean = false,
+    focusRequester: FocusRequester? = null,
+    onFocus: ((Boolean) -> Unit)? = null,
+) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier
+            .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester, onHighlight = onFocus)
+            .clip(shape)
+            .then(
+                if (selected) Modifier.background(c.text)
+                else Modifier.background(c.surface).border(1.dp, c.line, shape)
+            )
+            .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 11.dp else 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val fg = when {
+            selected -> c.bg
+            dimmed -> c.text3
+            else -> c.text2
+        }
+        if (check && selected) Text("✓", color = fg, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text, color = fg, fontSize = if (tv) 19.sp else 14.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1
+        )
+        if (tail.isNotBlank()) Text(
+            tail, color = if (selected) Color(0xFF9A6A1E) else c.accent, fontSize = if (tv) 13.sp else 10.sp,
+            fontWeight = FontWeight.Bold, maxLines = 1
+        )
+    }
+}
+
+/** 圆形图标按钮（搜索 / 投屏 / 设置）。 */
+@Composable
+fun IconCircle(
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = if (LocalZxLayout.current.tv) 56.dp else 40.dp,
+    focusRequester: FocusRequester? = null,
+) {
+    val c = ZxTheme.colors
+    Box(
+        modifier
+            .size(size)
+            .zxFocusable(CircleShape, onClick, BUTTON_FOCUS_SCALE, focusRequester)
+            .clip(CircleShape)
+            .background(Color(0xFF14161E).copy(alpha = 0.62f))
+            .border(1.dp, c.line, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, null, tint = c.text, modifier = Modifier.size(size * 0.42f))
+    }
+}
+
+@Composable
+fun GoldProgress(fraction: Float, modifier: Modifier = Modifier, buffered: Float = 0f, height: Dp = 4.dp) {
+    val c = ZxTheme.colors
+    Box(modifier.height(height).clip(RoundedCornerShape(height)).background(Color.White.copy(alpha = 0.18f))) {
+        if (buffered > 0f) Box(Modifier.fillMaxHeight().fillMaxWidth(buffered.coerceIn(0f, 1f)).background(Color.White.copy(alpha = 0.32f)))
+        if (fraction > 0f) Box(
+            Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).clip(RoundedCornerShape(height)).background(c.accent)
+        )
+    }
+}
+
+/** 区块标题：「热门剧集  奶酪 · 光影」。 */
+@Composable
+fun SectionTitle(title: String, sub: String = "", modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(title, fontSize = if (tv) 24.sp else 19.sp, fontWeight = FontWeight.Bold, color = c.text)
+        if (sub.isNotBlank()) Text(
+            sub, fontSize = if (tv) 16.sp else 12.sp, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = if (tv) 14.dp else 8.dp).weight(1f, fill = false)
+        )
+        if (trailing != null) {
+            Spacer(Modifier.weight(1f))
+            trailing()
+        }
+    }
+}
+
+/** 毛玻璃面板（Compose 无真模糊：深色半透 + 细描边）。 */
+fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), alpha: Float = 0.72f): Modifier =
+    this.clip(shape).background(Color(0xFF14161E).copy(alpha = alpha)).border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+
+@Composable
+fun Loading(modifier: Modifier = Modifier, text: String = "") {
+    val c = ZxTheme.colors
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        CircularProgressIndicator(color = c.accent, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+        if (text.isNotBlank()) Text(text, color = c.text3, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
+    }
+}
+
+@Composable
+fun EmptyHint(text: String, modifier: Modifier = Modifier, detail: String = "") {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    Column(modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Text(text, color = c.text2, fontSize = if (tv) 22.sp else 16.sp, fontWeight = FontWeight.Bold)
+        if (detail.isNotBlank()) Text(detail, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 10.dp))
+    }
+}
+
+/** 顶部居中的小胶囊提示（toast / 播放页“已去除 N 段插播广告”）。 */
+@Composable
+fun TopPill(text: String?, modifier: Modifier = Modifier, icon: ImageVector? = null) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    AnimatedVisibility(text != null, modifier, enter = fadeIn(), exit = fadeOut()) {
+        Row(
+            Modifier.glass(RoundedCornerShape(50), 0.82f).padding(horizontal = if (tv) 24.dp else 16.dp, vertical = if (tv) 12.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (icon != null) Icon(icon, null, tint = c.text, modifier = Modifier.size(if (tv) 20.dp else 16.dp))
+            Text(text ?: "", color = c.text, fontSize = if (tv) 18.sp else 13.sp, maxLines = 2)
+        }
+    }
+}
+
+@Composable
+fun KeyHint(key: String, label: String) {
+    val c = ZxTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            key, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.surface2).border(1.dp, c.line, RoundedCornerShape(6.dp))
+                .padding(horizontal = 9.dp, vertical = 3.dp)
+        )
+        Text(label, color = c.text3, fontSize = 15.sp)
+    }
+}
+
+@Suppress("unused")
+val ZeroSp: TextUnit = 0.sp

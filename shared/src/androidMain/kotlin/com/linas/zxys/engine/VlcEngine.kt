@@ -214,6 +214,8 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         media.release()
         mp.attachViews(layout, null, false, false)
         viewsAttached = true
+        // 2b：画面比例（播放页「画面」胶囊），每一路起播都带上
+        try { mp.videoScale = scaleType } catch (_: Exception) { }
         try { mp.rate = speed } catch (_: Exception) { }
         playStartMs = SystemClock.elapsedRealtime()
         // 12.39：surface 建好再播——libvlc 3.6.0 的 MediaPlayer.play() 在 surface
@@ -352,6 +354,13 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** 2b：画面比例（适应/填充/16:9/4:3/原始），立即生效并记住给下一路。 */
+    private var scaleType: MediaPlayer.ScaleType = MediaPlayer.ScaleType.SURFACE_BEST_FIT
+    fun setScale(t: MediaPlayer.ScaleType) {
+        scaleType = t
+        try { mediaPlayer?.videoScale = t } catch (_: Exception) { }
     }
 
     /** fix13：已显示的画面帧数（读不到 -1）。用来发现“时间在走、画面卡住”。 */

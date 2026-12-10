@@ -1,0 +1,127 @@
+package com.linas.zxys.desktop
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.unit.Density
+import com.linas.zxys.AppRoot
+import com.linas.zxys.data.Episode
+import com.linas.zxys.data.PlayLine
+import com.linas.zxys.data.Stores
+import com.linas.zxys.data.VodItem
+import com.linas.zxys.data.VodSource
+import com.linas.zxys.platform.StubPlayerEngine
+import com.linas.zxys.ui.AppModel
+import com.linas.zxys.ui.Route
+import com.linas.zxys.ui.kit.LocalImageOverride
+import com.linas.zxys.ui.kit.Toaster
+import com.linas.zxys.ui.player.LocalPreviewEngine
+import com.linas.zxys.ui.player.VodArgs
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
+import java.io.File
+import java.net.InetSocketAddress
+import java.nio.file.Files
+
+/**
+ * headless 截图（TV 1920x1080）：首页 / 详情 / 播放页。用法：gradle :desktopApp:shots -PshotsDir=… -PmockImg=…
+ * 本机起一个假 CMS 接口（127.0.0.1），走真实数据层；海报用效果图素材（LocalImageOverride）。
+ */
+private val TITLES = listOf("云海问剑", "霓虹雨夜", "凤临天下", "落日海岸", "雾都追凶", "环之彼岸", "灯火狐仙", "雪线之上")
+private val TYPES = listOf("武侠", "科幻", "古装", "爱情", "犯罪", "科幻", "动画", "冒险")
+
+fun main(args: Array<String>) {
+    val out = File(args.getOrElse(0) { "shots" }).apply { mkdirs() }
+    val imgDir = File(args.getOrElse(1) { "img" })
+    System.setProperty("user.home", Files.createTempDirectory("zxshot").toString())
+
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/api.php/provide/vod") { ex ->
+        val q = ex.requestURI.rawQuery ?: ""
+        val body = if (q.contains("ac=detail")) {
+            val eps = (1..24).joinToString("#") { "第${it}集\$https://example.com/v/$it/index.m3u8" }
+            val eps2 = (1..24).joinToString("#") { "第${it}集\$https://example.org/b/$it.m3u8" }
+            """{"code":1,"list":[{"vod_id":"1","vod_name":"云海问剑","vod_pic":"mock://hero","vod_year":"2026","vod_area":"中国大陆","vod_remarks":"更新至24集",
+            "vod_actor":"陈默,苏晚,韩青","vod_director":"林远","vod_content":"退隐剑客沈孤舟为寻失散的师妹重出江湖。云海之上一场二十年前的旧约，牵出当年灭门案的真相，也逼他重新拔出那把封存的剑。",
+            "vod_play_from":"HD中字$$${'$'}备用","vod_play_url":"$eps$$${'$'}$eps2"}]}"""
+        } else if (q.contains("ac=list")) {
+            """{"code":1,"class":[{"type_id":"1","type_name":"电视剧"},{"type_id":"2","type_name":"电影"},{"type_id":"3","type_name":"动漫"},{"type_id":"4","type_name":"综艺"}]}"""
+        } else {
+            val list = TITLES.indices.joinToString(",") { i ->
+                """{"vod_id":"${i + 1}","vod_name":"${TITLES[i]}","vod_pic":"mock://p${i + 1}","vod_remarks":"${if (i == 2) "更新至32" else if (i % 3 == 2) "4K" else ""}","vod_year":"2026","type_name":"${TYPES[i]}"}"""
+            }
+            """{"code":1,"page":1,"pagecount":1,"list":[$list]}"""
+        }
+        val bytes = body.toByteArray()
+        ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+        ex.sendResponseHeaders(200, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
+    server.start()
+    val api = "http://127.0.0.1:${server.address.port}/api.php/provide/vod/"
+
+    // 假数据：一个源、继续观看、收藏
+    val stores = Stores()
+    stores.addVodSources(listOf(VodSource(id = "", name = "奶酪", api = api, kind = "api")))
+    val src = stores.loadVodSources().first()
+    stores.saveLastVod(src.id, "")
+    val cont = listOf(2 to "第7集", 5 to "第2集", 3 to "第12集", 6 to "第1集", 8 to "第3集")
+    cont.forEachIndexed { k, (i, ep) ->
+        stores.saveProgress("vod:$api:$i:$ep", TITLES[i - 1], "u", 1_200_000L + k * 500_000L, 2_700_000L, api, "$i", ep)
+    }
+    stores.saveProgress("vod:$api:1:第3集", "云海问剑", "u", 2_538_000L, 4_325_000L, api, "1", "第3集")
+
+    val painters = HashMap<String, Painter>()
+    fun load(name: String, file: String) {
+        val f = File(imgDir, file)
+        if (f.exists()) painters[name] = BitmapPainter(Image.makeFromEncoded(f.readBytes()).toComposeImageBitmap())
+    }
+    load("mock://hero", "hero.jpg")
+    for (i in 1..8) load("mock://p$i", "p$i.jpg")
+
+    fun shot(name: String, stack: List<Route>, frames: Int = 40) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val app = AppModel(isTv = true, scope = scope, toaster = Toaster(scope))
+        for ((i, _) in cont) app.rememberPic(api, "$i", "mock://p$i")
+        app.rememberPic(api, "1", "mock://hero")
+        stack.forEach { app.push(it) }
+        val engine = object : StubPlayerEngine("preview") {
+            override val positionMs: Long get() = 2_538_000L
+            override val durationMs: Long get() = 4_325_000L
+        }
+        val scene = ImageComposeScene(1920, 1080, Density(1f)) {
+            CompositionLocalProvider(LocalImageOverride provides { url -> painters[url] }, LocalPreviewEngine provides engine) {
+                AppRoot(app)
+            }
+        }
+        var t = 0L
+        repeat(frames) {
+            Snapshot.sendApplyNotifications()
+            scene.render(t)
+            t += 100_000_000L
+            Thread.sleep(100)
+        }
+        Snapshot.sendApplyNotifications()
+        val img = scene.render(t + 1_000_000_000L)
+        File(out, "$name.png").writeBytes(img.encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        scene.close()
+        println("wrote $name.png")
+    }
+
+    shot("tv_home", emptyList())
+    shot("tv_detail", listOf(Route.Detail(src, VodItem("1", "云海问剑", "mock://hero", "更新至24集", "2026", "奶酪", "武侠", src.id))))
+    val eps = (1..24).map { Episode("第${it}集", "https://example.com/v/$it/index.m3u8") }
+    shot(
+        "tv_player",
+        listOf(Route.Player(VodArgs("云海问剑", "mock://hero", src, "1", listOf(PlayLine("HD中字", eps), PlayLine("备用", eps)), 0, eps, 2, 2_538_000L)))
+    )
+    server.stop(0)
+    kotlin.system.exitProcess(0)
+}

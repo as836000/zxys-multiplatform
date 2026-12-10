@@ -1,0 +1,130 @@
+package com.linas.zxys.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowBackIosNew
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linas.zxys.platform.AppInfo
+import com.linas.zxys.platform.PlayerEngines
+import com.linas.zxys.platform.platformName
+import com.linas.zxys.theme.ZxTheme
+import com.linas.zxys.ui.LocalApp
+import com.linas.zxys.ui.Route
+import com.linas.zxys.ui.home.Logo
+import com.linas.zxys.ui.kit.*
+import kotlinx.coroutines.delay
+
+private val SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+/** 设置：源与导入入口、播放器相关、界面（焦点描边）、版本信息。 */
+@Composable
+fun SettingsScreen(standalone: Boolean) {
+    val app = LocalApp.current
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    var agg by remember { mutableStateOf(app.stores.loadAggSearch()) }
+    var speed by remember { mutableStateOf(app.stores.loadPlaySpeed()) }
+    val first = remember { FocusRequester() }
+    val engineName = remember { runCatching { PlayerEngines.create(false).also { it.release() }.name }.getOrDefault("—") }
+    val pad = if (tv) 96.dp else 18.dp
+    Column(
+        Modifier.fillMaxSize().background(if (standalone) c.bg else Color.Transparent).verticalScroll(rememberScrollState())
+            .padding(horizontal = pad)
+            .padding(top = if (tv) (if (standalone) 44.dp else 132.dp) else 12.dp, bottom = if (tv) 60.dp else 120.dp)
+            .then(if (tv) Modifier.widthIn(max = 1300.dp) else Modifier)
+    ) {
+        if (standalone) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() })
+                Spacer(Modifier.width(20.dp))
+                Text("设置", color = c.text, fontSize = if (tv) 40.sp else 24.sp, fontWeight = FontWeight.Black)
+            }
+            Spacer(Modifier.height(if (tv) 36.dp else 18.dp))
+        } else if (!tv) {
+            Text("我的", color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(bottom = 16.dp))
+        }
+
+        Group("源与导入") {
+            SettingRow("导入配置 / 源管理", "点播源、直播订阅、导入历史、源测速、扫码推送", "进入", first) { app.push(Route.Sources) }
+        }
+        Group("播放") {
+            SettingRow("去插播广告", "点播起播前去掉 m3u8 里的插播广告段（播放页「去广告」胶囊同一个开关）", if (app.adFilterOn) "已开" else "已关") { app.changeAdFilter(!app.adFilterOn) }
+            SettingRow("聚合搜索", "开：搜所有参与搜索的源；关：只搜当前源", if (agg) "已开" else "已关") { agg = !agg; app.stores.saveAggSearch(agg) }
+            SettingRow("默认倍速", "播放页里改的倍速也会记住", formatSpeed(speed)) {
+                val i = SPEEDS.indexOf(speed)
+                speed = SPEEDS[(if (i < 0) 1 else i + 1) % SPEEDS.size]
+                app.stores.savePlaySpeed(speed)
+            }
+            SettingRow("起播判死 / 卡死恢复", "35 秒没起播且 20 秒无动静才算失败；卡 7 秒软恢复、再 8 秒原地重开（fix16 参数）", "固定") {}
+            SettingRow("失败换线", "同地址重试一次 → 同源换下一条线路，不自动换到别的源", "固定") {}
+        }
+        Group("界面") {
+            SettingRow("焦点细白描边", "关掉就是纯放大 + 柔光", if (app.focusOutline) "已开" else "已关") { app.changeFocusOutline(!app.focusOutline) }
+        }
+        Group("关于") {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+                Logo(big = tv)
+                Text("  在线影视 · 统一版", color = c.text2, fontSize = if (tv) 20.sp else 14.sp)
+            }
+            InfoLine("版本", "${AppInfo.VERSION_NAME}（${AppInfo.VERSION_CODE}）")
+            InfoLine("平台", platformName())
+            InfoLine("播放内核", engineName)
+            InfoLine("jar / py 源", if (app.repo.spider.supportsJar) "本机可用" else app.repo.spider.unavailableReason)
+            InfoLine("说明", "纯外壳：不带内置源、不登录，源和订阅只存本机")
+        }
+    }
+    if (standalone) LaunchedEffect(Unit) { delay(120); runCatching { first.requestFocus() } }
+}
+
+@Composable
+fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    Text(title, color = c.accent, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp, modifier = Modifier.padding(top = if (tv) 26.dp else 16.dp, bottom = 10.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 8.dp), content = content)
+}
+
+@Composable
+fun SettingRow(title: String, sub: String, value: String, fr: FocusRequester? = null, onClick: () -> Unit) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val shape = RoundedCornerShape(if (tv) 18.dp else 14.dp)
+    Row(
+        Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.02f, fr, glow = false).clip(shape).background(c.surface).border(1.dp, c.line, shape)
+            .padding(horizontal = if (tv) 28.dp else 16.dp, vertical = if (tv) 20.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = c.text, fontSize = if (tv) 21.sp else 15.sp, fontWeight = FontWeight.Bold)
+            if (sub.isNotBlank()) Text(sub, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+        if (value.isNotBlank()) Text(
+            value, color = if (value == "已开") c.accent else c.text2, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 16.dp)
+        )
+    }
+}
+
+@Composable
+private fun InfoLine(k: String, v: String) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    Row(Modifier.padding(vertical = 4.dp)) {
+        Text(k, color = c.text3, fontSize = if (tv) 17.sp else 13.sp, modifier = Modifier.width(if (tv) 160.dp else 90.dp))
+        Text(v, color = c.text2, fontSize = if (tv) 17.sp else 13.sp)
+    }
+}

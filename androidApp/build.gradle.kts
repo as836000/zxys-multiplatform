@@ -17,7 +17,7 @@ android {
         minSdk = 23
         targetSdk = 34
         versionCode = 2
-        versionName = "0.2.0-data"
+        versionName = "0.2.0"
         // 旧版 12.18：只留 ARM 两个 ABI（Guard .so 只有 ARM；蓝叠上整进程走 Houdini 变 ARM）。
         // Chaquopy 也要求显式声明 ABI。
         ndk {

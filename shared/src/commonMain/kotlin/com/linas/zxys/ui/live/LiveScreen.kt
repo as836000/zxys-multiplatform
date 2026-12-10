@@ -1,0 +1,173 @@
+package com.linas.zxys.ui.live
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linas.zxys.data.EpgProg
+import com.linas.zxys.data.EpgStore
+import com.linas.zxys.data.LiveChannel
+import com.linas.zxys.data.LiveRepository
+import com.linas.zxys.data.MergedChannel
+import com.linas.zxys.data.PlaylistParser
+import com.linas.zxys.data.nowMs
+import com.linas.zxys.theme.ZxTheme
+import com.linas.zxys.ui.AppModel
+import com.linas.zxys.ui.LocalApp
+import com.linas.zxys.ui.Route
+import com.linas.zxys.ui.home.PhoneHeader
+import com.linas.zxys.ui.kit.*
+import com.linas.zxys.ui.player.LiveArgs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+/** 直播页状态（跨 tab 保留，避免每次切回来都重拉订阅）。 */
+class LiveState(private val app: AppModel) {
+    var loading by mutableStateOf(false)
+    var all by mutableStateOf<List<LiveChannel>>(emptyList())
+    var sourceNames by mutableStateOf<List<String>>(emptyList())
+    var source by mutableStateOf("")
+    var group by mutableStateOf("")
+    var error by mutableStateOf("")
+    var failed by mutableStateOf<List<Pair<String, String>>>(emptyList())
+    var epg by mutableStateOf<Map<String, List<EpgProg>>>(emptyMap())
+    private var loaded = false
+
+    val merged: List<MergedChannel> get() = PlaylistParser.mergeForSource(all, source)
+    val groups: Map<String, List<MergedChannel>> get() = PlaylistParser.groupMerged(merged)
+
+    fun ensureLoaded() { if (!loaded) reload() }
+
+    fun reload() {
+        loaded = true
+        val repo = LiveRepository(app.stores)
+        app.scope.launch {
+            loading = true
+            error = ""
+            val r = try { repo.loadAll() } catch (e: CancellationException) { throw e } catch (e: Exception) { LiveRepository.LoadResult(emptyList(), emptyList(), e.message ?: "加载失败") }
+            all = r.channels
+            failed = r.failed
+            error = r.error
+            sourceNames = repo.sourceNames(r.channels)
+            // 12.30：先认 last_live.json；源被删了落第一个
+            source = repo.initialSource(r.channels)
+            group = groups.keys.firstOrNull() ?: ""
+            loading = false
+            epg = try { EpgStore.load() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyMap() }
+        }
+    }
+
+    fun selectSource(name: String) {
+        source = name
+        app.stores.saveLastLiveSub(name)
+        group = groups.keys.firstOrNull() ?: ""
+    }
+}
+
+/** 直播：源 / 分组 / 频道（台名 + EPG 当前/下一个），点台进播放页（换台 / 死流自动换线换台在播放页）。 */
+@Composable
+fun LiveScreen() {
+    val app = LocalApp.current
+    val st = remember { app.liveState() }
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    LaunchedEffect(Unit) { st.ensureLoaded() }
+    val groups = st.groups
+    val curGroup = st.group.takeIf { it in groups } ?: groups.keys.firstOrNull() ?: ""
+    val chans = groups[curGroup].orEmpty()
+    val pad = if (tv) 96.dp else 16.dp
+
+    fun open(ch: MergedChannel) {
+        val flat = groups.values.flatten()
+        val idx = flat.indexOf(ch).coerceAtLeast(0)
+        app.push(Route.Player(LiveArgs(st.source, flat, idx, st.all, st.sourceNames)))
+    }
+
+    Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
+        if (!tv) PhoneHeader("直播")
+        if (st.loading && st.all.isEmpty()) { Loading(Modifier.fillMaxSize(), "正在拉直播订阅…"); return@Column }
+        if (st.all.isEmpty()) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                EmptyHint(st.error.ifBlank { "还没有直播台" }, detail = st.failed.take(5).joinToString("\n") { "${it.first}：${it.second}" })
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    ZxButton("重新加载", primary = false, onClick = { st.reload() })
+                    ZxButton("导入订阅", onClick = { app.push(Route.Sources) })
+                }
+            }
+            return@Column
+        }
+        // 源
+        LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
+            itemsIndexed(st.sourceNames) { _, s -> ZxChip(s, s == st.source, { st.selectSource(s) }, check = true) }
+            item { ZxChip("刷新", false, { st.reload() }) }
+        }
+        if (tv) {
+            Row(Modifier.weight(1f).padding(start = pad, end = pad, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
+                LazyColumn(Modifier.width(280.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
+                    itemsIndexed(groups.keys.toList()) { _, g ->
+                        val s = g == curGroup
+                        val shape = RoundedCornerShape(14.dp)
+                        Row(
+                            Modifier.fillMaxWidth().zxFocusable(shape, { st.group = g }, 1.04f, glow = false, onHighlight = { if (it) st.group = g })
+                                .clip(shape).background(if (s) c.text else c.surface).padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(g, color = if (s) c.bg else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("${groups[g]?.size ?: 0}", color = if (s) c.bg.copy(alpha = 0.6f) else c.text3, fontSize = 15.sp)
+                        }
+                    }
+                }
+                LazyVerticalGrid(GridCells.Fixed(3), Modifier.weight(1f), contentPadding = PaddingValues(bottom = 60.dp, top = 4.dp, start = 8.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    itemsIndexed(chans, key = { i, ch -> "$i:${ch.name}" }) { _, ch -> ChannelCard(ch, st.epg, tv) { open(ch) } }
+                }
+            }
+        } else {
+            LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                itemsIndexed(groups.keys.toList()) { _, g -> ZxChip(g, g == curGroup, { st.group = g }) }
+            }
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = pad, end = pad, top = 8.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                itemsIndexed(chans, key = { i, ch -> "$i:${ch.name}" }) { _, ch -> ChannelCard(ch, st.epg, tv) { open(ch) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelCard(ch: MergedChannel, epg: Map<String, List<EpgProg>>, tv: Boolean, onClick: () -> Unit) {
+    val c = ZxTheme.colors
+    val shape = RoundedCornerShape(if (tv) 18.dp else 14.dp)
+    val (now, next) = remember(epg, ch.name) { EpgStore.nowAndNext(EpgStore.progsFor(epg, ch.name)) }
+    var lit by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.06f, onHighlight = { lit = it })
+            .clip(shape).background(c.surface).border(1.dp, c.line, shape)
+            .padding(horizontal = if (tv) 24.dp else 16.dp, vertical = if (tv) 20.dp else 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(ch.name, color = if (lit) c.accent2 else c.text, fontSize = if (tv) 23.sp else 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (ch.lines.size > 1) Text("${ch.lines.size} 线", color = c.accent, fontSize = if (tv) 14.sp else 11.sp)
+        }
+        Text(now?.title ?: "暂无节目单", color = c.text2, fontSize = if (tv) 16.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        if (now != null) {
+            val frac = ((nowMs() - now.startMs).toFloat() / (now.endMs - now.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
+            GoldProgress(frac, Modifier.fillMaxWidth().padding(vertical = 8.dp), height = 3.dp)
+        }
+        if (next != null) Text("下一个 " + next.title, color = c.text3, fontSize = if (tv) 14.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}

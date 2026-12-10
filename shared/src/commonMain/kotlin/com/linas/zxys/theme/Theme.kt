@@ -43,10 +43,17 @@ val LocalZxShapes = staticCompositionLocalOf { ZxShapes() }
 object ZxTheme {
     val colors: ZxColors @Composable get() = LocalZxColors.current
     val shapes: ZxShapes @Composable get() = LocalZxShapes.current
+    val prefs: ZxUiPrefs @Composable get() = LocalZxUiPrefs.current
 }
 
+/** 界面偏好（设置页）：焦点细白描边开关（关掉就是 fix12 的纯放大+柔光）。 */
+@Immutable
+data class ZxUiPrefs(val focusOutline: Boolean = true)
+
+val LocalZxUiPrefs = staticCompositionLocalOf { ZxUiPrefs() }
+
 @Composable
-fun ZxysTheme(content: @Composable () -> Unit) {
+fun ZxysTheme(prefs: ZxUiPrefs = ZxUiPrefs(), content: @Composable () -> Unit) {
     val c = ZxColors()
     val scheme = darkColorScheme(
         primary = c.accent,
@@ -64,7 +71,14 @@ fun ZxysTheme(content: @Composable () -> Unit) {
     androidx.compose.runtime.CompositionLocalProvider(
         LocalZxColors provides c,
         LocalZxShapes provides ZxShapes(),
+        LocalZxUiPrefs provides prefs,
     ) {
-        MaterialTheme(colorScheme = scheme, typography = zxTypography(), content = content)
+        val family = zxFontFamily()
+        MaterialTheme(colorScheme = scheme, typography = zxTypography(family)) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontFamily = family, color = c.text),
+                content = content
+            )
+        }
     }
 }

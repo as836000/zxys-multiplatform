@@ -8,6 +8,7 @@ import com.linas.zxys.platform.PlayRequest
 import com.linas.zxys.platform.PlayState
 import com.linas.zxys.platform.PlayerEngine
 import com.linas.zxys.platform.PlayerEvent
+import com.linas.zxys.platform.VideoScale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,7 +49,7 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
     )
 
     /** 换线/换源进行中（播放页设置），期间看门狗不判卡死。 */
-    var switching: Boolean
+    override var switching: Boolean
         get() = watchdog.switching
         set(v) { watchdog.switching = v }
 
@@ -72,9 +73,21 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
     override fun nudge() = vlc.nudge()
     override fun reopenAtCurrent(keepPosition: Boolean): Boolean = vlc.reopenAtCurrent(keepPosition)
     /** 这一路 play() 时要求的起播进度（还没出首帧时换源/重试用它续播）。 */
-    val lastStartMs: Long get() = vlc.lastStartMs
+    override val lastStartMs: Long get() = vlc.lastStartMs
     /** 卡着的时候也转圈。 */
-    fun looksStalled(): Boolean = watchdog.looksStalled()
+    override fun looksStalled(): Boolean = watchdog.looksStalled()
+
+    override fun setVideoScale(scale: VideoScale) {
+        vlc.setScale(
+            when (scale) {
+                VideoScale.Fit -> org.videolan.libvlc.MediaPlayer.ScaleType.SURFACE_BEST_FIT
+                VideoScale.Fill -> org.videolan.libvlc.MediaPlayer.ScaleType.SURFACE_FILL
+                VideoScale.R16x9 -> org.videolan.libvlc.MediaPlayer.ScaleType.SURFACE_16_9
+                VideoScale.R4x3 -> org.videolan.libvlc.MediaPlayer.ScaleType.SURFACE_4_3
+                VideoScale.Original -> org.videolan.libvlc.MediaPlayer.ScaleType.SURFACE_ORIGINAL
+            }
+        )
+    }
 
     // ---- PlayerEngine ----
     override fun attachSurface(surface: Any?) {

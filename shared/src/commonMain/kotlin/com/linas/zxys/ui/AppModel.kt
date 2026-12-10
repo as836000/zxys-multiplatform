@@ -1,0 +1,254 @@
+package com.linas.zxys.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.linas.zxys.data.FavoriteVod
+import com.linas.zxys.data.Stores
+import com.linas.zxys.data.VodClient
+import com.linas.zxys.data.VodItem
+import com.linas.zxys.data.VodRepository
+import com.linas.zxys.data.VodSource
+import com.linas.zxys.data.WatchProgress
+import com.linas.zxys.data.optBoolean
+import com.linas.zxys.data.optString
+import com.linas.zxys.ui.kit.Toaster
+import com.linas.zxys.ui.player.PlayerArgs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** 页面栈（只画栈顶）。 */
+sealed interface Route {
+    data object Main : Route
+    data class Search(val prefill: String = "") : Route
+    /**
+     * 详情：[alts] 是聚合搜索里同一片在别的源的条目（换源 / 播放兜底用）；
+     * [autoPlay] 进页加载完就按断点续播（首页「继续观看」）；[focusEp] 换源后要接着看的集名。
+     */
+    data class Detail(
+        val src: VodSource,
+        val item: VodItem,
+        val alts: List<VodItem> = emptyList(),
+        val autoPlay: Boolean = false,
+        val focusEp: String = "",
+        val focusPos: Long = 0L,
+    ) : Route
+    data class Player(val args: PlayerArgs) : Route
+    data object Settings : Route
+    data object Sources : Route
+}
+
+enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Fav("收藏"), Mine("我的") }
+
+/** 首页「继续观看」一条（来自断点 watch_progress.json）。 */
+data class ContinueEntry(val p: WatchProgress, val pic: String, val src: VodSource?)
+
+/** 全局状态（App 根部 remember，跨页面保留：当前 tab、浏览位置、搜索结果）。 */
+class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaster) {
+    val stores = Stores()
+    val repo = VodRepository(stores)
+
+    val stack = mutableStateListOf<Route>(Route.Main)
+    var tab by mutableStateOf(HomeTab.Home)
+
+    val vod = VodModel(this)
+    private var live: com.linas.zxys.ui.live.LiveState? = null
+    fun liveState(): com.linas.zxys.ui.live.LiveState = live ?: com.linas.zxys.ui.live.LiveState(this).also { live = it }
+
+    // ---- 界面偏好（ui_prefs.json） ----
+    private fun prefsObj(): JsonObject = stores.readObject("ui_prefs.json")
+    var focusOutline by mutableStateOf(prefsObj().optBoolean("focusOutline", true))
+        private set
+    var adFilterOn by mutableStateOf(prefsObj().optBoolean("adFilter", true))
+        private set
+
+    fun changeFocusOutline(on: Boolean) { focusOutline = on; savePrefs() }
+    fun changeAdFilter(on: Boolean) { adFilterOn = on; savePrefs() }
+    private fun savePrefs() {
+        stores.writeObject("ui_prefs.json", buildJsonObject {
+            put("focusOutline", focusOutline)
+            put("adFilter", adFilterOn)
+        })
+    }
+
+    // ---- 海报缓存（断点里没有图：进详情时记下，给「继续观看」用） ----
+    fun rememberPic(api: String, vodId: String, pic: String) {
+        if (pic.isBlank() || api.isBlank()) return
+        val o = stores.readObject("ui_pics.json")
+        val key = "$api|$vodId"
+        if (o.optString(key) == pic) return
+        val kept = o.entries.toList().takeLast(150).associate { it.key to it.value }
+        stores.writeObject("ui_pics.json", JsonObject(kept + (key to JsonPrimitive(pic))))
+    }
+
+    fun picFor(api: String, vodId: String): String = stores.readObject("ui_pics.json").optString("$api|$vodId")
+
+    // ---- 导航 ----
+    fun push(r: Route) { stack.add(r) }
+    fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    fun replaceTop(r: Route) {
+        if (stack.size > 1) stack[stack.lastIndex] = r else stack.add(r)
+    }
+
+    fun toast(msg: String) = toaster.show(msg)
+
+    /** 按断点/收藏里的源 api 认源（同 api 多个源时取第一个启用的）。 */
+    fun sourceByApi(api: String): VodSource? {
+        val all = stores.loadVodSources()
+        return all.firstOrNull { it.api == api && it.enabled } ?: all.firstOrNull { it.api == api } ?: all.firstOrNull { it.id == api }
+    }
+
+    fun continueEntries(): List<ContinueEntry> = try {
+        stores.loadProgress()
+            .filter { it.key.startsWith("vod:") && it.sourceApi.isNotBlank() }
+            .sortedByDescending { it.updatedAt }
+            .distinctBy { it.sourceApi + "|" + it.vodId }
+            .take(12)
+            .map { ContinueEntry(it, picFor(it.sourceApi, it.vodId), sourceByApi(it.sourceApi)) }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    fun favorites(): List<FavoriteVod> = try { stores.loadFavVods() } catch (_: Exception) { emptyList() }
+}
+
+val LocalApp = staticCompositionLocalOf<AppModel> { error("AppModel 未提供") }
+
+/**
+ * 点播浏览状态：当前源 / 分类 / 海报墙分页（来源旧版 VodViewModel.browse/fetchTypes 的界面部分）。
+ * 12.20：没指定分类时恢复上次的（last_vod.json）；12.12：当前源被删就退回第一个源。
+ */
+class VodModel(private val app: AppModel) {
+    var sources by mutableStateOf<List<VodSource>>(emptyList())
+        private set
+    var current by mutableStateOf<VodSource?>(null)
+        private set
+    var types by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+    var type by mutableStateOf("")
+        private set
+    val items = mutableStateListOf<VodItem>()
+    var loading by mutableStateOf(false)
+        private set
+    var error by mutableStateOf("")
+        private set
+    var endReached by mutableStateOf(false)
+        private set
+    private var page = 1
+    private var job: Job? = null
+    private var typesJob: Job? = null
+    private var started = false
+
+    /** 首页「热门」：当前源“全部”第一页（和浏览页的分类互不影响）。 */
+    val homeItems = mutableStateListOf<VodItem>()
+    var homeLoading by mutableStateOf(false)
+        private set
+    private var homeFor = ""
+
+    fun ensureStarted() {
+        refreshSources()
+        if (!started) {
+            started = true
+            val src = current ?: return
+            val (lastId, lastType) = app.stores.loadLastVod()
+            type = if (lastId == src.id) lastType else ""
+            loadTypes(src)
+            browse(1)
+        }
+        loadHome()
+    }
+
+    fun refreshSources() {
+        sources = app.repo.browsableSources()
+        val cur = current
+        if (cur == null || sources.none { it.id == cur.id }) {
+            val (lastId, _) = app.stores.loadLastVod()
+            current = sources.firstOrNull { it.id == lastId && app.repo.isRunnable(it) }
+                ?: sources.firstOrNull { app.repo.isRunnable(it) } ?: sources.firstOrNull()
+            if (cur != null) { started = false; homeFor = "" }
+        }
+    }
+
+    fun selectSource(src: VodSource) {
+        if (!app.repo.isRunnable(src)) {
+            app.toast("${src.name}：${app.repo.spider.unavailableReason}")
+            return
+        }
+        current = src
+        type = ""
+        app.stores.saveLastVod(src.id, "")
+        types = emptyList()
+        loadTypes(src)
+        browse(1)
+        homeFor = ""
+        loadHome()
+    }
+
+    fun selectType(t: String) {
+        type = t
+        current?.let { app.stores.saveLastVod(it.id, t) }
+        browse(1)
+    }
+
+    private fun loadTypes(src: VodSource) {
+        typesJob?.cancel()
+        typesJob = app.scope.launch {
+            types = try { app.repo.types(src) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        }
+    }
+
+    fun browse(p: Int) {
+        if (p > 1 && (loading || endReached)) return
+        val src = current ?: run {
+            error = "还没有点播源，去「设置 → 导入配置」导入"
+            return
+        }
+        if (!app.repo.isRunnable(src)) {
+            error = "${src.name}：${app.repo.spider.unavailableReason}"
+            items.clear()
+            return
+        }
+        job?.cancel()
+        job = app.scope.launch {
+            loading = true
+            if (p == 1) { error = ""; endReached = false }
+            val r = try { app.repo.browse(src, type, p) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            loading = false
+            r.onSuccess { list ->
+                if (p == 1) items.clear()
+                val seen = items.map { it.id }.toHashSet()
+                val fresh = list.filter { seen.add(it.id) }
+                items.addAll(fresh)
+                page = p
+                if (fresh.isEmpty()) endReached = true
+                if (p == 1 && list.isEmpty()) error = "这个分类没有内容"
+            }.onFailure { e ->
+                if (p == 1) { items.clear(); error = VodClient.describeFailure(e) } else endReached = true
+            }
+        }
+    }
+
+    fun loadMore() = browse(page + 1)
+
+    fun loadHome() {
+        val src = current ?: return
+        if (homeFor == src.id && (homeItems.isNotEmpty() || homeLoading)) return
+        homeFor = src.id
+        if (!app.repo.isRunnable(src)) return
+        app.scope.launch {
+            homeLoading = true
+            val r = try { app.repo.browse(src, "", 1) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            homeLoading = false
+            homeItems.clear()
+            homeItems.addAll(r.getOrNull().orEmpty().distinctBy { it.id }.take(30))
+        }
+    }
+}

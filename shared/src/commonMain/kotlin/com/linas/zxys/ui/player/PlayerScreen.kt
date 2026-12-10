@@ -1,0 +1,613 @@
+package com.linas.zxys.ui.player
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linas.zxys.data.localTimeLabel
+import com.linas.zxys.platform.DeviceControls
+import com.linas.zxys.platform.PlayerEngines
+import com.linas.zxys.platform.PlayerSurface
+import com.linas.zxys.platform.VideoScale
+import com.linas.zxys.theme.ZxTheme
+import com.linas.zxys.ui.LocalApp
+import com.linas.zxys.ui.kit.*
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+
+/** 截图测试注入的假引擎（非空时不起播，画面区画影片图）。 */
+val LocalPreviewEngine = androidx.compose.runtime.staticCompositionLocalOf<com.linas.zxys.platform.PlayerEngine?> { null }
+
+private enum class Panel { Episodes, Lines, Speed, Scale, Channels }
+
+private val RATES = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
+
+/**
+ * 播放页：PlayerSurface + 上下渐变控制层（金色进度/缓冲轨、快捷胶囊、顶部提示胶囊、自动收起）。
+ * TV 遥控：左右 ±10 秒、确认 暂停（直播 = 台单）、上下 直播换台 / 点播呼出胶囊、菜单 呼出胶囊、数字键选台。
+ * 手机：单击显隐、双击暂停、左右滑进度、左半边上下滑亮度、右半边上下滑音量。
+ */
+@Composable
+fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.PlayerEngine? = LocalPreviewEngine.current) {
+    val app = LocalApp.current
+    val layout = LocalZxLayout.current
+    val tv = layout.tv
+    val c = ZxTheme.colors
+    val scope = rememberCoroutineScope()
+    val engine = remember { previewEngine ?: PlayerEngines.create(live = args is LiveArgs) }
+    val ctl = remember { PlayerController(args, app, engine, scope) }
+
+    var controls by remember { mutableStateOf(true) }
+    var tick by remember { mutableIntStateOf(0) }
+    var panel by remember { mutableStateOf<Panel?>(null) }
+    var childFocused by remember { mutableStateOf(false) }
+    val rootFocus = remember { FocusRequester() }
+    val pillFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    fun poke() { controls = true; tick++ }
+
+    LaunchedEffect(Unit) {
+        DeviceControls.keepScreenOn?.invoke(true)
+        DeviceControls.fullscreen?.invoke(true)
+        // 等一帧让画面（VLCVideoLayout）挂好再起播
+        withFrameNanos { }
+        if (previewEngine == null) ctl.start() else ctl.preview()
+        runCatching { rootFocus.requestFocus() }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (previewEngine == null) ctl.dispose()
+            DeviceControls.keepScreenOn?.invoke(false)
+            DeviceControls.fullscreen?.invoke(false)
+        }
+    }
+    // 12.30：无操作自动收起（TV 8 秒 / 手机 4 秒）；面板开着不收
+    LaunchedEffect(controls, tick, panel) {
+        if (controls && panel == null) {
+            delay(if (tv) 8000L else 4000L)
+            controls = false
+        }
+    }
+    LaunchedEffect(controls) { if (!controls && panel == null) runCatching { rootFocus.requestFocus() } }
+
+    ZxBackHandler(enabled = panel != null) { panel = null; runCatching { rootFocus.requestFocus() } }
+
+    // 数字键选台（1.5 秒内连按拼两位数，停 0.8 秒执行）
+    var digitBuf by remember { mutableIntStateOf(0) }
+    var digitAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(digitAt) {
+        if (digitAt == 0L) return@LaunchedEffect
+        delay(800)
+        val n = digitBuf
+        digitBuf = 0
+        if (n in 1..ctl.channels.size) ctl.selectChannel(n - 1)
+    }
+
+    var lastSwitchAt by remember { mutableLongStateOf(0L) }
+    fun onRootKey(e: KeyEvent): Boolean {
+        if (e.type != KeyEventType.KeyDown) return false
+        val k = e.key
+        if (k == Key.MediaPlayPause || k == Key.MediaPlay || k == Key.MediaPause) { ctl.togglePause(); poke(); return true }
+        if (k == Key.Menu) {
+            if (ctl.isVod) { poke(); runCatching { pillFocus.requestFocus() } } else panel = Panel.Channels
+            return true
+        }
+        if (!ctl.isVod) {
+            val digit = when (k) {
+                Key.Zero, Key.NumPad0 -> 0; Key.One, Key.NumPad1 -> 1; Key.Two, Key.NumPad2 -> 2; Key.Three, Key.NumPad3 -> 3
+                Key.Four, Key.NumPad4 -> 4; Key.Five, Key.NumPad5 -> 5; Key.Six, Key.NumPad6 -> 6; Key.Seven, Key.NumPad7 -> 7
+                Key.Eight, Key.NumPad8 -> 8; Key.Nine, Key.NumPad9 -> 9; else -> -1
+            }
+            if (digit >= 0 && panel == null) {
+                digitBuf = if (com.linas.zxys.data.nowMs() - digitAt < 1500) digitBuf * 10 + digit else digit
+                digitAt = com.linas.zxys.data.nowMs()
+                return true
+            }
+        }
+        if (childFocused || panel != null) { tick++; return false }
+        when (k) {
+            Key.DirectionLeft, Key.DirectionRight -> {
+                if (ctl.isVod) { ctl.seekBy(if (k == Key.DirectionLeft) -10_000 else 10_000); poke(); return true }
+            }
+            Key.DirectionUp, Key.DirectionDown, Key.ChannelUp, Key.ChannelDown -> {
+                if (!ctl.isVod) {
+                    // 审查第 4 条：长按连发不连续换台（共享层读不到 repeatCount，按 450ms 节流）
+                    val now = com.linas.zxys.data.nowMs()
+                    if (now - lastSwitchAt >= 450) {
+                        lastSwitchAt = now
+                        ctl.switchChannel(if (k == Key.DirectionUp || k == Key.ChannelDown) -1 else 1)
+                    }
+                    poke(); return true
+                }
+                poke(); runCatching { if (k == Key.DirectionUp) playFocus.requestFocus() else pillFocus.requestFocus() }; return true
+            }
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                if (!ctl.isVod) panel = Panel.Channels else { ctl.togglePause(); poke() }
+                return true
+            }
+        }
+        return false
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .onPreviewKeyEvent { onRootKey(it) }
+            .focusRequester(rootFocus)
+            .focusable()
+    ) {
+        if (previewEngine == null) PlayerSurface(engine, Modifier.fillMaxSize())
+        else ZxImage((args as? VodArgs)?.pic.orEmpty(), Modifier.fillMaxSize())
+        GestureLayer(ctl, tv, onTap = {
+            if (tv && !ctl.isVod && panel == null) panel = Panel.Channels
+            else { controls = !controls; tick++ }
+        })
+
+        // 中央：缓冲转圈 / 暂停大图标（12.49）
+        if (ctl.buffering && !ctl.userPaused) CircularProgressIndicator(
+            color = c.accent, strokeWidth = 4.dp, modifier = Modifier.align(Alignment.Center).size(if (tv) 64.dp else 44.dp)
+        )
+        if (ctl.userPaused && !controls) Box(
+            Modifier.align(Alignment.Center).size(if (tv) 120.dp else 76.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Filled.Pause, null, tint = c.text, modifier = Modifier.size(if (tv) 64.dp else 40.dp)) }
+
+        AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().onFocusChanged { childFocused = it.hasFocus && !it.isFocused }) {
+                ControlsOverlay(ctl, tv, playFocus, pillFocus, onPanel = { panel = it; tick++ }, onPoke = { tick++ })
+            }
+        }
+        TopPill(ctl.hint, Modifier.align(Alignment.TopCenter).padding(top = if (tv) 56.dp else 20.dp), Icons.Outlined.Shield.takeIf { ctl.hint?.startsWith("已去除") == true })
+
+        // 右侧面板
+        AnimatedVisibility(
+            panel != null, enter = slideInHorizontally { it } + fadeIn(), exit = slideOutHorizontally { it } + fadeOut(),
+            modifier = Modifier.align(if (panel == Panel.Channels) Alignment.CenterStart else Alignment.CenterEnd)
+        ) {
+            Box(Modifier.onFocusChanged { if (it.hasFocus) childFocused = true }) {
+                when (panel) {
+                    Panel.Episodes -> EpisodePanel(ctl, tv) { panel = null }
+                    Panel.Lines -> ListPanel("线路", "同源切换，不自动换到别的源", ctl.lines.map { it.name + "  ·  " + it.episodes.size + " 集" }, ctl.lines.indexOfFirst { it.name == ctl.currentLineName }, tv) { i ->
+                        ctl.selectLine(ctl.lines[i].name); panel = null
+                    }
+                    Panel.Speed -> ListPanel("倍速", "", RATES.map { formatSpeed(it) }, RATES.indexOf(ctl.speed), tv) { i -> ctl.changeSpeed(RATES[i]); panel = null }
+                    Panel.Scale -> ListPanel("画面", "", VideoScale.entries.map { it.label }, ctl.scale.ordinal, tv) { i -> ctl.changeScale(VideoScale.entries[i]); panel = null }
+                    Panel.Channels -> ChannelDrawer(ctl, tv, onPick = { panel = null })
+                    null -> {}
+                }
+            }
+        }
+    }
+}
+
+
+/* =============================== 控制层 =============================== */
+
+@Composable
+private fun ControlsOverlay(
+    ctl: PlayerController,
+    tv: Boolean,
+    playFocus: FocusRequester,
+    pillFocus: FocusRequester,
+    onPanel: (Panel) -> Unit,
+    onPoke: () -> Unit,
+) {
+    val app = LocalApp.current
+    val c = ZxTheme.colors
+    val padH = if (tv) 96.dp else 20.dp
+    Box(Modifier.fillMaxSize()) {
+        // 上下渐变
+        Box(Modifier.fillMaxWidth().fillMaxHeight(0.28f).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent))))
+        Box(
+            Modifier.fillMaxWidth().fillMaxHeight(0.42f).align(Alignment.BottomCenter)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
+        )
+        // ---- 顶部：片名 + 集名；右上：源 · 线路 ----
+        Row(Modifier.fillMaxWidth().padding(start = padH, end = padH, top = if (tv) 56.dp else 16.dp), verticalAlignment = Alignment.Top) {
+            if (!tv) {
+                Icon(
+                    Icons.Outlined.ArrowBackIosNew, null, tint = c.text,
+                    modifier = Modifier.padding(end = 12.dp, top = 4.dp).size(22.dp)
+                        .clickable(remember { MutableInteractionSource() }, null) { app.pop() }
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(ctl.title, color = c.text, fontSize = if (tv) 40.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val sub = if (ctl.isVod) ctl.epName else {
+                    val (now, next) = ctl.epgNowNext()
+                    listOfNotNull(now?.let { "正在播 " + it.title }, next?.let { "下一个 " + it.title }).joinToString("  ·  ").ifBlank { ctl.epName }
+                }
+                if (sub.isNotBlank()) Text(sub, color = c.text2, fontSize = if (tv) 20.sp else 13.sp, maxLines = 1, modifier = Modifier.padding(top = 8.dp))
+            }
+            val right = if (ctl.isVod) {
+                listOfNotNull((ctl.args as? VodArgs)?.src?.name, ctl.currentLineName.ifBlank { null }).joinToString("  ·  ")
+            } else {
+                val n = ctl.currentChannel?.lines?.size ?: 0
+                listOfNotNull(ctl.liveSourceName.ifBlank { null }, if (n > 1) "线路 ${ctl.lineIdx + 1}/$n" else null).joinToString("  ·  ")
+            }
+            if (right.isNotBlank()) Text(
+                right, color = c.text2, fontSize = if (tv) 16.sp else 11.sp, maxLines = 1,
+                modifier = Modifier.glass(RoundedCornerShape(50), 0.5f).padding(horizontal = if (tv) 18.dp else 10.dp, vertical = if (tv) 9.dp else 5.dp)
+            )
+            if (tv) Text(
+                localTimeLabel().substring(6, 11), color = c.text2, fontSize = 16.sp,
+                modifier = Modifier.padding(start = 12.dp).glass(RoundedCornerShape(50), 0.5f).padding(horizontal = 18.dp, vertical = 9.dp)
+            )
+        }
+
+        // ---- 底部：播放键 + 时间 + 进度；胶囊行 ----
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = padH, end = padH, bottom = if (tv) 56.dp else 18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val size = if (tv) 96.dp else 52.dp
+                Box(
+                    Modifier.size(size).zxFocusable(CircleShape, { ctl.togglePause(); onPoke() }, BUTTON_FOCUS_SCALE, playFocus)
+                        .clip(CircleShape).background(c.accentGradient).border(2.dp, Color.White.copy(alpha = 0.6f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(if (ctl.userPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, tint = c.accentInk, modifier = Modifier.size(size * 0.45f))
+                }
+                if (ctl.isVod) {
+                    Text(formatTime(ctl.positionMs), color = c.text, fontSize = if (tv) 22.sp else 13.sp, modifier = Modifier.padding(start = if (tv) 26.dp else 12.dp, end = if (tv) 28.dp else 10.dp))
+                    SeekBar(ctl, tv, Modifier.weight(1f), onPoke)
+                    Text(formatTime(ctl.durationMs), color = c.text2, fontSize = if (tv) 22.sp else 13.sp, modifier = Modifier.padding(start = if (tv) 28.dp else 10.dp))
+                } else {
+                    val (now, next) = ctl.epgNowNext()
+                    Column(Modifier.weight(1f).padding(start = if (tv) 28.dp else 12.dp)) {
+                        Text(now?.title ?: "直播", color = c.text, fontSize = if (tv) 22.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        if (now != null) {
+                            val frac = ((com.linas.zxys.data.nowMs() - now.startMs).toFloat() / (now.endMs - now.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
+                            GoldProgress(frac, Modifier.fillMaxWidth().padding(vertical = 10.dp), height = if (tv) 6.dp else 4.dp)
+                        }
+                        if (next != null) Text("下一个  " + next.title, color = c.text3, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1)
+                    }
+                }
+            }
+            Spacer(Modifier.height(if (tv) 34.dp else 14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), modifier = Modifier.horizontalScrollIfPhone(tv)) {
+                if (ctl.isVod) {
+                    QuickPill(Icons.Outlined.FormatListBulleted, "选集", "${ctl.curIdx + 1} / ${ctl.playList.size}", tv, pillFocus) { onPanel(Panel.Episodes) }
+                    QuickPill(Icons.Outlined.Route, "线路", ctl.currentLineName.ifBlank { "—" }, tv) { if (ctl.lines.size > 1) onPanel(Panel.Lines) else app.toast("这部片只有一条线路") }
+                    QuickPill(Icons.Outlined.Speed, "倍速", formatSpeed(ctl.speed), tv) { onPanel(Panel.Speed) }
+                    QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
+                    QuickPill(Icons.Outlined.Shield, "去广告", if (ctl.adFilterOn) "已开" else "已关", tv, highlight = ctl.adFilterOn) { ctl.toggleAdFilter(); onPoke() }
+                } else {
+                    QuickPill(Icons.Outlined.FormatListBulleted, "台单", "${ctl.curCh + 1} / ${ctl.channels.size}", tv, pillFocus) { onPanel(Panel.Channels) }
+                    val n = ctl.currentChannel?.lines?.size ?: 0
+                    QuickPill(Icons.Outlined.Route, "线路", if (n > 0) "${ctl.lineIdx + 1} / $n" else "—", tv) { if (n > 1) ctl.selectLiveLine((ctl.lineIdx + 1) % n) }
+                    QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
+                    var fav by remember(ctl.curCh, ctl.lineIdx) { mutableStateOf(ctl.isLiveFav()) }
+                    QuickPill(if (fav) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, "收藏", if (fav) "已收藏" else "", tv, highlight = fav) {
+                        fav = ctl.toggleLiveFav(); app.toast(if (fav) "已收藏" else "已取消收藏")
+                    }
+                }
+                QuickPill(Icons.Outlined.Cast, "投屏", "", tv) { app.toast("投屏（ZXYS Cast）在第四期上线") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.horizontalScrollIfPhone(tv: Boolean): Modifier =
+    if (tv) this else this.horizontalScroll(androidx.compose.foundation.rememberScrollState())
+
+/** 金色进度 + 缓冲轨；TV 获得焦点时左右键 ±10 秒；手机可点按/拖动。 */
+@Composable
+private fun SeekBar(ctl: PlayerController, tv: Boolean, modifier: Modifier, onPoke: () -> Unit) {
+    val c = ZxTheme.colors
+    var focused by remember { mutableStateOf(false) }
+    var w by remember { mutableStateOf(IntSize.Zero) }
+    var dragFrac by remember { mutableStateOf<Float?>(null) }
+    val dur = ctl.durationMs
+    val frac = dragFrac ?: if (dur > 0) (ctl.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
+    Box(
+        modifier
+            .height(if (tv) 40.dp else 28.dp)
+            .onSizeChanged { w = it }
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent {
+                if (it.type == KeyEventType.KeyDown && (it.key == Key.DirectionLeft || it.key == Key.DirectionRight)) {
+                    ctl.seekBy(if (it.key == Key.DirectionLeft) -10_000 else 10_000); onPoke(); true
+                } else false
+            }
+            .focusable()
+            .pointerInput(dur) {
+                detectTapGestures { o -> if (dur > 0 && w.width > 0) { ctl.seekTo((o.x / w.width * dur).toLong()); onPoke() } }
+            }
+            .pointerInput(dur) {
+                detectDragGestures(
+                    onDragStart = { o -> if (w.width > 0) dragFrac = (o.x / w.width).coerceIn(0f, 1f) },
+                    onDragEnd = { dragFrac?.let { f -> if (dur > 0) ctl.seekTo((f * dur).toLong()) }; dragFrac = null; onPoke() },
+                    onDragCancel = { dragFrac = null },
+                ) { ch, _ -> if (w.width > 0) dragFrac = (ch.position.x / w.width).coerceIn(0f, 1f); onPoke() }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        // 缓冲轨：当前进度往后一段（读不到真实缓冲量，播放中画 +8%）
+        val buf = if (ctl.playing && dur > 0) (frac + 0.08f).coerceAtMost(1f) else frac
+        GoldProgress(frac, Modifier.fillMaxWidth(), buffered = buf, height = if (focused) 8.dp else if (tv) 6.dp else 4.dp)
+        val knob = if (tv) (if (focused) 30.dp else 24.dp) else 14.dp
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.offset(x = (maxWidth - knob) * frac).size(knob).clip(CircleShape).background(Color.White)
+                    .border(if (focused) 3.dp else 0.dp, c.accent, CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickPill(
+    icon: ImageVector, label: String, value: String, tv: Boolean,
+    focusRequester: FocusRequester? = null, highlight: Boolean = false, onClick: () -> Unit,
+) {
+    val c = ZxTheme.colors
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester)
+            .clip(shape).background(Color(0xFF14161E).copy(alpha = 0.66f)).border(1.dp, c.line, shape)
+            .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 13.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 6.dp)
+    ) {
+        Icon(icon, null, tint = if (highlight) c.accent else c.text2, modifier = Modifier.size(if (tv) 20.dp else 16.dp))
+        Text(label, color = if (highlight) c.accent else c.text2, fontSize = if (tv) 18.sp else 13.sp)
+        if (value.isNotBlank()) Text(value, color = if (highlight) c.accent2 else c.text, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/* =============================== 手势 =============================== */
+
+private enum class Drag { None, Seek, Bright, Volume }
+
+@Composable
+private fun GestureLayer(ctl: PlayerController, tv: Boolean, onTap: () -> Unit) {
+    val c = ZxTheme.colors
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var mode by remember { mutableStateOf(Drag.None) }
+    var seekTarget by remember { mutableLongStateOf(0L) }
+    var level by remember { mutableStateOf(0f) }
+    var acc by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val canBright = DeviceControls.setBrightness != null
+    val canVol = DeviceControls.setVolume != null
+    Box(
+        Modifier.fillMaxSize()
+            .onSizeChanged { size = it }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = { if (!tv || true) ctl.togglePause() },
+                )
+            }
+            .pointerInput(ctl.isVod) {
+                detectDragGestures(
+                    onDragStart = { o ->
+                        acc = androidx.compose.ui.geometry.Offset.Zero
+                        mode = Drag.None
+                        seekTarget = ctl.positionMs
+                        level = if (o.x < size.width / 2) DeviceControls.getBrightness?.invoke() ?: 0.5f else DeviceControls.getVolume?.invoke() ?: 0.5f
+                    },
+                    onDragEnd = {
+                        if (mode == Drag.Seek) ctl.seekTo(seekTarget)
+                        mode = Drag.None
+                    },
+                    onDragCancel = { mode = Drag.None },
+                ) { change, drag ->
+                    acc += drag
+                    if (mode == Drag.None && (abs(acc.x) > 24f || abs(acc.y) > 24f)) {
+                        mode = if (abs(acc.x) > abs(acc.y)) { if (ctl.isVod && ctl.durationMs > 0) Drag.Seek else Drag.None }
+                        else if (change.position.x < size.width / 2) { if (canBright) Drag.Bright else Drag.None }
+                        else { if (canVol) Drag.Volume else Drag.None }
+                    }
+                    when (mode) {
+                        Drag.Seek -> {
+                            // 满屏宽 = 3 分钟（不超过片长）
+                            val span = minOf(180_000L, ctl.durationMs)
+                            seekTarget = (seekTarget + (drag.x / size.width.coerceAtLeast(1) * span).toLong()).coerceIn(0L, ctl.durationMs)
+                        }
+                        Drag.Bright -> { level = (level - drag.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f); DeviceControls.setBrightness?.invoke(level) }
+                        Drag.Volume -> { level = (level - drag.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f); DeviceControls.setVolume?.invoke(level) }
+                        Drag.None -> {}
+                    }
+                }
+            }
+    ) {
+        if (mode != Drag.None) {
+            val text = when (mode) {
+                Drag.Seek -> formatTime(seekTarget) + " / " + formatTime(ctl.durationMs)
+                Drag.Bright -> "亮度 ${(level * 100).toInt()}%"
+                Drag.Volume -> "音量 ${(level * 100).toInt()}%"
+                Drag.None -> ""
+            }
+            Text(
+                text, color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center).glass(RoundedCornerShape(18.dp), 0.8f).padding(horizontal = 22.dp, vertical = 14.dp)
+            )
+        }
+    }
+}
+
+/* =============================== 面板 =============================== */
+
+@Composable
+private fun PanelBox(title: String, sub: String, tv: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    val c = ZxTheme.colors
+    Column(
+        Modifier.fillMaxHeight().width(if (tv) 560.dp else 320.dp)
+            .background(Brush.horizontalGradient(listOf(Color(0xF00E1016), Color(0xFA0A0B0F))))
+            .padding(horizontal = if (tv) 40.dp else 18.dp, vertical = if (tv) 56.dp else 18.dp)
+    ) {
+        Text(title, color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black)
+        if (sub.isNotBlank()) Text(sub, color = c.text3, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp))
+        Spacer(Modifier.height(if (tv) 26.dp else 14.dp))
+        content()
+    }
+}
+
+@Composable
+private fun ListPanel(title: String, sub: String, items: List<String>, selected: Int, tv: Boolean, onPick: (Int) -> Unit) {
+    val c = ZxTheme.colors
+    val first = remember { FocusRequester() }
+    PanelBox(title, sub, tv) {
+        val state = rememberLazyListState(selected.coerceAtLeast(0))
+        LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
+            itemsIndexed(items) { i, s ->
+                val sel = i == selected
+                val shape = RoundedCornerShape(14.dp)
+                Row(
+                    Modifier.fillMaxWidth().zxFocusable(shape, { onPick(i) }, 1.04f, if (i == selected.coerceAtLeast(0)) first else null, glow = false)
+                        .clip(shape).background(if (sel) c.text else c.surface).padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(s, color = if (sel) c.bg else c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (sel) Text("✓", color = c.bg, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
+}
+
+@Composable
+private fun EpisodePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit) {
+    val c = ZxTheme.colors
+    val first = remember { FocusRequester() }
+    val app = LocalApp.current
+    val a = ctl.args as VodArgs
+    val progress = remember {
+        app.stores.loadProgress().filter { it.vodId == a.vodId }.associate { it.epName to (if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f) }
+    }
+    PanelBox("选集", "${ctl.currentLineName} · 共 ${ctl.playList.size} 集", tv) {
+        val grid = rememberLazyGridState((ctl.curIdx - 4).coerceAtLeast(0))
+        LazyVerticalGrid(GridCells.Fixed(if (tv) 4 else 3), state = grid, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            itemsIndexed(ctl.playList) { i, ep ->
+                val cur = i == ctl.curIdx
+                val shape = RoundedCornerShape(12.dp)
+                Box(
+                    Modifier.height(if (tv) 64.dp else 46.dp)
+                        .zxFocusable(shape, { ctl.selectEpisode(i); onDone() }, 1.08f, if (cur) first else null, glow = false)
+                        .clip(shape).background(if (cur) c.accent.copy(alpha = 0.18f) else c.surface)
+                        .border(1.dp, if (cur) c.accent else c.line, shape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(ep.name, color = if (cur) c.accent2 else c.text, fontSize = if (tv) 18.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
+                    val p = progress[ep.name] ?: 0f
+                    if (p > 0f) GoldProgress(p, Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth(), height = 3.dp)
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
+}
+
+/** 直播台单：源 / 分组 / 台（台名 + 当前节目）。 */
+@Composable
+private fun ChannelDrawer(ctl: PlayerController, tv: Boolean, onPick: () -> Unit) {
+    val c = ZxTheme.colors
+    val la = ctl.args as LiveArgs
+    val groups = remember(ctl.channels) { ctl.channels.map { it.group.ifBlank { "全部" } }.distinct() }
+    var group by remember(ctl.channels) { mutableStateOf(ctl.currentChannel?.group?.ifBlank { "全部" }?.takeIf { it in groups } ?: groups.firstOrNull() ?: "全部") }
+    val inGroup = remember(ctl.channels, group) { ctl.channels.withIndex().filter { it.value.group.ifBlank { "全部" } == group } }
+    val curFocus = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    LaunchedEffect(group) {
+        val i = inGroup.indexOfFirst { it.index == ctl.curCh }.coerceAtLeast(0)
+        runCatching { listState.scrollToItem(i) }
+        delay(80)
+        runCatching { curFocus.requestFocus() }
+    }
+    Row(
+        Modifier.fillMaxHeight().width(if (tv) 860.dp else 420.dp)
+            .background(Brush.horizontalGradient(listOf(Color(0xFA0A0B0F), Color(0xEE0E1016))))
+            .padding(vertical = if (tv) 48.dp else 14.dp)
+    ) {
+        Column(Modifier.width(if (tv) 260.dp else 130.dp).padding(start = if (tv) 40.dp else 12.dp, end = 12.dp)) {
+            if (la.sourceNames.size > 1) {
+                Text("源", color = c.text3, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(bottom = 8.dp))
+                la.sourceNames.forEach { s ->
+                    DrawerItem(s, s == ctl.liveSourceName, tv) { ctl.switchLiveSource(s) }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            Text("分组", color = c.text3, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(bottom = 8.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                itemsIndexed(groups) { _, g -> DrawerItem(g, g == group, tv) { group = g } }
+            }
+        }
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).padding(end = if (tv) 32.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            itemsIndexed(inGroup, key = { _, iv -> iv.index }) { _, iv ->
+                val ch = iv.value
+                val cur = iv.index == ctl.curCh
+                val (now, _) = com.linas.zxys.data.EpgStore.nowAndNext(com.linas.zxys.data.EpgStore.progsFor(ctl.epgMap, ch.name))
+                val shape = RoundedCornerShape(14.dp)
+                Row(
+                    Modifier.fillMaxWidth().zxFocusable(shape, { ctl.selectChannel(iv.index); onPick() }, 1.03f, if (cur) curFocus else null, glow = false)
+                        .clip(shape).background(if (cur) c.accent.copy(alpha = 0.16f) else Color.Transparent)
+                        .padding(horizontal = 18.dp, vertical = if (tv) 14.dp else 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("${iv.index + 1}", color = c.text3, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.width(if (tv) 52.dp else 34.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(ch.name, color = if (cur) c.accent2 else c.text, fontSize = if (tv) 21.sp else 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (now != null) Text(now.title, color = c.text3, fontSize = if (tv) 15.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (ch.lines.size > 1) Text("${ch.lines.size} 线", color = c.accent, fontSize = if (tv) 14.sp else 10.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerItem(text: String, sel: Boolean, tv: Boolean, onClick: () -> Unit) {
+    val c = ZxTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Text(
+        text, color = if (sel) c.bg else c.text2, fontSize = if (tv) 18.sp else 13.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).zxFocusable(shape, onClick, 1.04f, glow = false)
+            .clip(shape).background(if (sel) c.text else Color.Transparent).padding(horizontal = 14.dp, vertical = if (tv) 11.dp else 8.dp)
+    )
+}

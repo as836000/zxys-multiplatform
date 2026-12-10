@@ -1,0 +1,358 @@
+package com.linas.zxys.ui.detail
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.ArrowBackIosNew
+import androidx.compose.material.icons.outlined.Cast
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linas.zxys.data.AltSource
+import com.linas.zxys.data.Episode
+import com.linas.zxys.data.FavoriteVod
+import com.linas.zxys.data.FetchError
+import com.linas.zxys.data.FetchException
+import com.linas.zxys.data.MediaUrls
+import com.linas.zxys.data.NeedsSniffingException
+import com.linas.zxys.data.PlayLine
+import com.linas.zxys.data.SearchFilter
+import com.linas.zxys.data.VodClient
+import com.linas.zxys.data.VodDetail
+import com.linas.zxys.data.VodSource
+import com.linas.zxys.data.WatchProgress
+import com.linas.zxys.data.sniffIfPage
+import com.linas.zxys.theme.ZxTheme
+import com.linas.zxys.ui.LocalApp
+import com.linas.zxys.ui.Route
+import com.linas.zxys.ui.kit.*
+import com.linas.zxys.ui.player.VodArgs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * 详情：全幅剧照 + 左侧渐暗；海报、片名、元信息、简介；主按钮「继续 第 N 集 · 进度」；
+ * 线路 chips（同源切换）；选集格子（进度下划线、「新」角标、倒序）；换源（聚合搜索里的同片其他源，找同一集续看）。
+ * 逻辑来源旧版 VodScreens.DetailScreen（点集只解析被点那集、解析页先嗅探、Empty/Parse 自动跳聚合搜索）。
+ */
+@Composable
+fun DetailScreen(route: Route.Detail) {
+    val app = LocalApp.current
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val scope = rememberCoroutineScope()
+    val src = route.src
+    val item = route.item
+
+    var detail by remember { mutableStateOf<VodDetail?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf("") }
+    var resolving by remember { mutableStateOf(false) }
+    var lineIdx by remember { mutableIntStateOf(0) }
+    var reversed by remember { mutableStateOf(false) }
+    var fav by remember { mutableStateOf(app.stores.isFavVod(src.api, item.id)) }
+    // 审查第 15 条：进度按（源 api, vodId, 集名）认；老记录没有 sourceApi 的按 vodId 兜底
+    val progress = remember {
+        try { app.stores.loadProgress() } catch (_: Exception) { emptyList() }
+            .filter { (it.sourceApi == src.api || it.sourceApi.isEmpty()) && it.vodId == item.id }
+    }
+    val lastProg: WatchProgress? = remember { progress.maxByOrNull { it.updatedAt } }
+    // 换源进来时要接着看的集（找同集）；否则最近一次断点
+    val wantEp = route.focusEp.ifBlank { lastProg?.epName.orEmpty() }
+    val wantPos = if (route.focusEp.isNotBlank()) route.focusPos else lastProg?.positionMs ?: 0L
+    fun posOf(ep: String): Long = progress.firstOrNull { it.epName == ep }?.positionMs ?: if (ep == route.focusEp) route.focusPos else 0L
+    fun fracOf(ep: String): Float = progress.firstOrNull { it.epName == ep }?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } ?: 0f
+
+    LaunchedEffect(Unit) {
+        val r = try { app.repo.detail(src, item.id) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+        r.onSuccess { d ->
+            detail = d
+            loading = false
+            app.rememberPic(src.api, d.id.ifBlank { item.id }, d.pic.ifBlank { item.pic })
+            // 有断点就落到断点那条线路
+            if (wantEp.isNotBlank()) d.lines.indexOfFirst { l -> l.episodes.any { it.name == wantEp } }.takeIf { it >= 0 }?.let { lineIdx = it }
+        }.onFailure { e ->
+            loading = false
+            error = VodClient.describeFailure(e)
+            // 源里没有这部（Empty/Parse）且没有别的源可挑：跳聚合搜索（审查第 35 条：弹掉详情防死循环）
+            val err = (e as? FetchException)?.error
+            if ((err == FetchError.Empty || err == FetchError.Parse) && item.name.isNotBlank() && route.alts.isEmpty()) {
+                app.replaceTop(Route.Search(prefill = item.name))
+            }
+        }
+    }
+
+    // Task 13：同片别的源（聚合搜索结果里来，跳过当前源；fix10 按源 id 认）
+    val altSources: List<AltSource> = remember(route.alts) {
+        val all = app.stores.loadVodSources()
+        route.alts.mapNotNull { it2 ->
+            val s = SearchFilter.findSourceFor(it2, all) ?: return@mapNotNull null
+            if (s.id == src.id) null else AltSource(s.id, it2.id, it2.name)
+        }.distinctBy { it.sourceApi }
+    }
+
+    /** 点集只解析被点那一集，其余集播放页后台接着解析。12.50：进播放页时把详情弹掉（返回直接回结果列表）。 */
+    fun play(d: VodDetail, line: PlayLine, ep: Episode, pos: Long) {
+        if (resolving) return
+        scope.launch {
+            resolving = true
+            try {
+                val epIdx = line.episodes.indexOf(ep).coerceAtLeast(0)
+                var url = ep.url
+                var headers: Map<String, String> = emptyMap()
+                if (src.isEngineKind) {
+                    val r = app.repo.resolvePlay(src, line.name, ep.url)
+                    r.onSuccess { (u, h) -> url = u; headers = h }
+                        .onFailure { e ->
+                            if (e is NeedsSniffingException && e.pageUrl.isNotBlank()) {
+                                // Task 20：要嗅探的线路——抓页面里的直链；抓不到也进播放器走同一条兜底链（12.45）
+                                url = sniffIfPage(e.pageUrl)
+                            } else {
+                                app.toast("这集解析失败，换一集试试")
+                                return@launch
+                            }
+                        }
+                } else if (url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
+                    // 12.46：CMS 解析页先嗅探再播；嗅探空结果照样进播放器，播不了走兜底链
+                    url = sniffIfPage(url)
+                }
+                val eps = line.episodes.mapIndexed { i, e -> if (i == epIdx) Episode(e.name, url) else e }
+                app.replaceTop(
+                    Route.Player(
+                        VodArgs(
+                            title = d.name.ifBlank { item.name }, pic = d.pic.ifBlank { item.pic }, src = src, vodId = d.id.ifBlank { item.id },
+                            lines = d.lines, lineIndex = d.lines.indexOf(line).coerceAtLeast(0), episodes = eps, index = epIdx,
+                            resumeMs = pos, headers = headers, altSources = altSources,
+                        )
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                app.toast("起播失败：" + VodClient.describeFailure(e))
+            } finally {
+                resolving = false
+            }
+        }
+    }
+
+    // 「继续观看」进来：加载完自动按断点续播
+    var autoPlayed by remember { mutableStateOf(false) }
+    LaunchedEffect(detail) {
+        val d = detail ?: return@LaunchedEffect
+        if (!route.autoPlay || autoPlayed) return@LaunchedEffect
+        autoPlayed = true
+        val line = d.lines.firstOrNull { l -> l.episodes.any { it.name == wantEp } } ?: d.lines.firstOrNull() ?: return@LaunchedEffect
+        val ep = SearchFilter.findSameEpisode(line.episodes, wantEp, -1) ?: line.episodes.firstOrNull() ?: return@LaunchedEffect
+        play(d, line, ep, if (ep.name == wantEp) wantPos else 0L)
+    }
+
+    val primaryFocus = remember { FocusRequester() }
+    Box(Modifier.fillMaxSize().background(c.bg)) {
+        val pic = detail?.pic?.ifBlank { null } ?: item.pic
+        // 全幅剧照 + 左侧渐暗 + 底部渐暗
+        ZxImage(pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(if (tv) 0.66f else 1f).fillMaxHeight(if (tv) 1f else 0.42f), alignment = Alignment.TopCenter, alpha = 0.9f)
+        if (tv) {
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.bg, 0.34f to c.bg, 0.62f to c.bg.copy(alpha = 0.55f), 1f to Color.Transparent)))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Transparent, 1f to c.bg.copy(alpha = 0.92f))))
+        } else {
+            Box(Modifier.fillMaxWidth().fillMaxHeight(0.42f).background(Brush.verticalGradient(0f to c.bg.copy(alpha = 0.3f), 0.6f to c.bg.copy(alpha = 0.6f), 1f to c.bg)))
+        }
+
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
+                .padding(horizontal = if (tv) 96.dp else 20.dp)
+                .padding(top = if (tv) 44.dp else 8.dp, bottom = if (tv) 60.dp else 40.dp)
+        ) {
+            // 返回
+            Row(
+                Modifier.zxFocusable(RoundedCornerShape(50), { app.pop() }, 1.06f, glow = false).padding(vertical = 8.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.ArrowBackIosNew, null, tint = c.text2, modifier = Modifier.size(if (tv) 20.dp else 18.dp))
+                Text("返回", color = c.text2, fontSize = if (tv) 20.sp else 15.sp, modifier = Modifier.padding(start = 10.dp))
+            }
+            Spacer(Modifier.height(if (tv) 36.dp else if (pic.isNotBlank()) 120.dp else 12.dp))
+
+            val d = detail
+            // ---- 头部：海报 + 信息 ----
+            Row {
+                if (tv) {
+                    Box(Modifier.width(300.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A1C22))) {
+                        ZxImage(pic, Modifier.fillMaxSize(), placeholderText = item.name)
+                    }
+                    Spacer(Modifier.width(56.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        d?.name?.ifBlank { null } ?: item.name, color = c.text, fontSize = if (tv) 68.sp else 32.sp, fontWeight = FontWeight.Black,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = if (tv) 80.sp else 40.sp
+                    )
+                    Spacer(Modifier.height(if (tv) 14.dp else 8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp)) {
+                        val eps = d?.lines?.getOrNull(lineIdx)?.episodes?.size ?: 0
+                        val meta = listOf(d?.year ?: item.year, d?.area.orEmpty(), item.typeName, if (eps > 1) "全 $eps 集" else "").filter { it.isNotBlank() }
+                        meta.forEach { Text(it, color = c.text2, fontSize = if (tv) 20.sp else 13.sp, maxLines = 1) }
+                        if (item.remarks.isNotBlank()) Text(
+                            item.remarks, color = c.text2, fontSize = if (tv) 14.sp else 11.sp, maxLines = 1,
+                            modifier = Modifier.border(1.dp, c.line, RoundedCornerShape(50)).background(c.surface, RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        "来源 " + src.name, color = c.accent, fontSize = if (tv) 16.sp else 12.sp,
+                        modifier = Modifier.padding(top = if (tv) 10.dp else 6.dp)
+                    )
+                    if (!d?.content.isNullOrBlank()) Text(
+                        d!!.content, color = c.text2, fontSize = if (tv) 20.sp else 14.sp, lineHeight = if (tv) 34.sp else 22.sp,
+                        maxLines = if (tv) 2 else 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (tv) 18.dp else 12.dp).widthIn(max = 820.dp)
+                    )
+                    val crew = listOfNotNull(d?.director?.ifBlank { null }?.let { "导演 $it" }, d?.actor?.ifBlank { null }?.let { "主演 $it" }).joinToString("  ·  ")
+                    if (crew.isNotBlank()) Text(crew, color = c.text3, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).widthIn(max = 820.dp))
+                    Spacer(Modifier.height(if (tv) 32.dp else 18.dp))
+                    // ---- 主按钮 ----
+                    Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val line = d?.lines?.getOrNull(lineIdx)
+                        val resumeEp = line?.let { SearchFilter.findSameEpisode(it.episodes, wantEp, -1) }?.takeIf { wantEp.isNotBlank() }
+                        val label = when {
+                            d == null -> if (loading) "正在加载…" else "无法播放"
+                            resolving -> "正在解析…"
+                            resumeEp != null && wantPos > 0 -> "继续 ${resumeEp.name} · ${formatTime(posOf(resumeEp.name).takeIf { it > 0 } ?: wantPos)}"
+                            line?.episodes?.isNotEmpty() == true -> "播放 " + line.episodes.first().name
+                            else -> "暂无可播放的集"
+                        }
+                        ZxButton(label, Icons.Filled.PlayArrow, primary = true, focusRequester = primaryFocus, onClick = {
+                            val dd = d ?: return@ZxButton
+                            val l = dd.lines.getOrNull(lineIdx) ?: return@ZxButton
+                            val ep = resumeEp ?: l.episodes.firstOrNull() ?: return@ZxButton
+                            play(dd, l, ep, if (resumeEp != null) posOf(ep.name).takeIf { it > 0 } ?: wantPos else 0L)
+                        })
+                        ZxButton(if (fav) "已收藏" else "收藏", if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, primary = false, onClick = {
+                            fav = app.stores.toggleFavVod(FavoriteVod(src.api, item.id, d?.name?.ifBlank { null } ?: item.name, pic))
+                            app.toast(if (fav) "已收藏" else "已取消收藏")
+                        })
+                        ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = { app.toast("投屏（ZXYS Cast）在第四期上线") })
+                    }
+                }
+            }
+            LaunchedEffect(detail) { if (detail != null) { delay(120); runCatching { primaryFocus.requestFocus() } } }
+
+            when {
+                loading -> Loading(Modifier.fillMaxWidth().padding(top = 80.dp), "正在加载详情…")
+                d == null -> EmptyHint(error.ifBlank { "详情加载失败" }, Modifier.fillMaxWidth().padding(top = 40.dp))
+                else -> {
+                    // ---- 线路 ----
+                    if (d.lines.isNotEmpty()) {
+                        Spacer(Modifier.height(if (tv) 64.dp else 28.dp))
+                        SectionTitle("线路", "同源切换，不自动换到别的源")
+                        Spacer(Modifier.height(if (tv) 20.dp else 12.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                            itemsIndexed(d.lines) { i, l ->
+                                ZxChip(src.name + " · " + l.name, i == lineIdx, { lineIdx = i }, tail = "${l.episodes.size}集", check = true)
+                            }
+                        }
+                    }
+                    // ---- 换源（聚合搜索里同片其他源，找同一集续看） ----
+                    if (route.alts.size > 1) {
+                        Spacer(Modifier.height(if (tv) 28.dp else 16.dp))
+                        SectionTitle("换源", "同一部片在其他源，换过去接着看这一集")
+                        Spacer(Modifier.height(if (tv) 16.dp else 10.dp))
+                        val all = remember { app.stores.loadVodSources() }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                            itemsIndexed(route.alts) { _, alt ->
+                                val s: VodSource? = SearchFilter.findSourceFor(alt, all)
+                                val cur = s?.id == src.id && alt.id == item.id
+                                val ok = s != null && app.repo.isRunnable(s)
+                                ZxChip(alt.sourceName.ifBlank { s?.name ?: "?" }, cur, {
+                                    if (!cur && s != null) {
+                                        if (!ok) app.toast("${s.name}：${app.repo.spider.unavailableReason}")
+                                        else {
+                                            val curLine = d.lines.getOrNull(lineIdx)
+                                            val ep = wantEp.ifBlank { curLine?.episodes?.firstOrNull()?.name.orEmpty() }
+                                            app.replaceTop(Route.Detail(s, alt, route.alts, focusEp = ep, focusPos = posOf(ep)))
+                                        }
+                                    }
+                                }, tail = if (!ok) "仅安卓可用" else "", check = true, dimmed = !ok)
+                            }
+                        }
+                    }
+                    // ---- 选集 ----
+                    val line = d.lines.getOrNull(lineIdx)
+                    if (line != null && line.episodes.isNotEmpty()) {
+                        Spacer(Modifier.height(if (tv) 40.dp else 20.dp))
+                        val eps = if (reversed) line.episodes.asReversed() else line.episodes
+                        SectionTitle(
+                            "选集", "1–${line.episodes.size} · " + (item.remarks.ifBlank { "共 ${line.episodes.size} 集" }),
+                            trailing = { ZxChip(if (reversed) "⇅ 正序" else "⇅ 倒序", reversed, { reversed = !reversed }) }
+                        )
+                        Spacer(Modifier.height(if (tv) 20.dp else 12.dp))
+                        val cols = if (tv) 12 else 5
+                        val target = SearchFilter.findSameEpisode(line.episodes, wantEp, -1)?.takeIf { wantEp.isNotBlank() }
+                        eps.chunked(cols).forEach { row ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = if (tv) 7.dp else 5.dp), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp)) {
+                                row.forEach { ep ->
+                                    val isNew = ep === line.episodes.last() && line.episodes.size > 1 && item.remarks.contains("更新")
+                                    EpisodeTile(ep.name, fracOf(ep.name), ep == target, isNew, tv, Modifier.weight(1f)) {
+                                        play(d, line, ep, posOf(ep.name))
+                                    }
+                                }
+                                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 选集格子：当前（断点）集金边；有进度画金色下划线；最新一集「新」角标。 */
+@Composable
+private fun EpisodeTile(name: String, frac: Float, current: Boolean, isNew: Boolean, tv: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val c = ZxTheme.colors
+    val shape = RoundedCornerShape(if (tv) 10.dp else 8.dp)
+    Box(modifier) {
+        Box(
+            Modifier.fillMaxWidth().height(if (tv) 64.dp else 44.dp)
+                .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE)
+                .clip(shape)
+                .background(if (current) c.surface2 else c.surface)
+                .border(1.dp, if (current) c.accent else c.line, shape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                name.removePrefix("第").removeSuffix("集").ifBlank { name }, color = if (current) c.text else if (frac > 0.97f) c.text3 else c.text,
+                fontSize = if (tv) 20.sp else 14.sp, fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp)
+            )
+            if (frac > 0f) Box(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = if (tv) 9.dp else 6.dp).fillMaxWidth(0.78f).height(3.dp)
+                    .clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.18f))
+            ) { Box(Modifier.fillMaxHeight().fillMaxWidth(frac.coerceIn(0f, 1f)).background(c.accent)) }
+        }
+        if (isNew) Text(
+            "新", color = c.accentInk, fontSize = if (tv) 12.sp else 9.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-8).dp).clip(RoundedCornerShape(6.dp)).background(c.accent).padding(horizontal = 5.dp, vertical = 1.dp)
+        )
+    }
+}

@@ -34,3 +34,14 @@ compose.desktop {
         }
     }
 }
+
+// headless 截图（沙箱核对用）：gradle :desktopApp:shots -PshotsDir=<输出目录> -PmockImg=<效果图素材目录>
+tasks.register<JavaExec>("shots") {
+    mainClass.set("com.linas.zxys.desktop.ShotsKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    args(
+        (project.findProperty("shotsDir") ?: "shots").toString(),
+        (project.findProperty("mockImg") ?: "img").toString()
+    )
+    jvmArgs("-Djava.awt.headless=true")
+}

@@ -62,7 +62,29 @@ interface PlayerEngine {
     fun setSpeed(speed: Float)
     fun stop()
     fun release()
+
+    // ---- 2b 播放页兜底链要读的（默认值给桌面/iOS 占位引擎） ----
+    /** 引擎此刻在播（VLC isPlaying）。 */
+    val isPlaying: Boolean get() = state.value == PlayState.Playing
+    /** 这一路收到过 Playing（首帧）。 */
+    val hasStarted: Boolean get() = false
+    /** 这一路 play() 时要求的起播进度（没出首帧时换线/重试用它续播）。 */
+    val lastStartMs: Long get() = 0L
+    /** 这一路真正 play() 的墙钟 / 引擎最后一次动静（直播 5 秒死流判定用）。 */
+    val playCalledWallMs: Long get() = 0L
+    val lastActivityMs: Long get() = 0L
+    /** 换线/换源进行中（播放页设置），期间看门狗不判卡死。 */
+    var switching: Boolean
+        get() = false
+        set(@Suppress("UNUSED_PARAMETER") value) {}
+    /** 卡着的时候也转圈。 */
+    fun looksStalled(): Boolean = false
+    /** 画面比例。 */
+    fun setVideoScale(scale: VideoScale) {}
 }
+
+/** 画面：适应 / 填充 / 16:9 / 4:3 / 原始。 */
+enum class VideoScale(val label: String) { Fit("适应"), Fill("填充"), R16x9("16:9"), R4x3("4:3"), Original("原始") }
 
 /**
  * 爬虫引擎（平台层）：安卓本地跑 jar/py/Guard；桌面/iOS 现在返回“仅安卓可用”（第四期接“电视当引擎”）。

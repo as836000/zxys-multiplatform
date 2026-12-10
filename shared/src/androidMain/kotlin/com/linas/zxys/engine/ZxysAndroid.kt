@@ -33,5 +33,8 @@ object ZxysAndroid {
         TlsTrust.init(app)
         // jar 引擎只存 context，首次调用时才下载/加载。
         JarEngine.init(app)
+        // 2b：直播用 LIVE 档 VLC；扫码推送导入的局域网小服务。
+        com.linas.zxys.platform.PlayerEngines.factory = { live -> VlcPlayerEngine(if (live) VlcProfile.LIVE else VlcProfile.VOD) }
+        com.linas.zxys.platform.ScanPush.start = { onText -> com.linas.zxys.platform.startScanPushServer(onText) }
     }
 }
