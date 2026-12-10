@@ -1,0 +1,540 @@
+package com.linas.zxys.engine
+
+import com.linas.zxys.data.PlayerConfig
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import org.videolan.libvlc.interfaces.IVLCVout
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+
+/**
+ * 来源 android data/VlcEngine.kt（fix16，原样搬入；只加了 isUserPaused 读口）。PlayerEngine 适配见 VlcPlayerEngine.kt。
+ *
+ * 12.38：唯一播放器（LibVLC 3.6.0）。点播、直播、音乐、KTV、云盘音频全走它，
+ * ExoPlayer/Media3 已整个拿掉。LibVLC 懒创建：不播时根本不建实例，不占内存不拖启动。
+ * 回调一律 post 到主线程，调用方直接改 Compose 状态就行。
+ *
+ * 12.38：按用途分三档调优（选项名逐个对 libvlc-all 3.6.0 的 libvlc.so 字符串核过，
+ * 都在；libvlc 3.6 没有 :http-header 选项，所以请求头只能走下面三条路）：
+ * 直播要换台快、缓存不能太大，但他家网一抖就卡、缓存不能太小——网络缓存 1000ms；
+ * 点播可以等一等求稳——网络缓存 3000ms；音乐是纯音频——500ms 就够。
+ * 三档都开 http-reconnect（网一抖断了自动重连）；视频两档开硬件解码 + 掉帧/跳帧
+ *（老机器解不动时丢帧保音画同步，不硬扛）。
+ */
+enum class VlcProfile {
+    LIVE,
+    VOD,
+    MUSIC
+}
+
+class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.VOD) {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var libVlc: LibVLC? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var pendingSeekMs = 0L
+    // 12.30：起播看门狗——这路播起来过没有（收到 Playing 即 true）。
+    private var everPlayed = false
+    // 12.51：用户按过暂停没有（pause() 置真、resume()/stop() 清掉）。起播看门狗
+    // 只认它——加载中按暂停后，看门狗不再把播顶起来。
+    private var userPaused = false
+    /** 2a：给 PlayerEngine 适配层读（看门狗认它）。 */
+    val isUserPaused: Boolean get() = userPaused
+    private var playWatchdog: Runnable? = null
+    private var watchdogShots = 0
+    // 12.34：这次起播的时刻（报错时算耗时用）。
+    private var playStartMs = 0L
+    // 12.39：等 surface 建好再播的一次性回调（见 play()）；stop() 里摘掉。
+    private var surfaceReadyCallback: IVLCVout.Callback? = null
+    // 12.38：画面贴上没有——纯音频没贴画面，stop() 里别调 detachViews。
+    private var viewsAttached = false
+    // fix13：上一次 play() 的参数（卡死看门狗原地重开同一地址用）。
+    private var lastLayout: VLCVideoLayout? = null
+    private var lastUrl: String = ""
+    private var lastUa: String = ""
+    private var lastReferer: String = ""
+    private var lastHeaders: Map<String, String> = emptyMap()
+    // fix13：软恢复（暂停→继续）期间的 Paused 事件不往外报——不是用户暂停，别亮大暂停。
+    @Volatile
+    private var nudging = false
+    private var lastBufferPct = -1f
+
+    /** fix13：引擎最后一次有动静（Opening / 缓冲百分比变化 / 时间前进）的墙钟时间。 */
+    @Volatile
+    var lastActivityMs: Long = 0L
+        private set
+    /** fix13：这一路真正调 play() 的墙钟时间（去广告预取之后）。 */
+    @Volatile
+    var playCalledWallMs: Long = 0L
+        private set
+    /** fix13：这一路 play() 时要求的起播进度（还没出首帧时换源/重试用它续播）。 */
+    @Volatile
+    var lastStartMs: Long = 0L
+        private set
+    /** fix13：这一路收到过 Playing 没有。 */
+    val hasStarted: Boolean get() = everPlayed
+
+    /** 播起来了（首帧出来）。 */
+    var onPlaying: (() -> Unit)? = null
+    /** 暂停了（用户按暂停 / 播被暂停）。与 onPlaying 对称，事件驱动置暂停标志。 */
+    var onPaused: (() -> Unit)? = null
+    /** 播失败 / 异常结束，参数是原因说明。 */
+    var onError: ((String) -> Unit)? = null
+    /** 播到自然结束（点播一集播完；直播不应该自然结束）。 */
+    var onEnded: (() -> Unit)? = null
+
+    val isPlaying: Boolean get() = try { mediaPlayer?.isPlaying == true } catch (_: Exception) { false }
+    val positionMs: Long get() = try { mediaPlayer?.time ?: 0L } catch (_: Exception) { 0L }
+    val durationMs: Long get() = try { mediaPlayer?.length ?: 0L } catch (_: Exception) { 0L }
+    val seekable: Boolean get() = try { mediaPlayer?.isSeekable == true } catch (_: Exception) { false }
+    // 12.38：正在缓冲（Buffering 事件，音乐卡死看门狗和“缓冲中…”在用）。
+    @Volatile
+    var isBuffering: Boolean = false
+        private set
+
+    private fun libVlcOptions(): ArrayList<String> = when (profile) {
+        // 直播：换台要快、缓存别太大；但他家网一抖就卡，1000ms 是底线（VLC 默认值）。
+        VlcProfile.LIVE -> arrayListOf(
+            "--network-caching=1000",
+            "--live-caching=300",
+            "--file-caching=300",
+            "--drop-late-frames",
+            "--skip-frames",
+            "--avcodec-hw=any",
+            "--http-reconnect"
+        )
+        // 点播：可以等一等求稳，网络缓存拉到 3000ms，网抖也不卡。
+        VlcProfile.VOD -> arrayListOf(
+            // fix13：去广告后是本地 m3u8（file://），分片仍走网络缓存；本地读缓存给到 2000ms。
+            // fix15：fix14 去掉跳帧+锁最高码率后安卓点播卡顿——缓存加到 5s，恢复跳帧。
+            "--network-caching=5000",
+            "--live-caching=300",
+            "--file-caching=3000",
+            "--drop-late-frames",
+            "--skip-frames",
+            "--avcodec-hw=any",
+            "--http-reconnect"
+        )
+        // 音乐：纯音频，500ms 就够，起播快。
+        VlcProfile.MUSIC -> arrayListOf(
+            "--network-caching=500",
+            "--http-reconnect"
+        )
+    }
+
+    private fun attachListener(mp: MediaPlayer) {
+        mp.setEventListener { event ->
+            when (event.type) {
+                MediaPlayer.Event.Opening -> {
+                    lastActivityMs = System.currentTimeMillis()
+                }
+                MediaPlayer.Event.TimeChanged -> {
+                    lastActivityMs = System.currentTimeMillis()
+                }
+                MediaPlayer.Event.Playing -> {
+                    nudging = false
+                    lastActivityMs = System.currentTimeMillis()
+                    // 点播续播：开播前 setTime 不一定生效，首帧出来后再 seek 一次才稳。
+                    val seek = pendingSeekMs
+                    if (seek > 0) {
+                        pendingSeekMs = 0
+                        try { mp.time = seek } catch (_: Exception) { }
+                    }
+                    everPlayed = true
+                    isBuffering = false
+                    cancelPlayWatchdog()
+                    postMain { if (mediaPlayer === mp) onPlaying?.invoke() }
+                }
+                // 12.51：Paused 事件——与 Playing 对称，暂停标志走事件驱动，不再靠
+                // “调完立刻读 isPlaying”竞态；顺手清掉 isBuffering（pause 之前若正
+                // 在缓冲，stale 的缓冲标志单独就能把转圈顶起来）。
+                MediaPlayer.Event.Paused -> {
+                    isBuffering = false
+                    if (!nudging) postMain { if (mediaPlayer === mp) onPaused?.invoke() }
+                }
+                MediaPlayer.Event.Buffering -> {
+                    val pct = event.buffering
+                    isBuffering = pct < 100f
+                    if (pct != lastBufferPct) {
+                        lastBufferPct = pct
+                        lastActivityMs = System.currentTimeMillis()
+                    }
+                }
+                MediaPlayer.Event.EncounteredError -> {
+                    cancelPlayWatchdog()
+                    isBuffering = false
+                    // 12.34：报错带上耗时和有没有出过首帧——立刻就错是网络/解析，
+                    // 出过首帧才错是解码/中途断流；之前只有“播放出错”四个字，分不出来。
+                    val elapsed = if (playStartMs > 0) SystemClock.elapsedRealtime() - playStartMs else -1
+                    val detail = if (elapsed >= 0) {
+                        "LibVLC 播放出错（${elapsed}ms，${if (everPlayed) "已出首帧" else "未出首帧"}）"
+                    } else {
+                        "LibVLC 播放出错"
+                    }
+                    postMain { if (mediaPlayer === mp) onError?.invoke(detail) }
+                }
+                MediaPlayer.Event.EndReached -> {
+                    isBuffering = false
+                    // 12.45：EndReached 也要取消起播看门狗——以前只有 Playing /
+                    // EncounteredError 取消，死流发 EndReached 后看门狗还活着，1.5 秒
+                    // 后对已结束的旧播放器再调一次 play()，死流重播、再发 EndReached、
+                    // 播放页再 +1 集（2→6 的放大器）。归属校验同款：过期播放器的事件
+                    // 不许再推进（postMain 投递有延迟，回调时可能已切到下一路）。
+                    cancelPlayWatchdog()
+                    postMain { if (mediaPlayer === mp) onEnded?.invoke() }
+                }
+            }
+        }
+    }
+
+    fun play(layout: VLCVideoLayout, url: String, ua: String, referer: String, startMs: Long, speed: Float, headers: Map<String, String> = emptyMap()) {
+        stop()
+        lastLayout = layout
+        lastUrl = url
+        lastUa = ua
+        lastReferer = referer
+        lastHeaders = headers
+        lastStartMs = startMs
+        playCalledWallMs = System.currentTimeMillis()
+        lastActivityMs = playCalledWallMs
+        lastBufferPct = -1f
+        val lib = libVlc ?: LibVLC(appContext, libVlcOptions()).also { libVlc = it }
+        val mp = MediaPlayer(lib)
+        mediaPlayer = mp
+        pendingSeekMs = startMs
+        attachListener(mp)
+        val media = buildMedia(lib, url, ua, referer, headers)
+        mp.media = media
+        media.release()
+        mp.attachViews(layout, null, false, false)
+        viewsAttached = true
+        try { mp.rate = speed } catch (_: Exception) { }
+        playStartMs = SystemClock.elapsedRealtime()
+        // 12.39：surface 建好再播——libvlc 3.6.0 的 MediaPlayer.play() 在 surface
+        // 还没建好时只记 mPlayRequested 就直接 return（MediaPlayer.java
+        // `if (mWindow.areSurfacesWaiting()) return;`，3.6.0 sources jar 核过），
+        // 刚建好的 VLCVideoLayout 还没贴到窗口、surface 不存在，第一下 play()
+        // 就这么被吞掉，只能等 1.5 秒看门狗补一次才播起来——Lin 13:09 报的就是这个。
+        // 修法：先调一次 play()（surface 已建好就直接进了），同时挂一个一次性
+        // IVLCVout 回调——surface 一建好（onSurfacesCreated）就立刻再调一次
+        // play()，不用等看门狗；surface 本来就建好了的，回调永远不会触发，不会
+        // 重复播。回调和 play() 都在主线程跑，中间插不进 surface 事件，不会漏。
+        // 12.30 的看门狗只留作兜底（回调万一没触发，1.5 秒后还是补一次）。
+        val vout = mp.vlcVout
+        val readyCb = object : IVLCVout.Callback {
+            override fun onSurfacesCreated(vout: IVLCVout) {
+                // 别在这里直接 removeCallback——AWindow 正拿着回调列表在遍历，
+                // 当场删会 ConcurrentModificationException；post 到主线程队尾再删。
+                val self = this
+                mainHandler.post {
+                    try { vout.removeCallback(self) } catch (_: Exception) { }
+                }
+                if (surfaceReadyCallback === this) surfaceReadyCallback = null
+                if (mediaPlayer === mp && !isPlaying) {
+                    try { mp.play() } catch (_: Exception) { }
+                }
+            }
+            override fun onSurfacesDestroyed(vout: IVLCVout) {
+                val self = this
+                mainHandler.post {
+                    try { vout.removeCallback(self) } catch (_: Exception) { }
+                }
+                if (surfaceReadyCallback === this) surfaceReadyCallback = null
+            }
+        }
+        surfaceReadyCallback = readyCb
+        try { vout.addCallback(readyCb) } catch (_: Exception) { }
+        mp.play()
+        // 12.30：自动播兜底——现在只是兜底（见上面 12.39）：起播后 1.5 秒 / 3.5 秒
+        // 各复核一次，还没播起来（没收到过 Playing、isPlaying 仍 false）就再调一次
+        // play()，和手动点 ▶ 是同一个动作。点播和直播都走这一个 play()，两边一起兜底。
+        // fix13：everPlayed/isBuffering 已在开头 stop() 里清过；这里再清会和 VLC 线程上
+        // 早到的 Playing 事件赛跑（把刚置真的 everPlayed 又写回 false）。
+        armPlayWatchdog(mp)
+    }
+
+    /** 12.38：纯音频（音乐/KTV/云盘音频）——不贴画面，没有起播看门狗（没有 surface 可等）。 */
+    fun playAudio(url: String, headers: Map<String, String> = emptyMap(), startMs: Long = 0L, speed: Float = 1f) {
+        stop()
+        val lib = libVlc ?: LibVLC(appContext, libVlcOptions()).also { libVlc = it }
+        val mp = MediaPlayer(lib)
+        mediaPlayer = mp
+        pendingSeekMs = startMs
+        attachListener(mp)
+        val media = buildMedia(lib, url, "", "", headers)
+        mp.media = media
+        media.release()
+        try { mp.rate = speed } catch (_: Exception) { }
+        playStartMs = SystemClock.elapsedRealtime()
+        mp.play()
+    }
+
+    /**
+     * 12.38：请求头进 VLC 的三条路（libvlc 3.6 没有 :http-header 选项，别的头传不进去）：
+     * User-Agent → :http-user-agent；Referer → :http-referrer；
+     * Authorization: Basic → 嵌进 URL（http://user:pass@host/...，VLC 的 HTTP 层认这种写法）。
+     * 显式传的 ua/referer 优先，headers 里的是兜底（spider 回包的键大小写不定，按名忽略大小写取）。
+     */
+    private fun buildMedia(lib: LibVLC, url: String, ua: String, referer: String, headers: Map<String, String>): Media {
+        val effUa = ua.ifBlank { headerValue(headers, "User-Agent") }
+        val effReferer = referer.ifBlank { headerValue(headers, "Referer") }
+        val media = Media(lib, Uri.parse(embedBasicAuth(url, headers)))
+        // fix15：撤掉 fix14 的 :adaptive-logic=highest（网速跟不上也硬拉最高码率 → 卡），回 VLC 默认自适应。
+        if (effUa.isNotBlank()) media.addOption(":http-user-agent=$effUa")
+        if (effReferer.isNotBlank()) media.addOption(":http-referrer=$effReferer")
+        return media
+    }
+
+    /** 起播看门狗：复核一次，没播起来再补一次 play()，最多补两下（数字见 PlayerConfig）。 */
+    private fun armPlayWatchdog(mp: MediaPlayer) {
+        cancelPlayWatchdog()
+        watchdogShots = 0
+        val task = object : Runnable {
+            override fun run() {
+                if (mediaPlayer !== mp || everPlayed) return
+                watchdogShots++
+                // 12.51：用户已暂停时不再补 play()——之前加载中按暂停，1.5 秒后
+                // 看门狗会把播又顶起来。
+                if (!isPlaying && !userPaused) {
+                    try { mp.play() } catch (_: Exception) { }
+                }
+                if (watchdogShots < PlayerConfig.playRecheckMaxShots && !everPlayed) {
+                    playWatchdog = this
+                    mainHandler.postDelayed(this, PlayerConfig.playRecheckIntervalMs)
+                }
+            }
+        }
+        playWatchdog = task
+        mainHandler.postDelayed(task, PlayerConfig.playRecheckFirstMs)
+    }
+
+    private fun cancelPlayWatchdog() {
+        playWatchdog?.let { mainHandler.removeCallbacks(it) }
+        playWatchdog = null
+    }
+
+    /**
+     * fix13：软恢复——和用户手动“暂停再继续”同一个动作（用户实测这样能把卡住的画面救回来），
+     * 期间的 Paused 事件不往外报（不亮大暂停、不改用户暂停标志）。用户已暂停时不动。
+     */
+    fun nudge() {
+        val mp = mediaPlayer ?: return
+        if (userPaused) return
+        nudging = true
+        try { mp.pause() } catch (_: Exception) { }
+        mainHandler.postDelayed({
+            if (mediaPlayer === mp && !userPaused) {
+                try { mp.play() } catch (_: Exception) { }
+            }
+            // Playing 事件会清 nudging；万一没来，2 秒后也清掉，别吞掉之后真正的暂停事件。
+            mainHandler.postDelayed({ nudging = false }, 2000L)
+        }, 350L)
+    }
+
+    /**
+     * fix13：同一地址、从当前进度原地重开（不换源不换线）。没有上一路参数返回 false。
+     * 用户暂停中不重开。
+     */
+    fun reopenAtCurrent(keepPosition: Boolean = true): Boolean {
+        val layout = lastLayout ?: return false
+        if (lastUrl.isBlank() || userPaused) return false
+        val pos = if (!keepPosition) 0L else positionMs.takeIf { it > 0L } ?: pendingSeekMs.takeIf { it > 0L } ?: lastStartMs
+        val rate = try { mediaPlayer?.rate ?: 1f } catch (_: Exception) { 1f }
+        return try {
+            play(layout, lastUrl, lastUa, lastReferer, pos, if (rate > 0f) rate else 1f, lastHeaders)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** fix13：已显示的画面帧数（读不到 -1）。用来发现“时间在走、画面卡住”。 */
+    fun displayedFrames(): Int {
+        val mp = mediaPlayer ?: return -1
+        return try {
+            val m = mp.media ?: return -1
+            try {
+                m.stats?.displayedPictures ?: -1
+            } finally {
+                try { m.release() } catch (_: Exception) { }
+            }
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    /**
+     * fix13：播放/暂停切换，按用户意图走（不看异步的 isPlaying 刚调完的读数）：
+     * 用户暂停着 → 继续；否则（在播 / 缓冲 / 加载中）→ 暂停。返回切换后是否“用户暂停”。
+     */
+    fun togglePause(): Boolean {
+        return if (userPaused || (everPlayed && !isPlaying && !isBuffering && !nudging)) {
+            resume()
+            false
+        } else {
+            pause()
+            true
+        }
+    }
+
+    fun pause() {
+        // 12.51：记下用户暂停（起播看门狗认它），并清掉 isBuffering——pause 之前
+        // 若正在缓冲，stale 的缓冲标志会一直留在 true，单独把转圈顶起来。
+        userPaused = true
+        isBuffering = false
+        try { mediaPlayer?.pause() } catch (_: Exception) { }
+    }
+
+    fun resume() {
+        userPaused = false
+        try { mediaPlayer?.play() } catch (_: Exception) { }
+    }
+
+    fun setRate(rate: Float) {
+        try { mediaPlayer?.rate = rate } catch (_: Exception) { }
+    }
+
+    fun setTime(ms: Long) {
+        // 还没出首帧时 setTime 可能被吞掉（播还没开始），先记下来、首帧出来再 seek 一次；
+        // 出过首帧后直接设。AudioPlayer 播完立刻 seekTo（续播断点）走的就是这条。
+        val target = ms.coerceAtLeast(0L)
+        if (!everPlayed && mediaPlayer != null) {
+            pendingSeekMs = target
+            return
+        }
+        try { mediaPlayer?.time = target } catch (_: Exception) { }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        try {
+            val mp = mediaPlayer ?: return
+            val len = mp.length
+            val target = if (len > 0) (mp.time + deltaMs).coerceIn(0L, len)
+            else (mp.time + deltaMs).coerceAtLeast(0L)
+            mp.time = target
+        } catch (_: Exception) { }
+    }
+
+    /**
+     * 停掉当前这一路（detach 画面 + 释放 MediaPlayer；LibVLC 实例留着下次复用）。
+     * 审查第 4 条：libVLC 3.x 的 MediaPlayer.stop() 要等 input 线程退出，死流（HTTP 读
+     * 没超时）能在主线程卡好几秒 → ANR。现在主线程只做摘回调、静音、detachViews
+     * （必须在主线程），真正的 stop() + release() 丢到单线程后台执行器里按顺序做；
+     * 新的 MediaPlayer 不用等旧的停完就能建（libVLC 允许多个播放器并存）。
+     * 旧播放器的事件先断开（setEventListener(null)），且回调本来就校验 mediaPlayer === mp，
+     * 过期事件不会推进播放页状态。
+     */
+    fun stop() {
+        cancelPlayWatchdog()
+        // 12.39：先摘掉等 surface 的回调——别让它在播放器已释放后还调 play()。
+        surfaceReadyCallback?.let { cb ->
+            surfaceReadyCallback = null
+            try { mediaPlayer?.vlcVout?.removeCallback(cb) } catch (_: Exception) { }
+        }
+        everPlayed = false
+        isBuffering = false
+        userPaused = false
+        nudging = false
+        val old = mediaPlayer
+        mediaPlayer = null
+        pendingSeekMs = 0
+        if (old != null) {
+            try { old.setEventListener(null as MediaPlayer.EventListener?) } catch (_: Exception) { }
+            // 后台 stop 之前先静音：执行器若被上一个卡死的 stop 堵住，旧这一路也别继续出声。
+            try { old.setVolume(0) } catch (_: Exception) { }
+            if (viewsAttached) {
+                try { old.detachViews() } catch (_: Exception) { }
+            }
+            releaseInBackground(old)
+        }
+        viewsAttached = false
+    }
+
+    fun release() {
+        stop()
+        val lib = libVlc
+        libVlc = null
+        // 同一个单线程执行器排在 MediaPlayer 释放之后，保证先放播放器、后放 LibVLC。
+        if (lib != null) {
+            try {
+                releaseExecutor.execute {
+                    try { lib.release() } catch (_: Throwable) { }
+                }
+            } catch (_: Throwable) {
+                try { lib.release() } catch (_: Throwable) { }
+            }
+        }
+    }
+
+    private fun releaseInBackground(mp: MediaPlayer) {
+        try {
+            releaseExecutor.execute {
+                try { mp.stop() } catch (_: Throwable) { }
+                try { mp.release() } catch (_: Throwable) { }
+            }
+        } catch (_: Throwable) {
+            // 执行器不可用（理论上不会）：退回原来的同步做法。
+            try { mp.stop() } catch (_: Throwable) { }
+            try { mp.release() } catch (_: Throwable) { }
+        }
+    }
+
+    private fun postMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post { block() }
+    }
+
+    private companion object {
+        // 审查第 4 条：所有引擎共用一个后台线程做 stop()/release()，按提交顺序串行执行
+        //（守护线程，不挡进程退出）。
+        val releaseExecutor: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                Thread(r, "vlc-release").apply { isDaemon = true }
+            }
+    }
+}
+
+/** 请求头里按名取值（HTTP 头名不区分大小写；spider 回包的键大小写不定）。 */
+private fun headerValue(headers: Map<String, String>, name: String): String {
+    headers[name]?.let { return it }
+    for ((k, v) in headers) if (k.equals(name, ignoreCase = true)) return v
+    return ""
+}
+
+/**
+ * 云盘认证头进 VLC：libvlc 3.6 没有 :http-header 选项（libvlc.so 字符串核过），
+ * 只有 Authorization: Basic 能嵌进 URL（http://user:pass@host/...，VLC 的 HTTP
+ * 层认这种写法）；其他头（Cookie 等）传不进去。只在内存里拼 URL，不记盘、不打日志。
+ * URL 里已经带了账号信息时不重复嵌；账号密码里 @ : / 这类字符做 URL 编码。
+ */
+private fun embedBasicAuth(url: String, headers: Map<String, String>): String {
+    val auth = headerValue(headers, "Authorization")
+    if (!auth.startsWith("Basic ")) return url
+    val token = auth.removePrefix("Basic ").trim()
+    if (token.isEmpty()) return url
+    val raw = try {
+        String(android.util.Base64.decode(token, android.util.Base64.DEFAULT), Charsets.UTF_8)
+    } catch (_: Exception) {
+        return url
+    }
+    val colon = raw.indexOf(':')
+    if (colon <= 0) return url
+    val user = raw.substring(0, colon)
+    val pass = raw.substring(colon + 1)
+    if (user.isEmpty()) return url
+    val schemeEnd = url.indexOf("://")
+    if (schemeEnd < 0) return url
+    val rest = url.substring(schemeEnd + 3)
+    if ('@' in rest.substringBefore('/')) return url
+    fun enc(s: String): String = try {
+        java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+    } catch (_: Exception) {
+        s
+    }
+    return url.substring(0, schemeEnd + 3) + enc(user) + ":" + enc(pass) + "@" + rest
+}

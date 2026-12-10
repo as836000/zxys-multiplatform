@@ -1,32 +1,79 @@
 package com.linas.zxys.platform
 
+import com.linas.zxys.data.SpiderEngineApi
+import com.linas.zxys.data.VodSource
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/* ---------- 平台能力接口（第一期只有占位实现） ---------- */
+/* ---------- 平台能力接口 ---------- */
 
 enum class PlayState { Idle, Loading, Playing, Paused, Ended, Error }
 
-/** 播放内核：安卓 libVLC / 桌面 vlcj / iOS MPVKit。 */
+/** 引擎事件（播放页据此走兜底链；2a 由 VlcEngine 的 onPlaying/onPaused/onError/onEnded 映射而来）。 */
+sealed interface PlayerEvent {
+    data object Playing : PlayerEvent
+    data object Paused : PlayerEvent
+    data class Error(val detail: String) : PlayerEvent
+    data object Ended : PlayerEvent
+    /** fix13–16 看门狗动作（SOFT=暂停→继续，REOPEN=同地址从当前进度重开，GIVE_UP=额度用完，START_FAILED=起播判死）。 */
+    data class Guard(val action: String, val message: String) : PlayerEvent
+}
+
+/** 播放请求（点播传 vod=true 才启用去广告和点播看门狗；直播走 5 秒死流判定由播放页处理）。 */
+data class PlayRequest(
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val ua: String = "",
+    val referer: String = "",
+    val startMs: Long = 0L,
+    val speed: Float = 1f,
+    val vod: Boolean = true,
+    /** 点播起播前去插播广告（12.53，失败/直播原样）。 */
+    val adFilter: Boolean = true,
+    /** 音乐 / 纯音频（不贴画面、无起播看门狗）。 */
+    val audioOnly: Boolean = false,
+    /** 进播放页 / 换集 = true（PlaybackGuard 本集预算全清）；同集换线/重试 = false。 */
+    val newEpisode: Boolean = true
+)
+
+/** 播放内核：安卓 libVLC / 桌面 vlcj（第三期）/ iOS MPVKit（第三期）。 */
 interface PlayerEngine {
     val name: String
     val state: StateFlow<PlayState>
+    /** 事件流（错误、结束、看门狗动作）。 */
+    val events: SharedFlow<PlayerEvent>
+    val positionMs: Long
+    val durationMs: Long
+    val isBuffering: Boolean
+    /** 用户暂停中（看门狗认它）。 */
+    val userPaused: Boolean
+
+    /** 绑定画面（安卓：VLCVideoLayout；桌面/iOS 第三期定）。传 null 解绑。 */
+    fun attachSurface(surface: Any?)
     fun open(url: String, headers: Map<String, String> = emptyMap())
+    fun play(request: PlayRequest)
     fun play()
     fun pause()
+    /** 播放/暂停切换（fix13：按用户意图），返回切换后是否“用户暂停”。 */
+    fun togglePause(): Boolean
     fun seekTo(positionMs: Long)
+    fun seekBy(deltaMs: Long)
+    fun setSpeed(speed: Float)
+    fun stop()
     fun release()
 }
 
-/** 爬虫引擎：安卓本地跑 jar/py/Guard；其他端借电视或远程桥接。 */
-interface SpiderEngine {
+/**
+ * 爬虫引擎（平台层）：安卓本地跑 jar/py/Guard；桌面/iOS 现在返回“仅安卓可用”（第四期接“电视当引擎”）。
+ * 方法同 [SpiderEngineApi]（按源 kind 内部分发）。
+ */
+interface SpiderEngine : SpiderEngineApi {
     val supportsJar: Boolean
     val supportsPy: Boolean
-    suspend fun home(sourceKey: String): String
-    suspend fun category(sourceKey: String, tid: String, page: Int): String
-    suspend fun detail(sourceKey: String, ids: List<String>): String
-    suspend fun search(sourceKey: String, keyword: String): String
-    suspend fun playerContent(sourceKey: String, flag: String, id: String): String
+    /** 本平台能不能跑这个源（false 时界面灰显 [unavailableReason]）。 */
+    fun canRun(source: VodSource): Boolean
+    val unavailableReason: String
 }
 
 data class LanDevice(val name: String, val host: String, val port: Int, val kind: String)
@@ -38,14 +85,14 @@ interface LanDiscovery {
     fun stop()
 }
 
-/** 安全存储：安卓 Keystore / iOS 钥匙串 / 桌面本地加密文件。 */
+/** 安全存储：安卓 EncryptedSharedPreferences（SecretStore）/ iOS 钥匙串 / 桌面本地文件。 */
 interface SecureStore {
     fun get(key: String): String?
     fun put(key: String, value: String)
     fun remove(key: String)
 }
 
-/** 当前平台名，例如 "Android" / "Android TV" / "Desktop (Windows)" / "iOS"。 */
+/** 当前平台名，例如 "Android" / "Desktop (Windows)" / "iOS"。 */
 expect fun platformName(): String
 
 expect fun createPlayerEngine(): PlayerEngine

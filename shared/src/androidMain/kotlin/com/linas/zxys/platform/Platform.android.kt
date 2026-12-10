@@ -2,20 +2,23 @@ package com.linas.zxys.platform
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import com.linas.zxys.engine.AndroidSecureStore
+import com.linas.zxys.engine.AndroidSpiderEngine
+import com.linas.zxys.engine.VlcPlayerEngine
 
 actual fun platformName(): String = "Android ${android.os.Build.VERSION.RELEASE}"
 
-/** TODO(第二期)：搬入 VlcEngine（libVLC 3.6 + fix13–16 的守护逻辑）。 */
-actual fun createPlayerEngine(): PlayerEngine = StubPlayerEngine("libVLC（安卓，待接入）")
+/** libVLC 3.6 + fix13–16 看门狗 + 点播去广告（VlcPlayerEngine）。 */
+actual fun createPlayerEngine(): PlayerEngine = VlcPlayerEngine()
 
-/** TODO(第二期)：jar / py(Chaquopy) / Guard .so 本地引擎。 */
-actual fun createSpiderEngine(): SpiderEngine = StubSpiderEngine(supportsJar = true, supportsPy = true)
+/** jar（JarEngine：DexClassLoader + Guard .so + 本地代理 9978–9999）/ py（Chaquopy PyEngine，androidApp 注册）。 */
+actual fun createSpiderEngine(): SpiderEngine = AndroidSpiderEngine
 
 /** TODO(第四期)：NsdManager。 */
 actual fun createLanDiscovery(): LanDiscovery = StubLanDiscovery()
 
-/** TODO：Android Keystore + EncryptedFile。 */
-actual fun createSecureStore(): SecureStore = InMemorySecureStore()
+/** EncryptedSharedPreferences（旧版 SecretStore）。 */
+actual fun createSecureStore(): SecureStore = AndroidSecureStore()
 
 @Composable
 actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) = BackHandler(enabled, onBack)

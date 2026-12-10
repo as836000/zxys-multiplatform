@@ -8,8 +8,8 @@ actual fun platformName(): String = "iOS ${UIDevice.currentDevice.systemVersion}
 /** TODO(第三期)：MPVKit，由 Swift 包一层注入。 */
 actual fun createPlayerEngine(): PlayerEngine = StubPlayerEngine("MPVKit（iOS，待接入）")
 
-/** jar/py 源借电视或远程桥接（SpiderBridgeClient）。 */
-actual fun createSpiderEngine(): SpiderEngine = StubSpiderEngine()
+/** jar/py 源：2a 返回「仅安卓可用」（第四期接电视当引擎 / SpiderBridgeClient）。 */
+actual fun createSpiderEngine(): SpiderEngine = UnsupportedSpiderEngine("仅安卓可用")
 
 /** TODO(第四期)：Bonjour（NSNetServiceBrowser / Network.framework）。 */
 actual fun createLanDiscovery(): LanDiscovery = StubLanDiscovery()

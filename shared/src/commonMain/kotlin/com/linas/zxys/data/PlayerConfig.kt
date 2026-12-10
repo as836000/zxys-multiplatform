@@ -1,0 +1,50 @@
+package com.linas.zxys.data
+
+/**
+ * 播放器全局设置（12.42）：缓冲、超时、重试一次配好，各路共用。
+ * 来源 android data/PlayerConfig.kt（fix16），数字一个不改；注释精简，完整来历见旧文件。
+ */
+object PlayerConfig {
+    /** 死流判定：起播后这么久还在缓冲就当播不了（直播用；点播看 vodStart*）。 */
+    const val bufferTimeoutMs = 5000L
+    /** 播中卡死判定：出过首帧后，缓冲且这么久进度不动。 */
+    const val midStallMs = 3000L
+
+    /** 起播复核（12.39 surface 回调兜底）：第一次复核在起播后这么久。 */
+    const val playRecheckFirstMs = 1500L
+    const val playRecheckIntervalMs = 2000L
+    const val playRecheckMaxShots = 2
+
+    /** 引擎解析超时（fix16：15→30 秒）。 */
+    const val resolveTimeoutMs = 30_000L
+    /** 单源搜索等待封顶（12.48 仍 15 秒）。 */
+    const val searchTimeoutMs = 15_000L
+    /** 嗅探超时（12.45：15 秒）。 */
+    const val sniffTimeoutMs = 15_000L
+    /** 点播自动换源：同一集最多试这么多个候选。 */
+    const val maxAltTries = 6
+    /** 点播自动换源：整场累计失败到这个数就停。 */
+    const val sessionAltFailMax = 12
+
+    const val musicStallSeconds = 15
+    const val musicStallProgressMs = 500L
+
+    // ---- fix13–16：点播起播判死 / 播中卡死看门狗（见 PlaybackGuard）----
+    /** 引擎真正 play() 之后这么久还没 Playing……（fix16：20→35 秒） */
+    const val vodStartTimeoutMs = 35_000L
+    /** ……并且引擎这么久没有任何动静，才算起播失败（fix16：10→20 秒）。 */
+    const val vodStartIdleMs = 20_000L
+    /** 点播起播硬顶（含去广告预取，fix16：45→75 秒）。 */
+    const val vodStartHardMs = 75_000L
+    /** 播中卡死：进度/画面不动这么久（不在缓冲）→ 软恢复（暂停→继续）。 */
+    const val stallSoftMs = 7_000L
+    /** 播中卡死：缓冲中进度不动这么久 → 软恢复。 */
+    const val stallSoftBufferingMs = 12_000L
+    /** 软恢复后再过这么久还不动 → 同地址从当前进度重开。 */
+    const val stallReopenMs = 8_000L
+    /** 每集原地重开额度（稳播 60 秒回满）。 */
+    const val stallMaxReopens = 3
+
+    /** fix16：起播失败只试同源其他线路，不自动换别的源。 */
+    const val autoSwitchOtherSource = false
+}

@@ -1,0 +1,64 @@
+package com.linas.zxys.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+
+/**
+ * 直播：拉全部订阅 → 解码（UTF-8/GBK）→ 解析 → 去重。来源 LiveScreen.kt reload()（界面里的数据部分）。
+ */
+class LiveRepository(val stores: Stores = Stores()) {
+
+    data class LoadResult(
+        val channels: List<LiveChannel>,
+        /** (订阅名, 原因)：拉不到的给真实原因，拉到但 0 个台的写“已拉到但没有台”。 */
+        val failed: List<Pair<String, String>>,
+        /** 全空时给界面的提示（非空时为 ""）。 */
+        val error: String
+    )
+
+    suspend fun loadAll(): LoadResult = coroutineScope {
+        val subs = stores.loadLiveSubs()
+        val custom = stores.loadLiveCustom()
+        val results = subs.map { sub -> sub to async { kotlinx.coroutines.withTimeoutOrNull(30_000) { Http.fetchBytesResult(sub.url, sub.ua) } ?: Result.failure(FetchException(FetchError.Network, "连接超时")) } }
+            .map { (sub, d) -> sub to d.await() }
+        val failed = mutableListOf<Pair<String, String>>()
+        val emptyFetched = mutableListOf<String>()
+        val all = mutableListOf<LiveChannel>()
+        all += custom
+        val distinct = withContext(Dispatchers.Default) {
+            for ((sub, result) in results) {
+                val text = result.getOrNull()?.let { decodeText(it) }
+                if (text != null) {
+                    val parsed = PlaylistParser.parse(text, sub.name)
+                    if (parsed.isEmpty()) emptyFetched.add(sub.name)
+                    all += parsed
+                } else failed.add(sub.name to VodClient.describeFailure(result.exceptionOrNull()))
+            }
+            PlaylistParser.dedupe(all)
+        }
+        val error = if (distinct.isEmpty()) when {
+            subs.isEmpty() -> "还没有直播台，去设置里加订阅或自加台"
+            failed.isEmpty() -> "已拉到但没有台"
+            else -> "订阅都拉不到，检查网络/订阅地址"
+        } else ""
+        LoadResult(distinct, failed + emptyFetched.map { it to "已拉到但没有台" }, error)
+    }
+
+    /** 直播页的源名列表：订阅名 + 有自加台时的“自加”。来源 LiveScreen.kt sourceNames()。 */
+    fun sourceNames(channels: List<LiveChannel>): List<String> =
+        stores.loadLiveSubs().map { it.name } + if (channels.any { it.source == "自加" }) listOf("自加") else emptyList()
+
+    /** 12.30：进页先认 last_live.json；没记过/源被删了就落第一个源。 */
+    fun initialSource(channels: List<LiveChannel>): String {
+        val names = sourceNames(channels)
+        val saved = stores.loadLastLiveSub()
+        return when {
+            saved.isNotBlank() && names.contains(saved) -> saved
+            names.isNotEmpty() -> names.first()
+            else -> ""
+        }
+    }
+}

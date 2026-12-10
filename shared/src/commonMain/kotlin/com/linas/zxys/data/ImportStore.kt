@@ -1,0 +1,386 @@
+package com.linas.zxys.data
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+/**
+ * 导入识别结果。来源 android data/ImportStore.kt。
+ * LiveOk = 直播订阅导入成功（调用方跳直播页）。
+ */
+sealed class ImportOutcome(val message: String, val ok: Boolean) {
+    class Ok(message: String) : ImportOutcome(message, true)
+    class Fail(message: String) : ImportOutcome(message, false)
+    class LiveOk(message: String) : ImportOutcome(message, true)
+}
+
+/**
+ * 导入识别核心（导入页 / 扫码推送 / 以后的投屏共用）。来源 android data/ImportStore.kt（fix16，418 行），
+ * 识别顺序与全部文案逐字保留：批量（fix14）→ 归一化（12.14）→ JSON 直贴 → py 脚本直贴 →
+ * http(s) 拉回后：CMS 接口地址（12.43）/ JSON 配置 / 台单 / .py / 脚本原文 / api.php / 网站源。
+ */
+object ImportStore {
+
+    /** 粘贴脚本落盘（测试可替换）。默认 [PastedScripts.save]。 */
+    var pastedScriptSaver: (String) -> String = { PastedScripts.save(it) }
+
+    fun hostOf(url: String): String = UrlUtil.hostOrNull(url)?.ifBlank { url } ?: url
+
+    /** 12.43：CMS 采集接口地址的形状（只看 ? 之前）。 */
+    fun isCmsApiUrl(url: String): Boolean {
+        val u = url.substringBefore("?").lowercase()
+        return u.contains("api.php") || u.contains("xml.php") || u.contains("/provide/")
+    }
+
+    /** 12.43：CMS 源名从域名取，去一级后缀（hhzyapi.com → hhzyapi）。 */
+    fun cmsNameOf(url: String): String {
+        val host = hostOf(url).removePrefix("www.")
+        val dot = host.lastIndexOf('.')
+        return if (dot > 0) host.substring(0, dot) else host
+    }
+
+    /**
+     * 12.14：导入文本归一化（电视键盘的毛病）：零宽字符/全角标点、链接前缀文字、缺冒号/单斜杠、host 里的逗号。
+     * JSON 与 py 脚本原文只去零宽/BOM（审查第 22 条）。
+     */
+    fun normalizeImportText(raw: String): String {
+        var s = raw.filter { it != '\u200B' && it != '\u200C' && it != '\u200D' && it != '\uFEFF' }
+        val light = s.trim()
+        if (light.startsWith("{") || light.startsWith("[") || light.contains("def homeContent(")) return light
+        val sb = StringBuilder(s.length)
+        for (ch in s) {
+            when {
+                ch == '\u3000' -> sb.append(' ')
+                ch == '\u00A0' -> sb.append(' ')
+                ch in '\uFF01'..'\uFF5E' -> sb.append((ch.code - 0xFEE0).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        s = sb.toString().trim()
+        if (s.startsWith("{") || s.startsWith("[")) return s
+        if (!s.contains("def homeContent(")) {
+            val httpIdx = s.indexOf("http")
+            if (httpIdx > 0) s = s.substring(httpIdx)
+        }
+        if (s.startsWith("https//")) s = "https://" + s.removePrefix("https//")
+        else if (s.startsWith("http//")) s = "http://" + s.removePrefix("http//")
+        if (s.startsWith("https:/") && !s.startsWith("https://")) s = "https://" + s.removePrefix("https:/")
+        else if (s.startsWith("http:/") && !s.startsWith("http://")) s = "http://" + s.removePrefix("http:/")
+        val schemeEnd = when {
+            s.startsWith("https://") -> 8
+            s.startsWith("http://") -> 7
+            else -> -1
+        }
+        if (schemeEnd > 0) {
+            val rest = s.substring(schemeEnd)
+            val hostEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) rest.length else it }
+            val host = rest.substring(0, hostEnd).replace(',', '.')
+            s = s.substring(0, schemeEnd) + host + rest.substring(hostEnd)
+        }
+        return s
+    }
+
+    /** v12：.py 链接的文件名去后缀当源名；取不到退回 host。 */
+    fun spiderNameOf(url: String): String =
+        url.substringBefore("?").substringAfterLast("/")
+            .removeSuffix(".py").removeSuffix(".PY")
+            .ifBlank { hostOf(url) }
+
+    /** 12.8：相对路径的 spider 按配置地址拼成绝对（;md5; 后缀原样接回）；出错原样。 */
+    internal fun resolveSpider(spider: String, baseUrl: String): String {
+        if (spider.isBlank() || baseUrl.isBlank()) return spider
+        return try {
+            val idx = spider.lowercase().indexOf(";md5;")
+            val urlPart = if (idx <= 0) spider.trim() else spider.substring(0, idx).trim()
+            val suffix = if (idx <= 0) "" else spider.substring(idx).trim()
+            if (urlPart.isEmpty() || urlPart.contains("://")) return spider
+            UrlUtil.resolve(baseUrl, urlPart) + suffix
+        } catch (_: Exception) {
+            spider
+        }
+    }
+
+    /** 12.2：JSON 导入（直贴与拉回共用）：点播源 + lives 直播订阅一起进。 */
+    internal fun importJson(stores: Stores, jsonText: String, historyText: String, baseUrl: String = ""): ImportOutcome {
+        val root = parseJsonObjectOrNull(jsonText)
+        // 12.43：直接粘贴/拉回的 CMS 数据列表不是配置。
+        if (root != null && !root.has("sites") && root.has("code") && root.has("list")) {
+            return ImportOutcome.Fail("这是采集接口返回的数据列表，不是接口配置；请粘贴采集接口地址，如 https://hhzyapi.com/api.php/provide/vod/")
+        }
+        val spider = root?.optString("spider", "") ?: ""
+        val parsed = VodClient.parseImportedSources(jsonText, resolveSpider(spider, baseUrl), baseUrl)
+        val (a, s, b) = stores.addVodSources(parsed)
+        val liveSubs = VodClient.parseLiveSubs(jsonText)
+        val l = if (liveSubs.isEmpty()) 0 else stores.transaction {
+            var n = 0
+            val cur = stores.loadLiveSubs().toMutableList()
+            val seen = cur.map { it.url }.toMutableSet()
+            for (sub in liveSubs) {
+                if (seen.add(sub.url)) {
+                    cur.add(0, sub.copy(id = randomId()))
+                    n++
+                }
+            }
+            if (n > 0) stores.saveLiveSubs(cur)
+            n
+        }
+        val ok = a > 0 || s > 0 || l > 0
+        if (ok) stores.recordImportHistory(historyText)
+        if (ok) recordMapping(stores, historyText, parsed, liveSubs.map { it.url })
+        var m = "点播源：导入 $a 个，跳过 $s 个重复，$b 条格式不对"
+        // 12.51：jarUrl 为空的 jar 源导入时就明说。
+        val noSpider = parsed.count { it.kind == "jar" && it.jarUrl.isBlank() }
+        if (noSpider > 0) m += "；其中 $noSpider 个 jar 源没有 spider 地址，不可用"
+        if (l > 0) m += "；直播订阅：导入 $l 个"
+        return if (ok) ImportOutcome.Ok(m) else ImportOutcome.Fail(m)
+    }
+
+    /** 12.36：记一条配置映射（只记已存进库的）。 */
+    private fun recordMapping(stores: Stores, key: String, parsedVod: List<VodSource>, liveUrls: List<String>) {
+        val vodIds = stores.vodIdsForSources(parsedVod)
+        val subs = stores.loadLiveSubs()
+        val urls = liveUrls.filter { u -> subs.any { it.url == u } }
+        if (vodIds.isNotEmpty() || urls.isNotEmpty()) stores.recordImportSourceMapping(key, vodIds, urls)
+    }
+
+    /** 识别并导入一段文本（整个导入切到 IO，审查第 23 条）。 */
+    suspend fun importSourceText(stores: Stores, raw: String): ImportOutcome =
+        withContext(ioDispatcher) { importSourceTextOnIo(stores, raw) }
+
+    /**
+     * fix14：批量导入——每行一个链接，可带名字（“非凡,https://…”“非凡 https://…”“非凡$https://…”）。
+     * JSON / 脚本原文 / m3u 原文不算批量；少于两条链接返回 null。
+     */
+    fun splitBatch(raw: String): List<Pair<String, String>>? {
+        val t = raw.trim()
+        if (t.startsWith("{") || t.startsWith("[") || t.contains("def homeContent(") ||
+            t.contains("#EXTM3U") || t.contains("#EXTINF") || t.contains("#genre#")) return null
+        val out = mutableListOf<Pair<String, String>>()
+        for (line0 in t.lines()) {
+            val line = line0.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
+            val idxs = BATCH_URL_RE.findAll(line).map { it.range.first }.toList()
+            if (idxs.isEmpty()) continue
+            for ((k, start) in idxs.withIndex()) {
+                val end = if (k + 1 < idxs.size) idxs[k + 1] else line.length
+                val url = line.substring(start, end).trim().trimEnd(',', '，', '|', ';', '；')
+                val namePart = if (k == 0) line.substring(0, start) else ""
+                val name = namePart.trim().trim(',', '，', '|', '$', ':', '：', '-', '=', ' ', '\t').trim()
+                if (url.isNotBlank()) out.add(name to url)
+            }
+        }
+        return if (out.size >= 2) out else null
+    }
+
+    private val BATCH_URL_RE = Regex("(?<![A-Za-z0-9=/%&?.:_\\-])https?(?::|//)")
+
+    private suspend fun importBatch(stores: Stores, entries: List<Pair<String, String>>): ImportOutcome = coroutineScope {
+        val gate = Semaphore(4)
+        val results = entries.map { (name, rawUrl) ->
+            async {
+                gate.withPermit {
+                    val url = normalizeImportText(rawUrl)
+                    try {
+                        if (name.isNotBlank() && isCmsApiUrl(url)) {
+                            // 带名字的采集接口：按给的名字建源，不先拉一遍。
+                            val added = VodSource(id = "", name = name, api = url, kind = VodSource.classify(url))
+                            val (a, _, _) = stores.addVodSources(listOf(added))
+                            if (a > 0) {
+                                stores.recordImportHistory(url)
+                                recordMapping(stores, url, listOf(added), emptyList())
+                                ImportOutcome.Ok("已加进点播源「$name」")
+                            } else ImportOutcome.Fail("这个点播源已经有了")
+                        } else {
+                            importSourceTextOnIo(stores, url)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ImportOutcome.Fail("出错：${e.message ?: (e::class.simpleName ?: "Exception")}")
+                    }
+                }
+            }
+        }.awaitAll()
+        val ok = results.count { it.ok }
+        val dup = results.count { !it.ok && it.message.contains("已经有了") }
+        val fail = results.size - ok - dup
+        val live = results.any { it is ImportOutcome.LiveOk }
+        val failNames = entries.zip(results).filter { (_, r) -> !r.ok && !r.message.contains("已经有了") }
+            .take(3).joinToString("；") { (e, r) -> (e.first.ifBlank { hostOf(normalizeImportText(e.second)) }) + "：" + r.message.take(30) }
+        val msg = buildString {
+            append("批量导入 ${results.size} 条：成功 $ok")
+            if (dup > 0) append("，已有 $dup")
+            if (fail > 0) append("，失败 $fail")
+            if (failNames.isNotEmpty()) append("（$failNames）")
+        }
+        when {
+            ok == 0 -> ImportOutcome.Fail(msg)
+            live -> ImportOutcome.LiveOk(msg)
+            else -> ImportOutcome.Ok(msg)
+        }
+    }
+
+    private fun addSingle(stores: Stores, text: String, added: VodSource, okName: String): ImportOutcome {
+        val (a, _, _) = stores.addVodSources(listOf(added))
+        val ok = a > 0
+        if (ok) {
+            stores.recordImportHistory(text)
+            recordMapping(stores, text, listOf(added), emptyList())
+        }
+        return if (ok) ImportOutcome.Ok("已加进点播源「$okName」") else ImportOutcome.Fail("这个点播源已经有了")
+    }
+
+    internal suspend fun importSourceTextOnIo(stores: Stores, raw: String): ImportOutcome {
+        splitBatch(raw)?.let { return importBatch(stores, it) }
+        val text = normalizeImportText(raw)
+        if (text.isEmpty()) return ImportOutcome.Fail("先粘贴点东西")
+        if (text.startsWith("{") || text.startsWith("[")) {
+            return importJson(stores, text, text)
+        }
+        if (text.contains("def homeContent(") && text.contains("def playerContent(")) {
+            // D：直接粘贴的 .py 脚本文本；超 5MB 不写盘。
+            val api = try {
+                pastedScriptSaver(text)
+            } catch (_: Exception) {
+                return ImportOutcome.Fail("脚本太大了，超过 5MB")
+            }
+            val name = "爬虫源-" + api.removePrefix("pasted:").take(6)
+            val added = VodSource(id = "", name = name, api = api, kind = "spider")
+            val (a, _, _) = stores.addVodSources(listOf(added))
+            val ok = a > 0
+            // 大脚本不进导入历史；只有进了历史（<64KB）才记映射。
+            if (ok && text.length < 64 * 1024) {
+                stores.recordImportHistory(text)
+                recordMapping(stores, text, listOf(added), emptyList())
+            }
+            return if (ok) ImportOutcome.Ok("已加进点播源「$name」") else ImportOutcome.Fail("这个点播源已经有了")
+        }
+        if (text.startsWith("http://") || text.startsWith("https://")) {
+            val result = VodClient.fetchTextResult(text)
+            val fetched = result.getOrNull()
+                ?: return ImportOutcome.Fail("链接打不开：" + VodClient.describeFailure(result.exceptionOrNull()))
+            val body = fetched.trim()
+            // 12.43：单个 CMS 采集接口地址——URL 本身就是源。
+            if (isCmsApiUrl(text)) {
+                val name = cmsNameOf(text)
+                return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = VodSource.classify(text)), name)
+            }
+            when {
+                body.startsWith("{") || body.startsWith("[") -> return importJson(stores, body, text, baseUrl = text)
+                body.contains("#EXTM3U") || PlaylistParser.parse(body, "订阅").isNotEmpty() -> {
+                    val name = hostOf(text)
+                    val added = stores.transaction {
+                        val cur = stores.loadLiveSubs().toMutableList()
+                        if (cur.any { it.url == text }) false
+                        else {
+                            cur.add(0, LiveSubscription(randomId(), name, text))
+                            stores.saveLiveSubs(cur)
+                            true
+                        }
+                    }
+                    if (!added) return ImportOutcome.Fail("这个直播订阅已经有了")
+                    stores.recordImportHistory(text)
+                    recordMapping(stores, text, emptyList(), listOf(text))
+                    return ImportOutcome.LiveOk("已加直播订阅「$name」，去直播页刷新就能看")
+                }
+                text.substringBefore("?").lowercase().endsWith(".py") -> {
+                    val name = spiderNameOf(text)
+                    return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = "spider"), name)
+                }
+                body.contains("def homeContent(") && body.contains("def playerContent(") -> {
+                    val name = spiderNameOf(text)
+                    return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = "spider"), name)
+                }
+                text.contains("api.php") || text.contains("xml.php") || text.contains("/provide/") -> {
+                    return addSingle(stores, text, VodSource(id = "", name = hostOf(text), api = text, kind = VodSource.classify(text)), hostOf(text))
+                }
+                else -> {
+                    // Task 21：普通 http(s) 地址当网站源入库。
+                    return addSingle(stores, text, VodSource(id = "", name = hostOf(text), api = text, kind = VodSource.classify(text)), hostOf(text))
+                }
+            }
+        }
+        // 12.14：兜底文案回显收到的串（空白折叠、截 60 字）。
+        val shown = text.replace(Regex("\\s+"), " ").take(60)
+        return ImportOutcome.Fail("粘贴源链接或 JSON：链接要 http(s) 开头，JSON 要 { 或 [ 开头（收到的是：“$shown”）")
+    }
+
+    // ---- 删配置（导入历史行的“删”）：来源 ImportDialog.kt deleteConfigBlocking（12.36 / 12.44 / 12.46 / 12.51）----
+
+    /** 删配置的结果：message 给用户看；doomedSources 是被删的源（调用方据此清 py 脚本 / jar 缓存，平台相关）。 */
+    class DeleteConfigResult(
+        val message: String,
+        val historyChanged: Boolean,
+        val history: List<String>,
+        val doomedSources: List<VodSource>
+    )
+
+    /**
+     * 按映射删一条导入配置带进来的源。vodMode=true 删点播一侧（12.44：点播/直播分开删）。
+     * 12.46：VOD 侧删之前按 api 补认；删源顺带清该源的点播收藏、去掉别的 key 里的僵尸 id。
+     * 逻辑与文案和旧版一字不差；清脚本/jar 缓存交给调用方（[DeleteConfigResult.doomedSources]）。
+     */
+    fun deleteConfig(stores: Stores, key: String, vodMode: Boolean): DeleteConfigResult = stores.transaction {
+        val (mappedVodIds, liveUrls) = stores.importMappingFor(key)
+        var vodIds = mappedVodIds
+        if (vodMode && liveUrls.isNotEmpty()) {
+            val keySources = VodClient.parseImportedSources(key).toMutableList()
+            if (key.trim().lowercase().startsWith("http")) {
+                keySources += VodSource(id = "", name = "", api = key.trim(), kind = VodSource.classify(key.trim()))
+            }
+            if (keySources.isNotEmpty()) vodIds = (vodIds + stores.vodIdsForSources(keySources)).distinct()
+        }
+        var historyChanged = false
+        var doomedAll: List<VodSource> = emptyList()
+        val message: String
+        if (vodMode) {
+            var vodDeleted = 0
+            if (vodIds.isNotEmpty()) {
+                val doomed = stores.loadVodSources().filter { it.id in vodIds }
+                if (stores.deleteVodSources(vodIds.toSet())) {
+                    vodDeleted = doomed.size
+                    doomedAll = doomed
+                    stores.saveFavVods(stores.loadFavVods().filter { fav -> doomed.none { it.api == fav.sourceApi } })
+                    stores.pruneVodIdsFromMappings(doomed.map { it.id }.toSet())
+                }
+            }
+            stores.clearImportMappingSide(key, vodSide = true)
+            if (liveUrls.isEmpty()) {
+                stores.removeImportSourceMapping(key)
+                stores.saveImportHistory(stores.loadImportHistory().filter { it != key })
+                historyChanged = true
+            }
+            message = if (vodIds.isEmpty() && liveUrls.isEmpty()) {
+                "已删除这条导入记录（这条是 12.36 之前导的、没有映射，源和订阅没动；重导一次再删就能分开删）"
+            } else if (vodIds.isEmpty()) {
+                "这条配置没有可删的点播源，直播订阅没动"
+            } else {
+                "已删除该配置带进来的 $vodDeleted 个点播源，直播订阅没动"
+            }
+        } else {
+            var liveDeleted = 0
+            if (liveUrls.isNotEmpty()) {
+                val before = stores.loadLiveSubs().size
+                if (stores.deleteLiveSubsByUrls(liveUrls)) liveDeleted = before - stores.loadLiveSubs().size
+            }
+            stores.clearImportMappingSide(key, vodSide = false)
+            if (vodIds.isEmpty()) {
+                stores.removeImportSourceMapping(key)
+                stores.saveImportHistory(stores.loadImportHistory().filter { it != key })
+                historyChanged = true
+            }
+            message = if (vodIds.isEmpty() && liveUrls.isEmpty()) {
+                "已删除这条导入记录（这条是 12.36 之前导的、没有映射，源和订阅没动；重导一次再删就能分开删）"
+            } else if (liveUrls.isEmpty()) {
+                "这条配置没有可删的直播订阅，点播源没动"
+            } else {
+                "已删除该配置带进来的 $liveDeleted 个直播订阅，点播源没动"
+            }
+        }
+        DeleteConfigResult(message, historyChanged, if (historyChanged) stores.loadImportHistory() else emptyList(), doomedAll)
+    }
+}

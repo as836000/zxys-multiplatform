@@ -174,5 +174,6 @@ fun PlayerScreen(vod: Vod, onBack: () -> Unit) {
 
 @Composable
 fun SettingsScreen() {
-    PlaceholderScreen("设置", "平台：${platformName()} · ZXYS 统一版第一期骨架", Icons.Filled.Settings)
+    // 2a：临时放数据层调试入口（导入配置 + 搜索测试）；2b 做正式设置页。
+    DataDebugScreen()
 }

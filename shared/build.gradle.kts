@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.compose.multiplatform)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {
@@ -31,16 +32,50 @@ kotlin {
             implementation(compose.materialIconsExtended)
             implementation(compose.ui)
             implementation(libs.kotlinx.coroutines.core)
+            // 2a 数据层：org.json→kotlinx.serialization，HttpURLConnection→Ktor，文件→okio
+            api(libs.kotlinx.serialization.json)
+            api(libs.ktor.client.core)
+            api(libs.okio)
+            api(libs.multiplatform.settings)
+            implementation(libs.kotlinx.datetime)
+            implementation(libs.atomicfu)
         }
-        androidMain.dependencies {
-            implementation(libs.androidx.activity.compose)
-            implementation(libs.kotlinx.coroutines.android)
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.ktor.client.mock)
+            implementation(libs.okio.fakefilesystem)
+        }
+        androidMain {
+            // 安卓与桌面共用的 JVM 实现（字符集 GBK、网络异常文案、文件系统）
+            kotlin.srcDir("src/jvmShared/kotlin")
+            dependencies {
+                implementation(libs.androidx.activity.compose)
+                implementation(libs.kotlinx.coroutines.android)
+                implementation(libs.ktor.client.okhttp)
+                // 播放内核：libVLC 3.6（旧版 12.38 起唯一播放器）
+                implementation(libs.libvlc.all)
+                // 安全存储（SecretStore → SecureStore actual）
+                implementation(libs.androidx.security.crypto)
+                // jar 爬虫的宿主依赖：jar 自身不带、宿主必须提供（旧版 12.9 依赖表原样）
+                api(libs.gson)
+                api(libs.okhttp)
+                implementation(libs.re2j)
+                implementation(libs.slf4j.api)
+                implementation(libs.smbj)
+                implementation(libs.sardine.android)
+            }
         }
         val desktopMain by getting {
+            kotlin.srcDir("src/jvmShared/kotlin")
             dependencies {
                 implementation(compose.desktop.common)
                 implementation(libs.kotlinx.coroutines.swing)
+                implementation(libs.ktor.client.okhttp)
             }
+        }
+        iosMain.dependencies {
+            implementation(libs.ktor.client.darwin)
         }
     }
 }
@@ -52,5 +87,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    packaging {
+        resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
 }

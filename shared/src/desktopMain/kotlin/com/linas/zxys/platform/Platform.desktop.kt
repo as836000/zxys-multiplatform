@@ -7,8 +7,8 @@ actual fun platformName(): String = "Desktop (${System.getProperty("os.name")} $
 /** TODO(第三期)：vlcj + 自带 VLC 运行库。 */
 actual fun createPlayerEngine(): PlayerEngine = StubPlayerEngine("vlcj（桌面，待接入）")
 
-/** jar/py 源借电视或远程桥接。 */
-actual fun createSpiderEngine(): SpiderEngine = StubSpiderEngine()
+/** jar/py 源：2a 返回「仅安卓可用」（第四期接电视当引擎 / 远程桥接）。 */
+actual fun createSpiderEngine(): SpiderEngine = UnsupportedSpiderEngine("仅安卓可用")
 
 /** TODO(第四期)：JmDNS。 */
 actual fun createLanDiscovery(): LanDiscovery = StubLanDiscovery()

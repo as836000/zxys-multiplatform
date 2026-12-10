@@ -8,3 +8,11 @@ iosApp/iosApp.xcodeproj/
 iosApp/build/
 xcuserdata/
 .kotlin/
+
+# 公开仓库：签名与密钥一律不进 git
+*.keystore
+*.jks
+keystore.properties
+*.keypass
+signing/
+secrets.properties
