@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV 桌面横幅 320x180 占位：墨黑底 + 琥珀播放三角 + 金色细条，正式图标后续替换 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#0A0B0F" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#E9B872" android:pathData="M128,58 L184,90 L128,122 Z" />
+    <path android:fillColor="#F3D3A1" android:pathData="M110,140h100v4h-100z" />
+</vector>

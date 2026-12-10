@@ -1,0 +1,56 @@
+name: ios
+
+# 额度紧：只手动触发（macOS runner 按 10 倍计费）
+on:
+  workflow_dispatch:
+
+jobs:
+  unsigned-ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Select Xcode 16.x（Kotlin 2.1.21 支持到 16.3，新版本只警告）
+        run: |
+          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] && sudo xcode-select -s "$XC"
+          xcodebuild -version
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: iosApp
+        run: xcodegen generate
+      - name: Prebuild Kotlin framework（提前编好，xcodebuild 阶段走缓存）
+        run: |
+          chmod +x gradlew
+          ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-daemon --console=plain
+      - name: xcodebuild（无签名）
+        working-directory: iosApp
+        run: |
+          xcodebuild \
+            -project iosApp.xcodeproj \
+            -scheme iosApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned IPA → zip
+        working-directory: iosApp
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry ZXYS-unsigned.ipa Payload
+          zip -q ZXYS-ios-unsigned-ipa.zip ZXYS-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zxys-ios-unsigned-ipa
+          path: iosApp/ZXYS-ios-unsigned-ipa.zip
+          retention-days: 14
