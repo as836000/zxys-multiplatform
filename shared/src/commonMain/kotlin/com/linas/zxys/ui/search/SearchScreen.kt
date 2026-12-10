@@ -112,7 +112,7 @@ fun SearchScreen(route: Route.Search) {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 searching = false
                 // 12.51：搜过的片名进词池，下次打首字母就能建议出来
@@ -132,11 +132,11 @@ fun SearchScreen(route: Route.Search) {
     // 进页：预填（海报 / 收藏跳过来）直接搜；拉热搜 + 各源首屏片名进词池（整体 5 秒封顶）
     LaunchedEffect(Unit) {
         if (route.prefill.isNotBlank()) doSearch(route.prefill)
-        launch { hot = try { VodClient.hotSearchTerms() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() } }
+        launch { hot = try { VodClient.hotSearchTerms() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() } }
         launch {
             val union = withTimeoutOrNull(5_000) {
                 app.repo.browsableSources().filter { app.repo.isRunnable(it) }.map { s ->
-                    async { try { app.repo.browse(s, "", 1).getOrNull()?.map { it.name } ?: emptyList() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() } }
+                    async { try { app.repo.browse(s, "", 1).getOrNull()?.map { it.name } ?: emptyList() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() } }
                 }.awaitAll().flatten()
             } ?: emptyList()
             pool = (pool + union).distinct()
@@ -150,7 +150,7 @@ fun SearchScreen(route: Route.Search) {
         suggestions = local
         if (query.isBlank()) return@LaunchedEffect
         delay(300)
-        val remote = try { VodClient.suggestTitles(query).titles } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        val remote = try { VodClient.suggestTitles(query).titles } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
         suggestions = SearchFilter.mergeSuggestions(local, remote)
     }
     // 12.23：结果页按返回先回输入
@@ -383,7 +383,7 @@ private fun Results(
             LaunchedEffect(sel) { runCatching { grid.scrollToItem(0) } }
             Row(Modifier.weight(1f).padding(start = 96.dp, end = 96.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
                 LazyColumn(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(names, key = { _, n -> n }) { _, n ->
+                    itemsIndexed(names, key = { i, n -> "$i:$n" }) { _, n ->
                         val s = n == sel
                         val shape = RoundedCornerShape(14.dp)
                         Row(
@@ -400,7 +400,7 @@ private fun Results(
             }
         } else {
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                itemsIndexed(names, key = { _, n -> n }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
+                itemsIndexed(names, key = { i, n -> "$i:$n" }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
             }
             ResultGrid(shown, sel == ALL, GridCells.Adaptive(104.dp), rememberLazyGridState(), Modifier.weight(1f).padding(horizontal = 16.dp), open)
         }

@@ -40,6 +40,8 @@ import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.kit.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 /**
@@ -72,10 +74,18 @@ fun SourcesScreen() {
     }
 
     suspend fun importText(raw: String): String {
-        val r = try { ImportStore.importSourceText(app.stores, raw) } catch (e: CancellationException) { throw e } catch (e: Exception) { ImportOutcome.Fail("导入失败：" + (e.message ?: "")) }
-        refresh()
-        if (r is ImportOutcome.LiveOk || r.ok) app.liveState().reload()
-        app.vod.ensureStarted()
+        val r = try { ImportStore.importSourceText(app.stores, raw) } catch (e: CancellationException) { throw e } catch (e: Throwable) { ImportOutcome.Fail("导入失败：" + (e.message ?: e::class.simpleName ?: "")) }
+        // 0.2.1：扫码推送是在局域网服务的后台线程里调进来的——改界面状态一律切回主线程（以前在后台线程改 Compose 状态，
+        // 导入一半就可能崩）；刷新出错也只提示。
+        withContext(Dispatchers.Main) {
+            try {
+                refresh()
+                if (r is ImportOutcome.LiveOk || r.ok) app.liveState().reload()
+                app.vod.ensureStarted()
+            } catch (e: Throwable) {
+                app.toast("导入后刷新出错：" + (e.message ?: ""))
+            }
+        }
         return r.message
     }
 
@@ -151,7 +161,7 @@ fun SourcesScreen() {
         // ---- 导入历史 ----
         item { SectionHeader("导入历史", "重新导入 / 点播与直播分开删（删时清掉对应 py 脚本、jar 缓存）") }
         if (history.isEmpty()) item { Text("还没有导入过配置", color = c.text3, fontSize = if (tv) 16.sp else 13.sp) }
-        itemsIndexed(history, key = { _, h -> "h:$h" }) { _, raw ->
+        itemsIndexed(history, key = { i, h -> "h:$i:$h" }) { _, raw ->
             RowCard {
                 Text(displayOf(raw), color = c.text, fontSize = if (tv) 18.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 SmallAction("重导") {
@@ -184,11 +194,11 @@ fun SourcesScreen() {
             })
         }
         if (sources.isEmpty()) item { Text("还没有点播源", color = c.text3, fontSize = if (tv) 16.sp else 13.sp) }
-        itemsIndexed(sources, key = { _, s -> "v:" + s.id }) { _, s -> VodSourceRow(s, vodTest[s.id], { refresh() }) }
+        itemsIndexed(sources, key = { i, s -> "v:$i:" + s.id }) { _, s -> VodSourceRow(s, vodTest[s.id], { refresh() }) }
         // ---- 直播订阅 ----
         item { SectionHeader("直播订阅 · ${subs.size}", "") }
         if (subs.isEmpty()) item { Text("还没有直播订阅", color = c.text3, fontSize = if (tv) 16.sp else 13.sp) }
-        itemsIndexed(subs, key = { _, s -> "l:" + s.url }) { _, s ->
+        itemsIndexed(subs, key = { i, s -> "l:$i:" + s.url }) { _, s ->
             RowCard {
                 Column(Modifier.weight(1f)) {
                     Text(s.name.ifBlank { s.url }, color = c.text, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -307,7 +317,7 @@ private fun ConfirmAction(text: String, onConfirm: () -> Unit) {
 }
 
 @Composable
-private fun QrCode(m: Array<BooleanArray>, modifier: Modifier) {
+internal fun QrCode(m: Array<BooleanArray>, modifier: Modifier) {
     Canvas(modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp)) {
         val n = m.size
         if (n == 0) return@Canvas

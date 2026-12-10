@@ -40,7 +40,7 @@ object EpgStore {
         return loadMutex.withLock {
             freshCache()?.let { return@withLock it }
             val map = try {
-                val bytes = Http.fetchBytesResult(EPG_URL).getOrNull()
+                val bytes = Http.fetchBytesResult(EPG_URL, maxBytes = 20 * 1024 * 1024).getOrNull() // 0.2.1：节目单最多 20MB（模拟器内存）
                 if (bytes == null) emptyMap() else withContext(Dispatchers.Default) { parse(bytes.decodeToString()) }
             } catch (e: CancellationException) {
                 throw e

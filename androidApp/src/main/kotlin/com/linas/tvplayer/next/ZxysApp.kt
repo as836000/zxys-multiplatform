@@ -12,6 +12,8 @@ class ZxysApp : Application() {
         super.onCreate()
         // 数据层/引擎初始化（TlsTrust、JarEngine 只存 context）。
         ZxysAndroid.init(this)
+        // 0.2.1：全局崩溃捕获（堆栈写 files/crash/last_crash.txt，下次启动弹窗 / 设置里可看）
+        com.linas.zxys.data.installCrashHandler()
         // py 引擎：只存 context，首次调用才启动 Python（冷启动 1–3 秒）。
         PyEngine.init(this)
         ZxysAndroid.pyEngine = PyEngine

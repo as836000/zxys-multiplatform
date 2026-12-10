@@ -48,8 +48,22 @@ class LiveState(private val app: AppModel) {
     var epg by mutableStateOf<Map<String, List<EpgProg>>>(emptyMap())
     private var loaded = false
 
-    val merged: List<MergedChannel> get() = PlaylistParser.mergeForSource(all, source)
-    val groups: Map<String, List<MergedChannel>> get() = PlaylistParser.groupMerged(merged)
+    // 0.2.1：合并/分组结果缓存（以前每次重组都把几千个台重新合并分组，大订阅在模拟器上卡死/内存吃紧）
+    private var cacheAll: List<LiveChannel>? = null
+    private var cacheSource: String? = null
+    private var cacheMerged: List<MergedChannel> = emptyList()
+    private var cacheGroups: Map<String, List<MergedChannel>> = emptyMap()
+    private fun ensureCache() {
+        val a = all
+        val s = source
+        if (a === cacheAll && s == cacheSource) return
+        cacheMerged = try { PlaylistParser.mergeForSource(a, s) } catch (_: Throwable) { emptyList() }
+        cacheGroups = try { PlaylistParser.groupMerged(cacheMerged) } catch (_: Throwable) { emptyMap() }
+        cacheAll = a
+        cacheSource = s
+    }
+    val merged: List<MergedChannel> get() { ensureCache(); return cacheMerged }
+    val groups: Map<String, List<MergedChannel>> get() { ensureCache(); return cacheGroups }
 
     fun ensureLoaded() { if (!loaded) reload() }
 
@@ -59,16 +73,23 @@ class LiveState(private val app: AppModel) {
         app.scope.launch {
             loading = true
             error = ""
-            val r = try { repo.loadAll() } catch (e: CancellationException) { throw e } catch (e: Exception) { LiveRepository.LoadResult(emptyList(), emptyList(), e.message ?: "加载失败") }
-            all = r.channels
-            failed = r.failed
-            error = r.error
-            sourceNames = repo.sourceNames(r.channels)
-            // 12.30：先认 last_live.json；源被删了落第一个
-            source = repo.initialSource(r.channels)
-            group = groups.keys.firstOrNull() ?: ""
+            // 0.2.1：Throwable 全接（大订阅 OOM 之类的 Error 以前直接打崩进程）
+            val r = try { repo.loadAll() } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                LiveRepository.LoadResult(emptyList(), emptyList(), "加载失败：" + (e.message ?: e::class.simpleName ?: ""))
+            }
+            try {
+                all = r.channels
+                failed = r.failed
+                error = r.error
+                sourceNames = repo.sourceNames(r.channels).distinct()
+                // 12.30：先认 last_live.json；源被删了落第一个
+                source = repo.initialSource(r.channels)
+                group = groups.keys.firstOrNull() ?: ""
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                error = "整理台单出错：" + (e.message ?: "")
+            }
             loading = false
-            epg = try { EpgStore.load() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyMap() }
+            epg = try { EpgStore.load() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyMap() }
         }
     }
 
@@ -86,7 +107,7 @@ fun LiveScreen() {
     val st = remember { app.liveState() }
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
-    LaunchedEffect(Unit) { st.ensureLoaded() }
+    LaunchedEffect(Unit) { runCatching { st.ensureLoaded() } }
     val groups = st.groups
     val curGroup = st.group.takeIf { it in groups } ?: groups.keys.firstOrNull() ?: ""
     val chans = groups[curGroup].orEmpty()
@@ -94,7 +115,8 @@ fun LiveScreen() {
 
     fun open(ch: MergedChannel) {
         val flat = groups.values.flatten()
-        val idx = flat.indexOf(ch).coerceAtLeast(0)
+        if (flat.isEmpty()) return
+        val idx = flat.indexOf(ch).coerceIn(0, flat.size - 1)
         app.push(Route.Player(LiveArgs(st.source, flat, idx, st.all, st.sourceNames)))
     }
 

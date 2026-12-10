@@ -74,15 +74,22 @@ object PyEngine : SpiderEngineApi {
         if (started.get()) return
         startMutex.withLock {
             if (started.get()) return
+            // 0.2.1：Python 运行库启动是原生操作，上次在这一步闪退过就先停用（设置 → 上次崩溃日志 → 解除停用）
+            if (com.linas.zxys.data.CrashLog.isBlocked("py:engine")) throw FetchException(FetchError.Engine, "py 引擎上次在本机启动时闪退，已暂停使用")
             try {
-                withContext(Dispatchers.IO) {
-                    Python.start(AndroidPlatform(requireContext()))
+                com.linas.zxys.data.CrashLog.beginRisky("py:engine", "启动 py 爬虫引擎（Chaquopy）")
+                try {
+                    withContext(Dispatchers.IO) {
+                        Python.start(AndroidPlatform(requireContext()))
+                    }
+                } finally {
+                    com.linas.zxys.data.CrashLog.endRisky()
                 }
                 started.set(true)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                throw FetchException(FetchError.Engine)
+            } catch (e: Throwable) {
+                throw FetchException(FetchError.Engine, "py 引擎启动失败：" + (e.message ?: e.javaClass.simpleName))
             }
         }
     }

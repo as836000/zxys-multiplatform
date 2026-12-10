@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - 桌面：desktopApp Main 注入扫码推送；其余为空。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.2.0"
-    const val VERSION_CODE = 2
+    const val VERSION_NAME = "0.2.1"
+    const val VERSION_CODE = 3
 }
 
 /** 播放器工厂：live=true 用直播档（安卓 VlcProfile.LIVE）。没注入就用 [createPlayerEngine]。 */

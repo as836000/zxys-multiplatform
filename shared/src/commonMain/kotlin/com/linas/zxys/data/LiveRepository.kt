@@ -10,6 +10,10 @@ import kotlinx.coroutines.withContext
  * 直播：拉全部订阅 → 解码（UTF-8/GBK）→ 解析 → 去重。来源 LiveScreen.kt reload()（界面里的数据部分）。
  */
 class LiveRepository(val stores: Stores = Stores()) {
+    companion object {
+        /** 0.2.1：单个直播订阅最多 16MB（以前 64MB × 并发全量进内存，模拟器上可能 OOM 闪退）。 */
+        const val LIVE_SUB_MAX_BYTES = 16 * 1024 * 1024
+    }
 
     data class LoadResult(
         val channels: List<LiveChannel>,
@@ -22,7 +26,7 @@ class LiveRepository(val stores: Stores = Stores()) {
     suspend fun loadAll(): LoadResult = coroutineScope {
         val subs = stores.loadLiveSubs()
         val custom = stores.loadLiveCustom()
-        val results = subs.map { sub -> sub to async { kotlinx.coroutines.withTimeoutOrNull(30_000) { Http.fetchBytesResult(sub.url, sub.ua) } ?: Result.failure(FetchException(FetchError.Network, "连接超时")) } }
+        val results = subs.map { sub -> sub to async { kotlinx.coroutines.withTimeoutOrNull(30_000) { Http.fetchBytesResult(sub.url, sub.ua, maxBytes = LIVE_SUB_MAX_BYTES) } ?: Result.failure(FetchException(FetchError.Network, "连接超时")) } }
             .map { (sub, d) -> sub to d.await() }
         val failed = mutableListOf<Pair<String, String>>()
         val emptyFetched = mutableListOf<String>()

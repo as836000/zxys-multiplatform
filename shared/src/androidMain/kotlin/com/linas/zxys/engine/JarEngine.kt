@@ -644,6 +644,10 @@ object JarEngine : SpiderEngineApi {
         if (isDrpyApi(source.api)) {
             throw FetchException(FetchError.Unsupported, "这个源暂不支持：JS 爬虫（drpy）还没接")
         }
+        // 0.2.1：这个 jar 上次加载时进程直接没了（原生崩溃，Java 抓不到）→ 先停用，免得一打开点播就闪退。
+        if (com.linas.zxys.data.CrashLog.isBlocked("jar:" + source.jarUrl)) {
+            throw JarUnavailableException("这个 jar 上次在本机加载时闪退，已暂停使用（设置 → 上次崩溃日志 → 解除停用）")
+        }
         // fix11：爬虫 init / playerContent 前本地代理必须已在跑（jar 按 9978.. 探端口）。
         ensureProxyServer()
         try {
@@ -658,7 +662,11 @@ object JarEngine : SpiderEngineApi {
         // 审查第 8 条：同一个源并发首调时只建一个实例、只 init 一次（之前先查后放，会重复 init）。
         val createLock = spiderCreateLocks.getOrPut(cacheKey) { Mutex() }
         return createLock.withLock {
-            spiderCache[cacheKey] ?: loadSpiderLocked(source, cacheKey)
+            spiderCache[cacheKey] ?: run {
+                // 0.2.1：原生崩溃哨兵——加载 jar（DexClassLoader + Guard .so + Init.init）期间进程死掉，下次启动能认出来
+                com.linas.zxys.data.CrashLog.beginRisky("jar:" + source.jarUrl, "加载 jar 爬虫「${source.name}」")
+                try { loadSpiderLocked(source, cacheKey) } finally { com.linas.zxys.data.CrashLog.endRisky() }
+            }
         }
     }
 

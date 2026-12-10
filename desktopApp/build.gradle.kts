@@ -45,3 +45,12 @@ tasks.register<JavaExec>("shots") {
     )
     jvmArgs("-Djava.awt.headless=true")
 }
+
+// 0.2.1 热修复现：gradle :desktopApp:repro -PreproCfg=<配置 json> -PreproOut=<截图目录>
+tasks.register<JavaExec>("repro") {
+    mainClass.set("com.linas.zxys.desktop.ReproKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    args((project.findProperty("reproCfg") ?: "cfg.json").toString(), (project.findProperty("reproOut") ?: "repro").toString())
+    jvmArgs("-Djava.awt.headless=true", "-Xmx900m")
+    project.findProperty("reproTabs")?.let { systemProperty("repro.tabs", it.toString()) }
+}

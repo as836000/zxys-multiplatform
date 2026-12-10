@@ -100,6 +100,9 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
 
     fun toast(msg: String) = toaster.show(msg)
 
+    /** 0.2.1：崩溃日志弹窗内容（null = 不显示）。启动时有没看过的崩溃就弹。 */
+    var crashText by mutableStateOf(try { com.linas.zxys.data.CrashLog.takeUnseen() } catch (_: Throwable) { null })
+
     /** 按断点/收藏里的源 api 认源（同 api 多个源时取第一个启用的）。 */
     fun sourceByApi(api: String): VodSource? {
         val all = stores.loadVodSources()
@@ -113,11 +116,11 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             .distinctBy { it.sourceApi + "|" + it.vodId }
             .take(12)
             .map { ContinueEntry(it, picFor(it.sourceApi, it.vodId), sourceByApi(it.sourceApi)) }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         emptyList()
     }
 
-    fun favorites(): List<FavoriteVod> = try { stores.loadFavVods() } catch (_: Exception) { emptyList() }
+    fun favorites(): List<FavoriteVod> = try { stores.loadFavVods() } catch (_: Throwable) { emptyList() }
 }
 
 val LocalApp = staticCompositionLocalOf<AppModel> { error("AppModel 未提供") }
@@ -154,6 +157,14 @@ class VodModel(private val app: AppModel) {
     private var homeFor = ""
 
     fun ensureStarted() {
+        try { ensureStartedInner() } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+            // 0.2.1：读源/恢复分类出错只提示，不崩
+            error = "加载点播源出错：" + (e.message ?: e::class.simpleName ?: "")
+            loading = false
+        }
+    }
+
+    private fun ensureStartedInner() {
         refreshSources()
         if (!started) {
             started = true
@@ -167,7 +178,8 @@ class VodModel(private val app: AppModel) {
     }
 
     fun refreshSources() {
-        sources = app.repo.browsableSources()
+        // 0.2.1：同 id 的源（旧数据迁移可能带重复 id）去重，源条 LazyRow 的 key 也改成带下标
+        sources = try { app.repo.browsableSources().distinctBy { it.id } } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
         val cur = current
         if (cur == null || sources.none { it.id == cur.id }) {
             val (lastId, _) = app.stores.loadLastVod()
@@ -201,7 +213,7 @@ class VodModel(private val app: AppModel) {
     private fun loadTypes(src: VodSource) {
         typesJob?.cancel()
         typesJob = app.scope.launch {
-            types = try { app.repo.types(src) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            types = try { app.repo.types(src) } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
         }
     }
 
@@ -220,9 +232,9 @@ class VodModel(private val app: AppModel) {
         job = app.scope.launch {
             loading = true
             if (p == 1) { error = ""; endReached = false }
-            val r = try { app.repo.browse(src, type, p) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            val r = try { app.repo.browse(src, type, p) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
             loading = false
-            r.onSuccess { list ->
+            try { r.onSuccess { list ->
                 if (p == 1) items.clear()
                 val seen = items.map { it.id }.toHashSet()
                 val fresh = list.filter { seen.add(it.id) }
@@ -232,6 +244,9 @@ class VodModel(private val app: AppModel) {
                 if (p == 1 && list.isEmpty()) error = "这个分类没有内容"
             }.onFailure { e ->
                 if (p == 1) { items.clear(); error = VodClient.describeFailure(e) } else endReached = true
+            } } catch (e: Throwable) {
+                if (p == 1) error = "加载出错：" + (e.message ?: "")
+                endReached = true
             }
         }
     }
@@ -245,10 +260,10 @@ class VodModel(private val app: AppModel) {
         if (!app.repo.isRunnable(src)) return
         app.scope.launch {
             homeLoading = true
-            val r = try { app.repo.browse(src, "", 1) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            val r = try { app.repo.browse(src, "", 1) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
             homeLoading = false
             homeItems.clear()
-            homeItems.addAll(r.getOrNull().orEmpty().distinctBy { it.id }.take(30))
+            homeItems.addAll(r.getOrNull().orEmpty().distinctBy { it.sourceId + "|" + it.id }.take(30))
         }
     }
 }

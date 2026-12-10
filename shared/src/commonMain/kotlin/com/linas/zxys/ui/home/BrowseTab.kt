@@ -35,7 +35,7 @@ fun BrowseTab() {
     val tv = LocalZxLayout.current.tv
     val grid = rememberLazyGridState()
     val pad = if (tv) 96.dp else 16.dp
-    LaunchedEffect(Unit) { vod.ensureStarted() }
+    LaunchedEffect(Unit) { runCatching { vod.ensureStarted() } }
     // 滚到底自动翻页
     val nearEnd by remember { derivedStateOf { val l = grid.layoutInfo; l.totalItemsCount > 0 && (l.visibleItemsInfo.lastOrNull()?.index ?: 0) >= l.totalItemsCount - 6 } }
     LaunchedEffect(nearEnd, vod.items.size) { if (nearEnd && vod.items.isNotEmpty()) vod.loadMore() }
@@ -44,7 +44,7 @@ fun BrowseTab() {
         if (!tv) PhoneHeader("影视")
         // 源
         LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
-            itemsIndexed(vod.sources, key = { _, s -> s.id }) { _, s ->
+            itemsIndexed(vod.sources, key = { i, s -> "$i:${s.id}" }) { _, s ->
                 val runnable = app.repo.isRunnable(s)
                 ZxChip(
                     s.name, s.id == vod.current?.id, { vod.selectSource(s) },
@@ -114,7 +114,7 @@ fun FavoritesTab() {
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("直播收藏", "长按取消") }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        itemsIndexed(lives, key = { _, l -> l.url }) { i, l ->
+                        itemsIndexed(lives, key = { i, l -> "$i:${l.url}" }) { i, l ->
                             ZxChip(l.name, false, {
                                 val chans = lives.map { f -> MergedChannel(f.name, f.group, "收藏", listOf(LiveChannel(f.name, f.url, f.group, "收藏", ua = f.ua, referer = f.referer))) }
                                 app.push(Route.Player(LiveArgs("收藏", chans, i, emptyList(), emptyList())))

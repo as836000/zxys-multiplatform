@@ -73,7 +73,7 @@ fun DetailScreen(route: Route.Detail) {
     var fav by remember { mutableStateOf(app.stores.isFavVod(src.api, item.id)) }
     // 审查第 15 条：进度按（源 api, vodId, 集名）认；老记录没有 sourceApi 的按 vodId 兜底
     val progress = remember {
-        try { app.stores.loadProgress() } catch (_: Exception) { emptyList() }
+        try { app.stores.loadProgress() } catch (_: Throwable) { emptyList() }
             .filter { (it.sourceApi == src.api || it.sourceApi.isEmpty()) && it.vodId == item.id }
     }
     val lastProg: WatchProgress? = remember { progress.maxByOrNull { it.updatedAt } }
@@ -84,7 +84,7 @@ fun DetailScreen(route: Route.Detail) {
     fun fracOf(ep: String): Float = progress.firstOrNull { it.epName == ep }?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } ?: 0f
 
     LaunchedEffect(Unit) {
-        val r = try { app.repo.detail(src, item.id) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+        val r = try { app.repo.detail(src, item.id) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
         r.onSuccess { d ->
             detail = d
             loading = false
@@ -148,7 +148,7 @@ fun DetailScreen(route: Route.Detail) {
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 app.toast("起播失败：" + VodClient.describeFailure(e))
             } finally {
                 resolving = false

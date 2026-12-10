@@ -40,8 +40,15 @@ fun App(isTv: Boolean = false) {
             .crossfade(true)
             .build()
     }
-    val scope = rememberCoroutineScope()
-    val toaster = remember { Toaster(scope) }
+    // 0.2.1：协程里漏出来的异常不再打崩进程——记日志 + 顶部提示（fix16 各页 try/catch 的统一兜底）
+    val toasterRef = remember { arrayOfNulls<Toaster>(1) }
+    val scope = rememberCoroutineScope {
+        kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            try { com.linas.zxys.data.CrashLog.recordNonFatal(e) } catch (_: Throwable) { }
+            try { toasterRef[0]?.show("出错了（已拦下）：" + (e.message ?: e::class.simpleName ?: "未知").take(60)) } catch (_: Throwable) { }
+        }
+    }
+    val toaster = remember { Toaster(scope).also { toasterRef[0] = it } }
     val app = remember { AppModel(isTv, scope, toaster) }
     AppRoot(app)
 }
@@ -85,6 +92,7 @@ fun AppRoot(app: AppModel) {
                             Route.Settings -> SettingsScreen(standalone = true)
                             Route.Sources -> SourcesScreen()
                         }
+                        app.crashText?.let { t -> com.linas.zxys.ui.settings.CrashDialog(t) { app.crashText = null } }
                         TopPill(
                             app.toaster.message,
                             Modifier.align(Alignment.TopCenter).padding(top = if (tvLayout) 40.dp else 56.dp)

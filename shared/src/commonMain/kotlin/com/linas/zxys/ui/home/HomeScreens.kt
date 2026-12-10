@@ -148,7 +148,7 @@ fun TvHome() {
             VodClient.detail(src.api, id).getOrNull()?.let { detailCache[h.key] = it }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
     val d = hero?.let { detailCache[it.key] }
@@ -223,7 +223,7 @@ fun TvHome() {
                 Column {
                     SectionTitle("继续观看", modifier = Modifier.padding(start = 96.dp, bottom = 22.dp))
                     LazyRow(contentPadding = PaddingValues(horizontal = 96.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                        itemsIndexed(data.cont, key = { _, e -> e.p.key }) { _, e ->
+                        itemsIndexed(data.cont, key = { i, e -> "$i:${e.p.key}" }) { _, e ->
                             WideCard(
                                 e.p.title, continueSub(e), e.pic, continueFraction(e), 340.dp,
                                 onClick = { openContinue(app, e, autoPlay = true) },

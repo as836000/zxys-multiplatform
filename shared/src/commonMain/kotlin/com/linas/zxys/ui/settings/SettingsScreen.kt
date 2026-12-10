@@ -75,6 +75,12 @@ fun SettingsScreen(standalone: Boolean) {
         Group("界面") {
             SettingRow("焦点细白描边", "关掉就是纯放大 + 柔光", if (app.focusOutline) "已开" else "已关") { app.changeFocusOutline(!app.focusOutline) }
         }
+        Group("诊断") {
+            SettingRow("上次崩溃日志", "闪退后下次启动会自动弹出；这里可以再看、复制或扫码", if (com.linas.zxys.data.CrashLog.lastCrash() != null) "查看" else "没有") {
+                val t = com.linas.zxys.data.CrashLog.lastCrash() ?: com.linas.zxys.data.CrashLog.lastError()
+                if (t == null) app.toast("没有崩溃记录") else app.crashText = t
+            }
+        }
         Group("关于") {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
                 Logo(big = tv)

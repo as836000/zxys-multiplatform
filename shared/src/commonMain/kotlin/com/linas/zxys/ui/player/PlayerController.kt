@@ -181,7 +181,7 @@ class PlayerController(
             startBackgroundResolve()
         } else {
             scope.launch {
-                epgMap = try { EpgStore.load() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyMap() }
+                epgMap = try { EpgStore.load() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyMap() }
             }
             playLive(curCh, 0, force = true)
         }
@@ -200,7 +200,7 @@ class PlayerController(
 
     fun dispose() {
         saveProgressNow()
-        try { engine.release() } catch (_: Exception) { }
+        try { engine.release() } catch (_: Throwable) { }
     }
 
     fun showHint(text: String?, ms: Long = 4000) {
@@ -254,7 +254,7 @@ class PlayerController(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             if (gen != generation) return@launch
             if (url.isBlank() || url == lastPlayUrl) return@launch
@@ -314,7 +314,7 @@ class PlayerController(
                 }
             } catch (e: CancellationException) {
                 if (e !is TimeoutCancellationException) throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
@@ -507,7 +507,7 @@ class PlayerController(
                 }
             } catch (e: CancellationException) {
                 if (e !is TimeoutCancellationException) throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 vodSwitching = false
             }
@@ -574,7 +574,7 @@ class PlayerController(
                 }
             } catch (e: CancellationException) {
                 if (e !is TimeoutCancellationException) throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 vodSwitching = false
             }
@@ -604,7 +604,7 @@ class PlayerController(
             }
         } catch (e: CancellationException) {
             if (e !is TimeoutCancellationException) throw e
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -847,7 +847,7 @@ class PlayerController(
                 val url = ch.lines.getOrNull(lineIdx)?.url ?: return
                 stores.saveProgress(key = "live:$url", title = ch.name, url = url, posMs = pos, durMs = if (dur > 0) dur else 0)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -861,7 +861,7 @@ class PlayerController(
         bgPos = if (isVod) pos.coerceAtLeast(0) else 0L
         bgWasPaused = userPaused
         playing = false
-        try { engine.stop() } catch (_: Exception) { }
+        try { engine.stop() } catch (_: Throwable) { }
     }
 
     /** 回前台从记下的位置重起（surface 重建后重起最可靠），之前暂停的出首帧后再暂停住。 */
