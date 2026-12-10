@@ -1,0 +1,66 @@
+name: release-assets
+
+# 把各平台 CI 产物 + 安卓包（放在临时分支）上传到指定 Release。只手动触发，跑在 ubuntu（1 倍计费）。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: true
+      ios_run:
+        description: "ios.yml 的 run id（留空跳过）"
+        default: ""
+      desktop_run:
+        description: "desktop.yml 的 run id（留空跳过）"
+        default: ""
+      assets_branch:
+        description: "放额外文件（如安卓包）的分支（留空跳过）"
+        default: ""
+      version:
+        description: "文件名里的版本号"
+        default: "0.1.0"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      V: ${{ inputs.version }}
+    steps:
+      - name: iOS artifact
+        if: ${{ inputs.ios_run != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.ios_run }}
+          github-token: ${{ github.token }}
+          path: dl
+      - name: Desktop artifacts
+        if: ${{ inputs.desktop_run != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.desktop_run }}
+          github-token: ${{ github.token }}
+          path: dl
+      - name: Extra assets branch
+        if: ${{ inputs.assets_branch != '' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.assets_branch }}
+          path: extra
+      - name: Rename & upload
+        run: |
+          mkdir -p up
+          find dl extra -type f 2>/dev/null | grep -v '/\.git/' || true
+          f=$(ls dl/zxys-ios-unsigned-ipa/*.zip 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-ios-unsigned.zip"
+          f=$(ls dl/zxys-windows-x64/*.zip 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-windows.zip"
+          f=$(ls dl/zxys-macos-x86_64-dmg/*.dmg 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-mac-intel.dmg"
+          if [ -d extra ]; then find extra -maxdepth 1 -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.dmg' \) -exec cp {} up/ \; ; fi
+          ls -la up
+          [ -n "$(ls up)" ] || { echo "nothing to upload"; exit 1; }
+          gh release upload "$TAG" up/* --clobber --repo "$GITHUB_REPOSITORY"
