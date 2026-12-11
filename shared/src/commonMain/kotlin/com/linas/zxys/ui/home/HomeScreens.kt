@@ -158,13 +158,13 @@ fun TvHome() {
         Crossfade(targetState = hero?.pic.orEmpty(), animationSpec = tween(450), label = "heroBg") { pic ->
             Box(Modifier.fillMaxSize()) {
                 if (pic.isNotBlank()) ZxImage(
-                    pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight(0.78f),
+                    pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight(0.78f).fadeEdges(c.page.alpha < 1f, left = 0.4f, bottom = 0.35f),
                     alignment = Alignment.TopCenter, alpha = 0.95f
                 )
             }
         }
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.bg, 0.40f to c.bg, 0.62f to c.bg.copy(alpha = 0.55f), 1f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c.bg.copy(alpha = 0.55f), 0.16f to Color.Transparent, 0.48f to Color.Transparent, 0.72f to c.bg, 1f to c.bg)))
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.40f to c.veil, 0.62f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to Color.Transparent)))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 0.16f to Color.Transparent, 0.48f to Color.Transparent, 0.72f to c.veil, 1f to c.veil)))
 
         if (hero == null) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {

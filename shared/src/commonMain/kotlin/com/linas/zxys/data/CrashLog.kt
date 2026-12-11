@@ -213,6 +213,20 @@ object CrashLog {
     var onUnblockAll: (() -> Unit)? = null
     /** 0.2.7：平台那边有没有被停用/隔离的东西（决定要不要显示「解除停用」）。 */
     var hasPlatformBlocked: (() -> Boolean)? = null
+    // ---- 0.3.1：jar 原生库默认隔离的总开关（见 NativeLibPolicy）----
+    private fun allowNativeFile() = dir() / "allow_jar_native.txt"
+    /** 设置「允许 jar 原生库（可能闪退）」：开 = 默认隔离规则全部放行。 */
+    var allowJarNative: Boolean
+        get() = readText(allowNativeFile()) != null
+        set(v) {
+            if (v) writeText(allowNativeFile(), "1") else delete(allowNativeFile())
+            try { onJarNativePolicyChanged?.invoke() } catch (_: Throwable) { }
+        }
+    /** 平台（安卓）在开关变化后重新布置占位。 */
+    var onJarNativePolicyChanged: (() -> Unit)? = null
+    /** 平台说明当前默认规则（安卓：是否 ARM 转译）；null = 本平台没有 jar 原生库这回事。 */
+    var jarNativeInfo: (() -> String)? = null
+
     fun anyBlocked(): Boolean = blocked().isNotEmpty() || (try { hasPlatformBlocked?.invoke() } catch (_: Throwable) { null } == true)
     fun unblockAll() {
         delete(blockedFile())

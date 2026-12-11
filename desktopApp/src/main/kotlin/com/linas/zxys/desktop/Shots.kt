@@ -131,6 +131,8 @@ fun main(args: Array<String>) {
         tv = false, w = 2340, h = 1080, dens = 2.625f
     )
     shot("tv_settings", listOf(Route.Settings))
+    // 0.3.1：背景图下手机设置页 / 搜索页可读性
+    shot("phone_settings", listOf(Route.Settings), tv = false, w = 1080, h = 2340, dens = 2.625f)
     // 平板 / 蓝叠横屏：TV 版式但只有 ~900 设计高（0.2.7 下方行会盖住大图区按钮）
     shot("tablet_home_1600x900", emptyList(), tv = false, w = 1600, h = 900, dens = 1f)
     server.stop(0)

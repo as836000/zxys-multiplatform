@@ -165,7 +165,7 @@ fun SearchScreen(route: Route.Search) {
     }
 
     Column(
-        Modifier.fillMaxSize().background(c.bg)
+        Modifier.fillMaxSize().background(c.page)
             .then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
             .padding(top = if (tv) 44.dp else 4.dp)
     ) {

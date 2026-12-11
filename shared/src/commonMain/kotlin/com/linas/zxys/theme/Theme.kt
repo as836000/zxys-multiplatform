@@ -26,6 +26,10 @@ data class ZxColors(
     val accentInk: Color = Color(0xFF1A1206),
     val focus: Color = Color.White,
     val glass: Color = Color(0xFF14161E).copy(alpha = 0.55f),
+    /** 0.3.1：整页底色。开了背景图时是透明（露出 AppRoot 铺的背景图 + 暗罩），关了就是 bg。 */
+    val page: Color = Color(0xFF0A0B0F),
+    /** 0.3.1：大图区（首页 / 详情剧照）左侧、底部渐暗用的色。开背景图时半透，关了就是 bg。 */
+    val veil: Color = Color(0xFF0A0B0F),
 ) {
     /** .btn.primary 的香槟金渐变（上浅下深） */
     val accentGradient: Brush get() = Brush.verticalGradient(listOf(accent2, accent))
@@ -48,13 +52,20 @@ object ZxTheme {
 
 /** 界面偏好（设置页）：焦点细白描边开关（关掉就是 fix12 的纯放大+柔光）。 */
 @Immutable
-data class ZxUiPrefs(val focusOutline: Boolean = true)
+data class ZxUiPrefs(
+    val focusOutline: Boolean = true,
+    /** 0.3.1：背景图亮度档 0 关 / 1 暗 / 2 标准 / 3 亮。 */
+    val backdrop: Int = 2,
+)
 
 val LocalZxUiPrefs = staticCompositionLocalOf { ZxUiPrefs() }
 
 @Composable
 fun ZxysTheme(prefs: ZxUiPrefs = ZxUiPrefs(), content: @Composable () -> Unit) {
-    val c = ZxColors()
+    val c = if (prefs.backdrop > 0) ZxColors(
+        page = Color.Transparent,
+        veil = Color(0xFF0A0B0F).copy(alpha = when (prefs.backdrop) { 1 -> 0.66f; 3 -> 0.32f; else -> 0.46f }),
+    ) else ZxColors()
     val scheme = darkColorScheme(
         primary = c.accent,
         onPrimary = c.accentInk,

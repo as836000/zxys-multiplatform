@@ -58,7 +58,7 @@ fun App(isTv: Boolean = false) {
 @Composable
 fun AppRoot(app: AppModel) {
     val back = remember { BackDispatcher() }
-    ZxysTheme(ZxUiPrefs(focusOutline = app.focusOutline)) {
+    ZxysTheme(ZxUiPrefs(focusOutline = app.focusOutline, backdrop = app.backdropLevel)) {
         CompositionLocalProvider(LocalApp provides app, LocalBack provides back, LocalToaster provides app.toaster) {
             PlatformBackHandler(enabled = back.active) { back.dispatch() }
             BoxWithConstraints(
@@ -87,6 +87,8 @@ fun AppRoot(app: AppModel) {
                 ) {
                     ZxBackHandler(enabled = app.stack.size > 1) { app.pop() }
                     Box(Modifier.fillMaxSize()) {
+                        // 0.3.1：全局科幻背景图 + 渐变暗罩（设置 → 界面 → 背景图）；播放页自己铺黑底盖住
+                        AppBackdrop(app.backdropLevel)
                         when (val top = app.stack.last()) {
                             Route.Main -> MainScreen()
                             is Route.Search -> key(top) { SearchScreen(top) }

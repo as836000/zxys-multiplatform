@@ -168,15 +168,16 @@ fun DetailScreen(route: Route.Detail) {
     }
 
     val primaryFocus = remember { FocusRequester() }
-    Box(Modifier.fillMaxSize().background(c.bg)) {
+    Box(Modifier.fillMaxSize().background(c.page)) {
         val pic = detail?.pic?.ifBlank { null } ?: item.pic
         // 全幅剧照 + 左侧渐暗 + 底部渐暗
-        ZxImage(pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(if (tv) 0.66f else 1f).fillMaxHeight(if (tv) 1f else 0.42f), alignment = Alignment.TopCenter, alpha = 0.9f)
+        ZxImage(pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(if (tv) 0.66f else 1f).fillMaxHeight(if (tv) 1f else 0.42f)
+            .fadeEdges(c.page.alpha < 1f, left = if (tv) 0.4f else 0f, bottom = if (tv) 0.25f else 0.45f), alignment = Alignment.TopCenter, alpha = 0.9f)
         if (tv) {
-            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.bg, 0.34f to c.bg, 0.62f to c.bg.copy(alpha = 0.55f), 1f to Color.Transparent)))
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Transparent, 1f to c.bg.copy(alpha = 0.92f))))
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.34f to c.veil, 0.62f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to Color.Transparent)))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Transparent, 1f to c.veil.copy(alpha = c.veil.alpha * 0.92f))))
         } else {
-            Box(Modifier.fillMaxWidth().fillMaxHeight(0.42f).background(Brush.verticalGradient(0f to c.bg.copy(alpha = 0.3f), 0.6f to c.bg.copy(alpha = 0.6f), 1f to c.bg)))
+            Box(Modifier.fillMaxWidth().fillMaxHeight(0.42f).background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.3f), 0.6f to c.veil.copy(alpha = c.veil.alpha * 0.6f), 1f to c.veil)))
         }
 
         val scroll = rememberScrollState()

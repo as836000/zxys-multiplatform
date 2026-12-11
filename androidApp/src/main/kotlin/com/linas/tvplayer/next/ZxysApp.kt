@@ -18,9 +18,8 @@ class ZxysApp : Application() {
         // 0.2.6：上次原生崩溃时，从 logcat 里捞崩溃现场（7.x 起应用只能读到自己 uid 的日志，正好够用）
         com.linas.zxys.data.CrashLog.nativeLogProvider = { readCrashLogcat(this) }
         // 0.2.7：jar 自带原生库导致的崩溃，隔离那个 .so（每次启动重新挡一遍；解除停用时一起放开）
-        SoQuarantine.apply(this)
-        com.linas.zxys.data.CrashLog.onUnblockAll = { SoQuarantine.clear(this) }
-        com.linas.zxys.data.CrashLog.hasPlatformBlocked = { SoQuarantine.isActive(this) }
+        // 0.3.1：改成事前隔离——已知弹幕库默认挡，ARM 转译机（蓝叠）jar 自带的第三方库默认全挡（NativeLibGuard）
+        com.linas.zxys.engine.NativeLibGuard.init(this)
         com.linas.zxys.data.CrashLog.onAppStart()
         com.linas.zxys.data.CrashLog.trail(
             "启动 · 安卓 ${android.os.Build.VERSION.RELEASE} · ABI ${android.os.Build.SUPPORTED_ABIS.joinToString("/")} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
@@ -94,10 +93,9 @@ private fun readCrashLogcat(ctx: android.content.Context): String? {
         )
         val hit = snapshot.filter { l -> keys.any { l.contains(it) } || Regex(" F [A-Za-z]").containsMatchIn(l) }
         val out = (hit.takeLast(120) + listOf("—— 最后 20 行 ——") + snapshot.takeLast(20))
-        val culprit = SoQuarantine.findCulprit(snapshot)
+        val culprit = com.linas.zxys.data.NativeLibPolicy.findCulprit(snapshot)
         val head = if (culprit != null) {
-            SoQuarantine.add(ctx, culprit)
-            SoQuarantine.apply(ctx)
+            com.linas.zxys.engine.NativeLibGuard.addLearned(culprit)
             "已隔离 jar 自带的原生库：${culprit.substringAfterLast('/')}（崩溃前一刻刚加载它；对应源的弹幕等附加功能可能不可用，其他照常）\n"
         } else ""
         head + out.joinToString("\n")
@@ -105,77 +103,3 @@ private fun readCrashLogcat(ctx: android.content.Context): String? {
         null
     }
 }
-
-/**
- * 0.2.7：jar 爬虫自己解压、System.load 的原生库（比如弹幕模块 danMugo_v7.so）在某些环境下会故意崩
- * （fault addr 0xdead0000），整个 App 跟着闪退。崩溃后从 logcat 找出“崩溃前 3 秒内同进程刚加载的、
- * 不在 APK 自带 lib 目录里的 .so”，记进隔离名单；之后每次启动在那个路径上放一个占位目录，
- * jar 再解压/加载就只会抛 Java 异常（后台线程异常已被兜住，只结束那条线程），不再拖死进程。
- */
-private object SoQuarantine {
-    private fun listFile(ctx: android.content.Context) = File(ctx.filesDir, "crash/so_quarantine.txt")
-
-    private fun paths(ctx: android.content.Context): List<String> = try {
-        listFile(ctx).takeIf { it.exists() }?.readLines()?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
-    } catch (_: Throwable) { emptyList() }
-
-    fun add(ctx: android.content.Context, path: String) {
-        try {
-            val cur = paths(ctx).toMutableSet()
-            if (cur.add(path)) {
-                listFile(ctx).parentFile?.mkdirs()
-                listFile(ctx).writeText(cur.joinToString("\n"))
-            }
-        } catch (_: Throwable) { }
-    }
-
-    fun apply(ctx: android.content.Context) {
-        val own = ctx.applicationInfo.dataDir
-        for (p in paths(ctx)) {
-            try {
-                // 只动本 App 数据目录下的文件，别的路径一律不碰
-                if (!p.startsWith(own) && !p.startsWith("/data/user/0/${ctx.packageName}/")) continue
-                val f = File(p)
-                if (f.isFile) f.delete()
-                if (!f.exists()) f.mkdirs()
-                // 目录里放个文件：jar 的 File.delete() 删不掉非空目录，覆盖写也写不进
-                File(f, ".zxys_blocked").takeIf { !it.exists() }?.createNewFile()
-            } catch (_: Throwable) { }
-        }
-    }
-
-    fun isActive(ctx: android.content.Context): Boolean = paths(ctx).isNotEmpty()
-
-    fun clear(ctx: android.content.Context) {
-        for (p in paths(ctx)) {
-            try { File(p).takeIf { it.isDirectory }?.deleteRecursively() } catch (_: Throwable) { }
-        }
-        try { listFile(ctx).delete() } catch (_: Throwable) { }
-    }
-
-    private val lineRe = Regex("""^(\d\d-\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\s+(\d+)\s+\d+\s+\w\s+""")
-    private val addedRe = Regex("""Added shared library (\S+\.so)""")
-
-    private fun parse(l: String): Pair<Long, String>? {
-        val m = lineRe.find(l) ?: return null
-        val (_, h, mi, se, ms, pid) = m.destructured
-        return Pair(((h.toLong() * 60 + mi.toLong()) * 60 + se.toLong()) * 1000 + ms.toLong(), pid)
-    }
-
-    fun findCulprit(lines: List<String>): String? {
-        val fatalIdx = lines.indexOfLast { it.contains("Fatal signal") }
-        if (fatalIdx < 0) return null
-        val (fatalT, fatalPid) = parse(lines[fatalIdx]) ?: return null
-        for (i in fatalIdx - 1 downTo 0) {
-            val l = lines[i]
-            val (t, pid) = parse(l) ?: continue
-            if (fatalT - t > 3000) break
-            if (pid != fatalPid) continue
-            val so = addedRe.find(l)?.groupValues?.get(1) ?: continue
-            if (so.startsWith("/data/app/") || so.startsWith("/system/") || so.startsWith("/vendor/")) continue
-            return so
-        }
-        return null
-    }
-}
-

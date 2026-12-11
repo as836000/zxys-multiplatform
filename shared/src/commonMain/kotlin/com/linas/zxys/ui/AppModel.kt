@@ -13,6 +13,7 @@ import com.linas.zxys.data.VodRepository
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.data.WatchProgress
 import com.linas.zxys.data.optBoolean
+import com.linas.zxys.data.optInt
 import com.linas.zxys.data.optString
 import com.linas.zxys.ui.kit.Toaster
 import com.linas.zxys.ui.player.PlayerArgs
@@ -70,12 +71,18 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     var adFilterOn by mutableStateOf(prefsObj().optBoolean("adFilter", true))
         private set
 
+    /** 0.3.1：背景图亮度档 0 关 / 1 暗 / 2 标准（默认）/ 3 亮。 */
+    var backdropLevel by mutableStateOf(prefsObj().optInt("backdrop", 2).coerceIn(0, 3))
+        private set
+
     fun changeFocusOutline(on: Boolean) { focusOutline = on; savePrefs() }
+    fun changeBackdrop(level: Int) { backdropLevel = level.coerceIn(0, 3); savePrefs() }
     fun changeAdFilter(on: Boolean) { adFilterOn = on; savePrefs() }
     private fun savePrefs() {
         stores.writeObject("ui_prefs.json", buildJsonObject {
             put("focusOutline", focusOutline)
             put("adFilter", adFilterOn)
+            put("backdrop", backdropLevel)
         })
     }
 

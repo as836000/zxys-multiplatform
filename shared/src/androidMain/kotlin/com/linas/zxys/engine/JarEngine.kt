@@ -672,6 +672,18 @@ object JarEngine : SpiderEngineApi {
 
     private suspend fun loadSpiderLocked(source: VodSource, cacheKey: String): Spider {
         val jarFile = ensureJar(source.jarUrl).getOrThrow()
+        // 0.3.1：加载前先把 jar 里带的已知弹幕库路径占住；初始化窗口内出现的库视为必需（Guard 等），之后新出现的按规则挡
+        try { NativeLibGuard.beforeJarLoad(jarFile) } catch (_: Throwable) { }
+        NativeLibGuard.beginJarInit()
+        try {
+            return loadSpiderInit(source, cacheKey, jarFile)
+        } finally {
+            NativeLibGuard.endJarInit()
+            try { NativeLibGuard.sweep(force = true) } catch (_: Throwable) { }
+        }
+    }
+
+    private suspend fun loadSpiderInit(source: VodSource, cacheKey: String, jarFile: File): Spider {
         val ctx = requireContext()
         // native 失败重试时用全新 ClassLoader：类初始化失败后旧类会被 JVM 标记，不可复用。
         var lastError: Throwable? = null
@@ -729,7 +741,10 @@ object JarEngine : SpiderEngineApi {
     private suspend fun <T> callSpider(source: VodSource, block: (Spider) -> T): Result<T> {
         // 审查第 3 条：阻塞调用跑在 engineScope 里，调用方只等 Deferred；超时就放弃等待
         // （线程仍会被占住直到爬虫自己返回，结果丢弃），界面不再跟着卡。
-        val deferred = engineScope.async { runCatching { block(loadSpider(source)) } }
+        val deferred = engineScope.async {
+            // 0.3.1：Throwable 全收（runCatching 本就收 Throwable）；调用后扫一遍 jar 新释放的原生库
+            runCatching { block(loadSpider(source)) }.also { try { NativeLibGuard.sweep() } catch (_: Throwable) { } }
+        }
         val raw: Result<T> = try {
             withTimeoutOrNull(TIMEOUT_MS) { deferred.await() }
         } catch (e: CancellationException) {

@@ -29,6 +29,7 @@ import com.linas.zxys.ui.kit.*
 import kotlinx.coroutines.delay
 
 private val SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val BACKDROP_NAMES = listOf("关闭", "暗", "标准", "亮")
 
 /** 设置：源与导入入口、播放器相关、界面（焦点描边）、版本信息。 */
 @Composable
@@ -43,7 +44,7 @@ fun SettingsScreen(standalone: Boolean) {
     val pad = if (tv) 96.dp else 18.dp
     val scroll = rememberScrollState()
     Column(
-        Modifier.fillMaxSize().background(if (standalone) c.bg else Color.Transparent).gentleWheel(scroll).verticalScroll(scroll, flingBehavior = rememberZxFling())
+        Modifier.fillMaxSize().background(if (standalone) c.page else Color.Transparent).gentleWheel(scroll).verticalScroll(scroll, flingBehavior = rememberZxFling())
             .padding(horizontal = pad)
             .padding(top = if (tv) (if (standalone) 44.dp else 132.dp) else 12.dp, bottom = if (tv) 60.dp else 120.dp)
             .then(if (tv) Modifier.widthIn(max = 1300.dp) else Modifier)
@@ -75,8 +76,27 @@ fun SettingsScreen(standalone: Boolean) {
         }
         Group("界面") {
             SettingRow("焦点细白描边", "关掉就是纯放大 + 柔光", if (app.focusOutline) "已开" else "已关") { app.changeFocusOutline(!app.focusOutline) }
+            // 0.3.1：背景图亮度（点一下换一档：标准 → 亮 → 关 → 暗 → 标准）
+            SettingRow("背景图", "原创科幻背景（夜幕琥珀）；觉得晃眼就调暗或关掉", BACKDROP_NAMES[app.backdropLevel.coerceIn(0, 3)]) {
+                app.changeBackdrop(when (app.backdropLevel) { 2 -> 3; 3 -> 0; 0 -> 1; else -> 2 })
+            }
         }
         Group("诊断") {
+            // 0.3.1：jar 自带原生库（弹幕 danMugo 等）默认隔离；只在有 jar 引擎的平台（安卓）显示
+            com.linas.zxys.data.CrashLog.jarNativeInfo?.let { infoFn ->
+                var allowNative by remember { mutableStateOf(com.linas.zxys.data.CrashLog.allowJarNative) }
+                val info = remember { runCatching { infoFn() }.getOrDefault("") }
+                SettingRow(
+                    "允许 jar 原生库（可能闪退）",
+                    if (allowNative) "已放行 jar 自带的全部原生库：弹幕等附加功能可用，但在转译环境（蓝叠等）可能闪退"
+                    else "$info。打开后不再隔离（下次加载 jar 生效）",
+                    if (allowNative) "已开" else "已关"
+                ) {
+                    allowNative = !allowNative
+                    com.linas.zxys.data.CrashLog.allowJarNative = allowNative
+                    app.toast(if (allowNative) "已允许 jar 原生库，闪退的话再关掉" else "已恢复默认隔离")
+                }
+            }
             SettingRow("上次崩溃日志", "闪退后下次启动会自动弹出；这里可以再看、复制或扫码", if (com.linas.zxys.data.CrashLog.lastCrash() != null) "查看" else "没有") {
                 val t = com.linas.zxys.data.CrashLog.lastCrash() ?: com.linas.zxys.data.CrashLog.lastError()
                 if (t == null) app.toast("没有崩溃记录") else app.crashText = t

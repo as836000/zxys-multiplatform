@@ -104,7 +104,7 @@ fun SourcesScreen() {
     LazyColumn(
         state = list,
         flingBehavior = rememberZxFling(),
-        modifier = Modifier.fillMaxSize().background(c.bg).gentleWheel(list).then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier),
+        modifier = Modifier.fillMaxSize().background(c.page).gentleWheel(list).then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier),
         contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 44.dp else 10.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp)
     ) {
