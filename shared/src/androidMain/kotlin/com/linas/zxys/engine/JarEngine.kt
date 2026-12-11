@@ -665,7 +665,7 @@ object JarEngine : SpiderEngineApi {
             spiderCache[cacheKey] ?: run {
                 // 0.2.1：原生崩溃哨兵——加载 jar（DexClassLoader + Guard .so + Init.init）期间进程死掉，下次启动能认出来
                 com.linas.zxys.data.CrashLog.beginRisky("jar:" + source.jarUrl, "加载 jar 爬虫「${source.name}」")
-                try { loadSpiderLocked(source, cacheKey) } finally { com.linas.zxys.data.CrashLog.endRisky() }
+                try { loadSpiderLocked(source, cacheKey) } finally { com.linas.zxys.data.CrashLog.endRisky("jar:" + source.jarUrl) }
             }
         }
     }

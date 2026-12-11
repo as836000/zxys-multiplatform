@@ -83,7 +83,7 @@ object PyEngine : SpiderEngineApi {
                         Python.start(AndroidPlatform(requireContext()))
                     }
                 } finally {
-                    com.linas.zxys.data.CrashLog.endRisky()
+                    com.linas.zxys.data.CrashLog.endRisky("py:engine")
                 }
                 started.set(true)
             } catch (e: CancellationException) {

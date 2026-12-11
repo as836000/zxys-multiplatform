@@ -66,7 +66,7 @@ fun CrashDialog(text: String, onClose: () -> Unit) {
                     app.toast("已复制")
                 })
                 if (CrashLog.qrMatrix != null) ZxButton(if (showQr) "收起二维码" else "扫码查看", primary = false, onClick = { showQr = !showQr })
-                if (CrashLog.blocked().isNotEmpty()) ZxButton("解除停用", primary = false, onClick = {
+                if (CrashLog.anyBlocked()) ZxButton("解除停用", primary = false, onClick = {
                     CrashLog.unblockAll(); app.toast("已解除，下次用到会重新加载")
                 })
                 ZxButton("清除记录", primary = false, onClick = { CrashLog.clear(); onClose() })

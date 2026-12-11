@@ -21,6 +21,9 @@ object CrashLog {
     private fun blockedFile() = dir() / "blocked.txt"
     private fun seenFile() = dir() / "last_crash.seen"
 
+    /** 0.2.4：时间标签失败（老系统缺 java.time 等）不能连累日志本身。 */
+    private fun safeTime(): String = try { localTimeLabel(nowMs()) } catch (_: Throwable) { "时间未知" }
+
     /** 二维码点阵（jvm 平台注入 zxing；没有就不显示「扫码」）。 */
     var qrMatrix: ((String) -> Array<BooleanArray>?)? = null
 
@@ -45,7 +48,7 @@ object CrashLog {
         val sb = StringBuilder()
         sb.append("ZXYS ").append(com.linas.zxys.platform.AppInfo.VERSION_NAME).append(" · ")
             .append(com.linas.zxys.platform.platformName()).append('\n')
-        sb.append("时间：").append(localTimeLabel(nowMs())).append('\n')
+        sb.append("时间：").append(safeTime()).append('\n')
         if (thread.isNotBlank()) sb.append("线程：").append(thread).append('\n')
         val seen = HashSet<Int>()
         var c: Throwable? = t
@@ -64,7 +67,10 @@ object CrashLog {
         s.replace(Regex("""(https?://[^/\s"']+)[^\s"']*""")) { it.groupValues[1] + "/…" }
 
     fun recordFatal(t: Throwable, thread: String) {
-        writeText(fatalFile(), format(t, thread))
+        // 0.2.4：先收会话标记，format 万一再出错也不会被当成「原生崩溃」
+        delete(sessionFile())
+        val body = try { format(t, thread) } catch (e: Throwable) { "ZXYS ${com.linas.zxys.platform.AppInfo.VERSION_NAME}\n" + t.toString() + "\n（格式化堆栈失败：$e）\n" }
+        writeText(fatalFile(), body + "\n最后几步：\n" + trailText() + "\n")
         delete(seenFile())
     }
 
@@ -95,27 +101,121 @@ object CrashLog {
     }
 
     // ---- 原生崩溃哨兵 ----
-    /** 高危原生操作开始（key 例：jar:<jarUrl>）。 */
-    fun beginRisky(key: String, what: String) = writeText(pendingFile(), "$key\n$what")
+    // 0.2.3：每个 key 一个哨兵文件。0.2.2 之前共用一个 risky_pending.txt，jar/py 收尾时 endRisky() 会把
+    // 同时进行的播放器哨兵一起删掉，播放器原生崩了也留不下记录（蓝叠上「没有崩溃日志」就是这么来的）。
+    private fun keyFile(key: String) = dir() / ("risky_" + key.hashCode().toUInt().toString(16) + ".txt")
+
+    /** 高危原生操作开始（key 例：jar:<jarUrl>）。同一个 key 再调一次 = 更新走到哪一步。 */
+    fun beginRisky(key: String, what: String) {
+        writeText(keyFile(key), "$key\n$what")
+        trail(what)
+    }
+    /** 旧接口：只收旧版共用哨兵文件。新代码用 [endRisky] (key)。 */
     fun endRisky() = delete(pendingFile())
+    /** 只收掉自己那个哨兵。 */
+    fun endRisky(key: String) = delete(keyFile(key))
+
+    // ---- 0.2.3：前台会话标记 + 最近几步足迹 ----
+    // 进前台写 session 标记、全部界面退到后台删掉；下次启动标记还在 = 上次在前台被干掉了
+    // （原生崩溃 / 系统杀进程，Java 抓不到）。足迹只记最近 [TRAIL_MAX] 条，同步写盘，进程死了也留得住。
+    private fun sessionFile() = dir() / "session_alive.txt"
+    private fun trailFile() = dir() / "trail.txt"
+    private const val TRAIL_MAX = 20
+    private var startChecked = false
+
+    /** 记一步足迹（主线程 / 后台都可调；很轻，一行字）。 */
+    fun trail(step: String) {
+        try {
+            // 不加锁：足迹只是诊断用，偶尔并发丢一行无所谓（commonMain 没有 synchronized）。
+            val old = readText(trailFile())?.lines()?.filter { it.isNotBlank() } ?: emptyList()
+            val line = safeTime() + "  " + redact(step.replace('\n', ' '))
+            writeText(trailFile(), (old.takeLast(TRAIL_MAX - 1) + line).joinToString("\n"))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun trailText(): String = readText(trailFile())?.takeIf { it.isNotBlank() } ?: "（无）"
+
+    /** 有界面进前台（安卓：第一个 Activity onStart）。 */
+    fun sessionForeground() = writeText(sessionFile(), "1")
+    /** 全部界面退后台（安卓：最后一个 Activity onStop）——正常离开。 */
+    fun sessionBackground() = delete(sessionFile())
+
+    /**
+     * 0.2.6：原生崩溃没有 Java 堆栈，靠平台补一段系统日志（安卓：本进程能读到的 logcat，
+     * 里面有 libc 的「Fatal signal … in tid … (线程名)」和 backtrace）。由平台在 onAppStart 前挂上。
+     */
+    var nativeLogProvider: (() -> String?)? = null
+
+    /** 启动时调一次（安卓 Application.onCreate 里尽早调；AppModel 取弹窗时还会再调，只跑一次）。 */
+    fun onAppStart() = checkPendingOnStart()
+
+    private fun header(): String =
+        "ZXYS ${com.linas.zxys.platform.AppInfo.VERSION_NAME} · ${com.linas.zxys.platform.platformName()}\n"
 
     private fun checkPendingOnStart() {
-        val p = readText(pendingFile()) ?: return
+        if (startChecked) return
+        startChecked = true
+        val fs = try { platformFileSystem() } catch (_: Throwable) { return }
+        val pendings = ArrayList<String>()
+        readText(pendingFile())?.let { pendings += it }
         delete(pendingFile())
-        val key = p.substringBefore('\n')
-        val what = p.substringAfter('\n', "")
-        writeText(
-            fatalFile(),
-            "ZXYS ${com.linas.zxys.platform.AppInfo.VERSION_NAME} · ${com.linas.zxys.platform.platformName()}\n" +
-                "上次在「$what」时异常退出（原生崩溃，没有 Java 堆栈）。\n" +
-                "已暂时停用：${redact(key)}\n可在设置 →「上次崩溃日志」里点「解除停用」再试。\n"
-        )
-        delete(seenFile())
+        try {
+            if (fs.exists(dir())) {
+                for (f in fs.list(dir())) {
+                    if (f.name.startsWith("risky_") && f.name != "risky_pending.txt") {
+                        readText(f)?.let { pendings += it }
+                        delete(f)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        val sessionDied = readText(sessionFile()) != null
+        delete(sessionFile())
+        if (pendings.isEmpty() && !sessionDied) {
+            delete(trailFile())
+            return
+        }
+        val sb = StringBuilder(header())
         val cur = blocked().toMutableSet()
-        if (cur.add(key)) writeText(blockedFile(), cur.joinToString("\n"))
+        // 0.2.6/0.2.7：先捞系统日志；认出是 jar 自带原生库崩的（已隔离），就别再冤枉播放器去关硬解
+        val nativeLog = try { nativeLogProvider?.invoke()?.takeIf { it.isNotBlank() } } catch (_: Throwable) { null }
+        val jarSoCulprit = nativeLog?.startsWith("已隔离") == true
+        if (pendings.isEmpty()) {
+            sb.append("上次在前台异常退出（原生崩溃或被系统杀掉，没有 Java 堆栈）。\n")
+        }
+        for (p in pendings) {
+            val key = p.substringBefore('\n')
+            val what = p.substringAfter('\n', "")
+            if (jarSoCulprit && key.startsWith("vlc:")) {
+                sb.append("上次在「$what」时异常退出，但现场是 jar 原生库崩的，播放器设置不动。\n")
+                continue
+            }
+            val action = if (key.startsWith("vlc:")) "播放器已自动切到兼容模式（软解）"
+            else "已暂时停用：${redact(key)}"
+            sb.append("上次在「$what」时异常退出（原生崩溃，没有 Java 堆栈）。\n").append(action).append('\n')
+            cur.add(key)
+        }
+        if (pendings.isNotEmpty() || jarSoCulprit) sb.append("可在设置 →「上次崩溃日志」里点「解除停用」再试。\n")
+        sb.append("\n最后几步：\n").append(trailText()).append('\n')
+        // 0.2.6：附上系统日志里的崩溃现场（读不到就算了，不影响上面的内容）
+        nativeLog?.let { sb.append("\n系统日志（崩溃现场）：\n").append(redact(it)).append('\n') }
+        writeText(fatalFile(), sb.toString())
+        delete(seenFile())
+        delete(trailFile())
+        if (cur.isNotEmpty()) writeText(blockedFile(), cur.joinToString("\n"))
     }
 
     fun blocked(): Set<String> = readText(blockedFile())?.lines()?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
     fun isBlocked(key: String): Boolean = key in blocked()
-    fun unblockAll() = delete(blockedFile())
+    /** 0.2.7：平台额外的“解除停用”（安卓：放开被隔离的 jar 原生库）。 */
+    var onUnblockAll: (() -> Unit)? = null
+    /** 0.2.7：平台那边有没有被停用/隔离的东西（决定要不要显示「解除停用」）。 */
+    var hasPlatformBlocked: (() -> Boolean)? = null
+    fun anyBlocked(): Boolean = blocked().isNotEmpty() || (try { hasPlatformBlocked?.invoke() } catch (_: Throwable) { null } == true)
+    fun unblockAll() {
+        delete(blockedFile())
+        try { onUnblockAll?.invoke() } catch (_: Throwable) { }
+    }
 }

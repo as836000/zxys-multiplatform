@@ -34,6 +34,8 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var layout: VLCVideoLayout? = null
     private var startJob: Job? = null
+    // 0.2.2：画面还没挂上时来的起播请求先排队，attachSurface 拿到画面后再起播（不再直接报错）。
+    private var pendingRequest: PlayRequest? = null
 
     override val name: String = "libVLC 3.6（安卓）"
     private val _state = MutableStateFlow(PlayState.Idle)
@@ -91,7 +93,16 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
 
     // ---- PlayerEngine ----
     override fun attachSurface(surface: Any?) {
-        layout = surface as? VLCVideoLayout
+        val l = surface as? VLCVideoLayout
+        if (l === layout) return
+        val old = layout
+        layout = l
+        // 0.2.2：旧画面被拿掉 → 立刻从 VLC 上摘下来，别往死 surface 上画（老机型原生崩溃点）。
+        if (old != null) vlc.detachFrom(old)
+        if (l != null) pendingRequest?.let { req ->
+            pendingRequest = null
+            play(req)
+        }
     }
 
     override fun open(url: String, headers: Map<String, String>) = play(PlayRequest(url, headers))
@@ -105,10 +116,11 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
             return
         }
         val l = layout ?: run {
-            _state.value = PlayState.Error
-            _events.tryEmit(PlayerEvent.Error("还没有画面（先 attachSurface）"))
+            // 0.2.2：画面还没挂好（AndroidView 还没 update）——排队，attachSurface 时再起播。
+            pendingRequest = request
             return
         }
+        pendingRequest = null
         if (request.vod) {
             if (request.newEpisode) PlaybackGuard.onNewEpisode()
             watchdog.markStart() // 起表含去广告预取（fix13）
@@ -135,6 +147,7 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
     override fun setSpeed(speed: Float) = vlc.setRate(speed)
 
     override fun stop() {
+        pendingRequest = null
         startJob?.cancel()
         watchdog.stop()
         vlc.stop()

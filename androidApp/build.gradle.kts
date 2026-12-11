@@ -16,8 +16,8 @@ android {
         applicationId = "com.linas.tvplayer.next"
         minSdk = 23
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 9
+        versionName = "0.2.7"
         // 旧版 12.18：只留 ARM 两个 ABI（Guard .so 只有 ARM；蓝叠上整进程走 Houdini 变 ARM）。
         // Chaquopy 也要求显式声明 ABI。
         ndk {
@@ -30,6 +30,9 @@ android {
         }
     }
     compileOptions {
+        // 0.2.4：kotlinx-datetime 在 JVM 上走 java.time，安卓 8.0（API 26）以下没有 → 一碰时间就
+        // NoClassDefFoundError 闪退（7.1 上起播 / 直播加载必崩，崩溃日志也因为要写时间而写不出来）。打开 desugaring 补上。
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -37,6 +40,9 @@ android {
     buildFeatures { compose = true }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+        // 0.2.5：minSdk 23 起 AGP 默认把 .so 不压缩直接塞进 APK（libvlc.so 每份 ABI 40~50MB 原样存），
+        // 包从老版 ~75MB 涨到 131MB。改回老版（minSdk 21）的压缩打包，安装时解压到 lib 目录。
+        jniLibs { useLegacyPackaging = true }
     }
 }
 
@@ -57,4 +63,5 @@ dependencies {
     implementation(project(":shared"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
 }

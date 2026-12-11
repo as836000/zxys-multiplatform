@@ -6,7 +6,10 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import android.os.SystemClock
+import android.view.View
+import com.linas.zxys.data.CrashLog
 import org.videolan.libvlc.interfaces.IVLCVout
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -64,6 +67,15 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
     @Volatile
     private var nudging = false
     private var lastBufferPct = -1f
+    // 0.2.2：layout 还没进窗口时排队的起播（进窗口再播）；stop() 里摘掉。
+    private var pendingAttach: Pair<View, View.OnAttachStateChangeListener>? = null
+    // 0.2.2：兼容模式（上次起播时原生崩溃过 → 软解）。按引擎实例定，LibVLC 选项建实例时就固定了。
+    // 0.2.5：0.2.3 在 x86 转译机（蓝叠）上强开兼容模式是错的——老版 12.50 同一个 libVLC 3.6.0、
+    // 硬解 + SurfaceView 在蓝叠上播得好好的，反倒是 TextureView（libVLC 走 GLES 出画）在 Houdini 下出画 1 秒就原生崩。
+    // translated 只留作足迹记录，不再改变播放方式。
+    private val translated: Boolean = try { Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("x86") == true } catch (_: Throwable) { false }
+    private val safeMode: Boolean = CrashLog.isBlocked(SAFE_KEY)
+    private var riskyArmed = false
 
     /** fix13：引擎最后一次有动静（Opening / 缓冲百分比变化 / 时间前进）的墙钟时间。 */
     @Volatile
@@ -98,7 +110,16 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
     var isBuffering: Boolean = false
         private set
 
-    private fun libVlcOptions(): ArrayList<String> = when (profile) {
+    private fun libVlcOptions(): ArrayList<String> = baseOptions().apply {
+        if (safeMode && profile != VlcProfile.MUSIC) {
+            // 0.2.2 兼容模式：不走 MediaCodec，全软解（32 位老机型硬解 + surface 组合最容易原生崩）。
+            remove("--avcodec-hw=any")
+            add("--avcodec-hw=none")
+            add("--codec=avcodec,all")
+        }
+    }
+
+    private fun baseOptions(): ArrayList<String> = when (profile) {
         // 直播：换台要快、缓存别太大；但他家网一抖就卡，1000ms 是底线（VLC 默认值）。
         VlcProfile.LIVE -> arrayListOf(
             "--network-caching=1000",
@@ -138,6 +159,7 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
                     lastActivityMs = System.currentTimeMillis()
                 }
                 MediaPlayer.Event.Playing -> {
+                    if (!everPlayed) CrashLog.trail("播起来了（Playing）")
                     nudging = false
                     lastActivityMs = System.currentTimeMillis()
                     // 点播续播：开播前 setTime 不一定生效，首帧出来后再 seek 一次才稳。
@@ -149,7 +171,11 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
                     everPlayed = true
                     isBuffering = false
                     cancelPlayWatchdog()
-                    postMain { if (mediaPlayer === mp) onPlaying?.invoke() }
+                    postMain {
+                        if (mediaPlayer === mp) onPlaying?.invoke()
+                        // 0.2.2：出首帧后再稳 3 秒才算挂载 + 解码过关，收哨兵。
+                        mainHandler.postDelayed({ if (mediaPlayer === mp) disarmRisky() }, 3000L)
+                    }
                 }
                 // 12.51：Paused 事件——与 Playing 对称，暂停标志走事件驱动，不再靠
                 // “调完立刻读 isPlaying”竞态；顺手清掉 isBuffering（pause 之前若正
@@ -167,6 +193,7 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
                     }
                 }
                 MediaPlayer.Event.EncounteredError -> {
+                    CrashLog.trail("播放器报错（EncounteredError）")
                     cancelPlayWatchdog()
                     isBuffering = false
                     // 12.34：报错带上耗时和有没有出过首帧——立刻就错是网络/解析，
@@ -177,7 +204,12 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
                     } else {
                         "LibVLC 播放出错"
                     }
-                    postMain { if (mediaPlayer === mp) onError?.invoke(detail) }
+                    postMain {
+                        if (mediaPlayer === mp) {
+                            disarmRisky()
+                            onError?.invoke(detail)
+                        }
+                    }
                 }
                 MediaPlayer.Event.EndReached -> {
                     isBuffering = false
@@ -195,6 +227,26 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
 
     fun play(layout: VLCVideoLayout, url: String, ua: String, referer: String, startMs: Long, speed: Float, headers: Map<String, String> = emptyMap()) {
         stop()
+        CrashLog.trail("播放器 play（${profile}${if (safeMode) "，兼容模式" else ""}${if (translated) "，转译" else ""}）")
+        // 0.2.2：layout 还没进窗口（Compose AndroidView 刚建好、还没 attach）就 attachViews，
+        // libVLC 拿不到有效 surface / 尺寸，老机型（安卓 7.x、32 位）在这里原生崩。先排队，进窗口再播。
+        if (!layout.isAttachedToWindow) {
+            val listener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.removeOnAttachStateChangeListener(this)
+                    if (pendingAttach?.second !== this) return
+                    pendingAttach = null
+                    mainHandler.post { play(layout, url, ua, referer, startMs, speed, headers) }
+                }
+                override fun onViewDetachedFromWindow(v: View) {}
+            }
+            CrashLog.trail("画面还没进窗口，排队")
+            pendingAttach = layout to listener
+            layout.addOnAttachStateChangeListener(listener)
+            lastLayout = layout
+            lastUrl = url; lastUa = ua; lastReferer = referer; lastHeaders = headers; lastStartMs = startMs
+            return
+        }
         lastLayout = layout
         lastUrl = url
         lastUa = ua
@@ -204,14 +256,21 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         playCalledWallMs = System.currentTimeMillis()
         lastActivityMs = playCalledWallMs
         lastBufferPct = -1f
+        // 0.2.2：原生崩溃哨兵——挂画面 + 硬解起播这段死了，下次启动自动进兼容模式。
+        armRisky()
+        step("建 LibVLC")
         val lib = libVlc ?: LibVLC(appContext, libVlcOptions()).also { libVlc = it }
+        step("建 MediaPlayer")
         val mp = MediaPlayer(lib)
         mediaPlayer = mp
         pendingSeekMs = startMs
         attachListener(mp)
+        step("建 Media")
         val media = buildMedia(lib, url, ua, referer, headers)
         mp.media = media
         media.release()
+        step("挂画面 attachViews")
+        // 0.2.5：兼容模式只换软解，画面仍走 SurfaceView（和老版 12.50 一样）；TextureView 在转译机上会崩。
         mp.attachViews(layout, null, false, false)
         viewsAttached = true
         // 2b：画面比例（播放页「画面」胶囊），每一路起播都带上
@@ -252,6 +311,7 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         }
         surfaceReadyCallback = readyCb
         try { vout.addCallback(readyCb) } catch (_: Exception) { }
+        step("起播 mp.play()")
         mp.play()
         // 12.30：自动播兜底——现在只是兜底（见上面 12.39）：起播后 1.5 秒 / 3.5 秒
         // 各复核一次，还没播起来（没收到过 Playing、isPlaying 仍 false）就再调一次
@@ -441,6 +501,11 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
      */
     fun stop() {
         cancelPlayWatchdog()
+        disarmRisky()
+        pendingAttach?.let { (v, l) ->
+            pendingAttach = null
+            try { v.removeOnAttachStateChangeListener(l) } catch (_: Exception) { }
+        }
         // 12.39：先摘掉等 surface 的回调——别让它在播放器已释放后还调 play()。
         surfaceReadyCallback?.let { cb ->
             surfaceReadyCallback = null
@@ -463,6 +528,43 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
             releaseInBackground(old)
         }
         viewsAttached = false
+    }
+
+    /**
+     * 0.2.2：画面被拿掉（AndroidView onRelease / 换了新 layout）——当前播放器若挂在它上面，立刻 detachViews。
+     * 不停播（音频继续），新画面来了由上层重开；看门狗原地重开也不会再用这个死 layout。
+     */
+    fun detachFrom(layout: VLCVideoLayout) {
+        pendingAttach?.let { (v, l) ->
+            if (v === layout) {
+                pendingAttach = null
+                try { v.removeOnAttachStateChangeListener(l) } catch (_: Exception) { }
+            }
+        }
+        if (lastLayout !== layout) return
+        lastLayout = null
+        if (viewsAttached) {
+            try { mediaPlayer?.detachViews() } catch (_: Exception) { }
+            viewsAttached = false
+        }
+    }
+
+    private fun armRisky() {
+        if (safeMode || profile == VlcProfile.MUSIC) return
+        riskyArmed = true
+        CrashLog.beginRisky(SAFE_KEY, "安卓 ${Build.VERSION.RELEASE}（${Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}）起播：挂画面 + 硬解")
+    }
+
+    /** 0.2.3：起播走到哪一步（哨兵在就更新哨兵文字，否则只记足迹）。 */
+    private fun step(what: String) {
+        if (riskyArmed) CrashLog.beginRisky(SAFE_KEY, "安卓 ${Build.VERSION.RELEASE} 起播：$what")
+        else CrashLog.trail("起播：$what")
+    }
+
+    private fun disarmRisky() {
+        if (!riskyArmed) return
+        riskyArmed = false
+        CrashLog.endRisky(SAFE_KEY)
     }
 
     fun release() {
@@ -499,6 +601,8 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
     }
 
     private companion object {
+        /** 原生崩溃哨兵 key：命中后此机进兼容模式（设置里「解除停用」可恢复）。 */
+        const val SAFE_KEY = "vlc:hw"
         // 审查第 4 条：所有引擎共用一个后台线程做 stop()/release()，按提交顺序串行执行
         //（守护线程，不挡进程退出）。
         val releaseExecutor: java.util.concurrent.ExecutorService =
