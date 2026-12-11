@@ -257,7 +257,27 @@ fun DetailScreen(route: Route.Detail) {
                             fav = app.stores.toggleFavVod(FavoriteVod(src.api, item.id, d?.name?.ifBlank { null } ?: item.name, pic))
                             app.toast(if (fav) "已收藏" else "已取消收藏")
                         })
-                        if (tv) ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = { app.toast("投屏（ZXYS Cast）在第四期上线") })
+                        // 4期：ZXYS Cast（手机上是图标按钮，省位置）
+                        val castReq = {
+                            val dd = d
+                            val l = dd?.lines?.getOrNull(lineIdx)
+                            if (dd == null || l == null || l.episodes.isEmpty()) app.toast("还没加载出可播放的集")
+                            else {
+                                val ep = resumeEp ?: l.episodes.first()
+                                val pos = if (resumeEp != null) posOf(ep.name).takeIf { it > 0 } ?: wantPos else 0L
+                                app.openCast(com.linas.zxys.ui.cast.CastRequest(build = { _ ->
+                                    com.linas.zxys.cast.CastMedia(
+                                        title = dd.name.ifBlank { item.name }, pic = dd.pic.ifBlank { item.pic },
+                                        source = com.linas.zxys.cast.CastSource.of(src), vodId = dd.id.ifBlank { item.id },
+                                        lines = dd.lines.map { com.linas.zxys.cast.CastLine(it.name, it.episodes.map { e -> com.linas.zxys.cast.CastEp(e.name, e.url) }) },
+                                        lineIndex = lineIdx, episodes = l.episodes.map { com.linas.zxys.cast.CastEp(it.name, it.url) },
+                                        index = l.episodes.indexOf(ep).coerceAtLeast(0), positionMs = pos, adFilter = app.adFilterOn,
+                                    )
+                                }))
+                            }
+                        }
+                        if (tv) ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = castReq)
+                        else IconCircle(Icons.Outlined.Cast, castReq)
                     }
                 }
             }

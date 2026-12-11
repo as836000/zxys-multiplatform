@@ -39,6 +39,10 @@ kotlin {
             // 2a 数据层：org.json→kotlinx.serialization，HttpURLConnection→Ktor，文件→okio
             api(libs.kotlinx.serialization.json)
             api(libs.ktor.client.core)
+            // 4期：ZXYS Cast（WebSocket 自己实现）与电视工具箱（ADB 协议）都走 ktor-network 原生套接字，四端共用
+            implementation(libs.ktor.network)
+            // 4期：ADB 的 RSA（iOS 上生成密钥 / 签名；JVM 走 java.math 更快）
+            implementation(libs.bignum)
             api(libs.okio)
             api(libs.multiplatform.settings)
             implementation(libs.kotlinx.datetime)
@@ -81,6 +85,8 @@ kotlin {
                 implementation(libs.zxing.core)
                 // 3期：桌面播放内核 vlcj 4.8（配 VLC 3.0.x，运行库随安装包带）
                 implementation(libs.vlcj)
+                // 4期：投屏发现 mDNS _zxys._tcp
+                implementation(libs.jmdns)
             }
         }
         iosMain.dependencies {

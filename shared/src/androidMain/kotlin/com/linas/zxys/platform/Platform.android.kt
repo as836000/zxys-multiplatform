@@ -14,8 +14,8 @@ actual fun createPlayerEngine(): PlayerEngine = VlcPlayerEngine()
 /** jar（JarEngine：DexClassLoader + Guard .so + 本地代理 9978–9999）/ py（Chaquopy PyEngine，androidApp 注册）。 */
 actual fun createSpiderEngine(): SpiderEngine = AndroidSpiderEngine
 
-/** TODO(第四期)：NsdManager。 */
-actual fun createLanDiscovery(): LanDiscovery = StubLanDiscovery()
+/** 4期：NsdManager（mDNS _zxys._tcp）。 */
+actual fun createLanDiscovery(): LanDiscovery = com.linas.zxys.net.NsdDiscovery()
 
 /** EncryptedSharedPreferences（旧版 SecretStore）。 */
 actual fun createSecureStore(): SecureStore = AndroidSecureStore()

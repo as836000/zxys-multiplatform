@@ -15,9 +15,9 @@ fun createIosEngine(live: Boolean): PlayerEngine {
 }
 
 /** jar/py 源：2a 返回「仅安卓可用」（第四期接电视当引擎 / SpiderBridgeClient）。 */
-actual fun createSpiderEngine(): SpiderEngine = UnsupportedSpiderEngine("仅安卓可用")
+actual fun createSpiderEngine(): SpiderEngine = com.linas.zxys.cast.TvBackedSpiderEngine(UnsupportedSpiderEngine("仅安卓可用"))
 
-/** TODO(第四期)：Bonjour（NSNetServiceBrowser / Network.framework）。 */
+/** 4期：iOS 不做 Bonjour 浏览（发现靠扫局域网 9958 + 记住的电视 + 手输 / 扫码深链）。 */
 actual fun createLanDiscovery(): LanDiscovery = StubLanDiscovery()
 
 /** TODO：钥匙串 Keychain。 */

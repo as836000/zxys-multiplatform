@@ -23,6 +23,8 @@ private var lifecycleHooked = false
  */
 fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
     IosPlayers.nativeFactory = factory
+    // 4期：投屏列表里显示的设备名
+    com.linas.zxys.platform.DeviceInfo.name = platform.UIKit.UIDevice.currentDevice.name
     PlayerEngines.factory = { live -> createIosEngine(live) }
     DeviceControls.keepScreenOn = { on -> UIApplication.sharedApplication.idleTimerDisabled = on }
     DeviceControls.getBrightness = { UIScreen.mainScreen.brightness.toFloat() }
@@ -35,4 +37,9 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
         nc.addObserverForName(UIApplicationWillEnterForegroundNotification, null, q) { _ -> AppLifecycle.foreground.value = true }
     }
     return ComposeUIViewController { App(isTv = false) }
+}
+
+/** 4期：Swift onOpenURL 调（zxys://connect?h=IP&p=9958&a=5555，电视「扫码连接」的二维码）。 */
+fun handleOpenUrl(url: String) {
+    com.linas.zxys.platform.DeepLinks.handle(url)
 }

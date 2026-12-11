@@ -16,12 +16,62 @@ import com.linas.zxys.platform.DeviceControls
 
 class MainActivity : ComponentActivity() {
     private var isTv = false
+    /** 4期：电视工具箱选 APK（系统文件选择器）。 */
+    private var pickWaiter: kotlinx.coroutines.CompletableDeferred<android.net.Uri?>? = null
+    private val pickLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        pickWaiter?.complete(uri)
+        pickWaiter = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         isTv = isTelevision()
         installDeviceControls()
+        installFilePicker()
+        handleIntent(intent)
         setContent { App(isTv = isTv) }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    /** zxys://connect?... （手机相机扫电视上的二维码）。 */
+    private fun handleIntent(i: android.content.Intent?) {
+        val d = i?.data ?: return
+        if (d.scheme == "zxys") com.linas.zxys.platform.DeepLinks.handle(d.toString())
+    }
+
+    private fun installFilePicker() {
+        com.linas.zxys.platform.FilePicker.pickApk = pick@{
+            val waiter = kotlinx.coroutines.CompletableDeferred<android.net.Uri?>()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                pickWaiter?.complete(null)
+                pickWaiter = waiter
+                try {
+                    pickLauncher.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream", "*/*"))
+                } catch (_: Throwable) {
+                    waiter.complete(null)
+                }
+            }
+            val uri = waiter.await() ?: return@pick null
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                var name = "picked.apk"
+                runCatching {
+                    contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)?.let { name = it }
+                    }
+                }
+                val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").let { if (it.endsWith(".apk", true) || it.endsWith(".zip", true)) it else "$it.apk" }
+                val dir = java.io.File(cacheDir, "toolbox").apply { mkdirs() }
+                val f = java.io.File(dir, safe)
+                contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } } ?: return@withContext null
+                com.linas.zxys.adb.TvToolbox.fromFile(okio.Path.Companion.run { f.absolutePath.toPath() })
+            }
+        }
     }
 
     override fun onStart() {

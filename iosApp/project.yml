@@ -11,8 +11,8 @@ packages:
     version: 1.1.0-n9.0.2
 settings:
   base:
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "11"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "13"
 targets:
   iosApp:
     type: application
@@ -42,6 +42,12 @@ targets:
         NSLocalNetworkUsageDescription: 用于在局域网中发现电视并投屏
         NSBonjourServices:
           - _zxys._tcp
+          - _adb._tcp
+        # 4期：电视「扫码连接」的二维码 zxys://connect?... 用系统相机扫了直接打开本 app
+        CFBundleURLTypes:
+          - CFBundleURLName: com.linas.tvplayer.next.cast
+            CFBundleURLSchemes:
+              - zxys
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.linas.tvplayer.next

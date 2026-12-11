@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.3.1"
-    const val VERSION_CODE = 12
+    const val VERSION_NAME = "0.4.0"
+    const val VERSION_CODE = 13
 }
 
 /** 播放器工厂：live=true 用直播档（安卓 VlcProfile.LIVE）。没注入就用 [createPlayerEngine]。 */
@@ -54,4 +54,25 @@ object ScanPush {
 /** 删配置后清引擎缓存（安卓：py → PyEngine.deleteScript(api)；jar → JarEngine.deleteJarCache(jarUrl)）。 */
 object EngineCache {
     var cleaner: (suspend (List<VodSource>) -> Unit)? = null
+}
+
+/** 4期：设备名（电视端在投屏列表里显示的名字；安卓 Build.MODEL、桌面主机名、iOS 设备名）。 */
+object DeviceInfo {
+    var name: String = ""
+}
+
+/** 4期：电视工具箱选本地 APK（安卓系统文件选择器 / 桌面文件对话框；iOS 不注入 → 只能一键装 ZXYS 或从链接装）。 */
+object FilePicker {
+    var pickApk: (suspend () -> com.linas.zxys.adb.ApkSource?)? = null
+}
+
+/** 4期：存截图，返回给用户看的保存位置（安卓 相册/Pictures/ZXYS，桌面 图片/ZXYS）；不注入时存到 app 数据目录。 */
+object ImageSaver {
+    var save: ((ByteArray, String) -> String?)? = null
+}
+
+/** 4期：zxys://connect?h=IP&p=9958&a=5555&n=名字（电视「扫码连接」的二维码，手机系统相机扫了打开本 app）。 */
+object DeepLinks {
+    val pending = MutableStateFlow<String?>(null)
+    fun handle(url: String) { pending.value = url }
 }

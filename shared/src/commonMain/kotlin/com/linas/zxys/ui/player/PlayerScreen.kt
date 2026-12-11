@@ -101,7 +101,10 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         runCatching { rootFocus.requestFocus() }
     }
     DisposableEffect(Unit) {
+        // 4期：电视端遥控 / 状态回传找当前播放页
+        if (previewEngine == null) com.linas.zxys.ui.cast.CastBridge.player = ctl
         onDispose {
+            if (com.linas.zxys.ui.cast.CastBridge.player === ctl) com.linas.zxys.ui.cast.CastBridge.player = null
             if (previewEngine == null) ctl.dispose()
             DeviceControls.keepScreenOn?.invoke(false)
             DeviceControls.fullscreen?.invoke(false)
@@ -355,7 +358,9 @@ private fun ControlsOverlay(
                         fav = ctl.toggleLiveFav(); app.toast(if (fav) "已收藏" else "已取消收藏")
                     }
                 }
-                QuickPill(Icons.Outlined.Cast, "投屏", "", tv) { app.toast("投屏（ZXYS Cast）在第四期上线") }
+                QuickPill(Icons.Outlined.Cast, "投屏", com.linas.zxys.cast.Cast.session.collectAsState().value?.takeIf { it.isOpen }?.tv?.name ?: "", tv) {
+                    app.openCast(com.linas.zxys.ui.cast.CastRequest(build = { eng -> ctl.castMedia(eng) }, onCasted = { ctl.pauseForCast() }))
+                }
                 DeviceControls.toggleFullscreen?.let { toggle -> QuickPill(Icons.Outlined.Fullscreen, "全屏", "F", tv) { toggle() } }
             }
         }

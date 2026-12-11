@@ -36,5 +36,32 @@ object ZxysAndroid {
         // 2b：直播用 LIVE 档 VLC；扫码推送导入的局域网小服务。
         com.linas.zxys.platform.PlayerEngines.factory = { live -> VlcPlayerEngine(if (live) VlcProfile.LIVE else VlcProfile.VOD) }
         com.linas.zxys.platform.ScanPush.start = { onText -> com.linas.zxys.platform.startScanPushServer(onText) }
+        // 4期：设备名（投屏列表）、截图存相册
+        com.linas.zxys.platform.DeviceInfo.name = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+            .filter { !it.isNullOrBlank() }.distinct().joinToString(" ").ifBlank { "安卓设备" }
+        com.linas.zxys.platform.ImageSaver.save = { bytes, name -> saveImageToGallery(app, bytes, name) }
     }
+}
+
+/** 4期：截图存到 相册/Pictures/ZXYS（安卓 10+ 走 MediaStore；老系统写 app 专属图片目录）。 */
+private fun saveImageToGallery(ctx: Context, bytes: ByteArray, name: String): String? = try {
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ZXYS")
+        }
+        val uri = ctx.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) null else {
+            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            "相册 / Pictures/ZXYS/$name"
+        }
+    } else {
+        val dir = java.io.File(ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES), "ZXYS").apply { mkdirs() }
+        val f = java.io.File(dir, name)
+        f.writeBytes(bytes)
+        f.absolutePath
+    }
+} catch (_: Throwable) {
+    null
 }

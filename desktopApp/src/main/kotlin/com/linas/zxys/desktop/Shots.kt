@@ -40,6 +40,8 @@ private val TYPES = listOf("武侠", "科幻", "古装", "爱情", "犯罪", "�
 fun main(args: Array<String>) {
     val out = File(args.getOrElse(0) { "shots" }).apply { mkdirs() }
     val imgDir = File(args.getOrElse(1) { "img" })
+    // 0.4.0：-PshotsOnly=前缀1,前缀2 只出部分截图
+    val only = args.getOrElse(2) { "" }.split(',').map { it.trim() }.filter { it.isNotEmpty() }
     System.setProperty("user.home", Files.createTempDirectory("zxshot").toString())
 
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -86,12 +88,14 @@ fun main(args: Array<String>) {
     load("mock://hero", "hero.jpg")
     for (i in 1..8) load("mock://p$i", "p$i.jpg")
 
-    fun shot(name: String, stack: List<Route>, frames: Int = 40, tv: Boolean = true, w: Int = 1920, h: Int = 1080, dens: Float = 1f) {
+    fun shot(name: String, stack: List<Route>, frames: Int = 40, tv: Boolean = true, w: Int = 1920, h: Int = 1080, dens: Float = 1f, setup: (AppModel) -> Unit = {}) {
+        if (only.isNotEmpty() && only.none { name.startsWith(it) }) return
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val app = AppModel(isTv = tv, scope = scope, toaster = Toaster(scope))
         for ((i, _) in cont) app.rememberPic(api, "$i", "mock://p$i")
         app.rememberPic(api, "1", "mock://hero")
         stack.forEach { app.push(it) }
+        setup(app)
         val engine = object : StubPlayerEngine("preview") {
             override val positionMs: Long get() = 2_538_000L
             override val durationMs: Long get() = 4_325_000L
@@ -135,6 +139,19 @@ fun main(args: Array<String>) {
     shot("phone_settings", listOf(Route.Settings), tv = false, w = 1080, h = 2340, dens = 2.625f)
     // 平板 / 蓝叠横屏：TV 版式但只有 ~900 设计高（0.2.7 下方行会盖住大图区按钮）
     shot("tablet_home_1600x900", emptyList(), tv = false, w = 1600, h = 900, dens = 1f)
+    // 0.4.0：投屏面板 / 配对框 / 电视工具箱
+    val castSetup: (AppModel) -> Unit = { app ->
+        com.linas.zxys.cast.Cast.store.remember(com.linas.zxys.cast.TvInfo(id = "tv1", name = "客厅 小米电视", engine = true), "192.168.1.20", 9958, "tok")
+        com.linas.zxys.cast.Cast.store.remember(com.linas.zxys.cast.TvInfo(id = "tv2", name = "卧室 当贝盒子"), "192.168.1.31", 9958, "")
+        com.linas.zxys.cast.Cast.init(com.linas.zxys.cast.Cast.store, "ZXYS · 测试")
+        com.linas.zxys.adb.TvToolbox.remember(com.linas.zxys.adb.AdbDevice("192.168.1.20", 5555, "客厅盒子", "MagicBox_M17"))
+        app.openCast()
+    }
+    shot("tv_cast", emptyList(), setup = castSetup)
+    shot("phone_cast", listOf(Route.Settings), tv = false, w = 1080, h = 2340, dens = 2.625f, setup = castSetup)
+    shot("tv_pair", emptyList()) { app -> app.castPair = com.linas.zxys.ui.cast.PairPrompt("ZXYS · 小米 14", "4821", kotlinx.coroutines.CompletableDeferred()) }
+    shot("tv_toolbox", listOf(Route.Toolbox), setup = { com.linas.zxys.adb.TvToolbox.remember(com.linas.zxys.adb.AdbDevice("192.168.1.20", 5555, "客厅盒子", "MagicBox_M17")) })
+    shot("phone_toolbox", listOf(Route.Toolbox), tv = false, w = 1080, h = 2340, dens = 2.625f)
     server.stop(0)
     kotlin.system.exitProcess(0)
 }

@@ -50,6 +50,8 @@ fun App(isTv: Boolean = false) {
     }
     val toaster = remember { Toaster(scope).also { toasterRef[0] = it } }
     val app = remember { AppModel(isTv, scope, toaster) }
+    // 4期：投屏接收服务 / 电视当引擎保活 / 扫码深链
+    LaunchedEffect(app) { app.startBackground() }
     AppRoot(app)
 }
 
@@ -96,7 +98,10 @@ fun AppRoot(app: AppModel) {
                             is Route.Player -> key(top) { PlayerScreen(top.args) }
                             Route.Settings -> SettingsScreen(standalone = true)
                             Route.Sources -> SourcesScreen()
+                            Route.Toolbox -> com.linas.zxys.ui.tools.ToolboxScreen()
                         }
+                        app.castSheet?.let { r -> com.linas.zxys.ui.cast.CastSheet(r) { app.castSheet = null } }
+                        app.castPair?.let { p -> com.linas.zxys.ui.cast.PairDialog(p) }
                         app.crashText?.let { t -> com.linas.zxys.ui.settings.CrashDialog(t) { app.crashText = null } }
                         TopPill(
                             app.toaster.message,

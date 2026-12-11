@@ -92,7 +92,7 @@ private fun TvShell() {
             Spacer(Modifier.weight(1f))
             IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
             Spacer(Modifier.width(16.dp))
-            IconCircle(Icons.Outlined.Cast, { app.toast("投屏（ZXYS Cast）在第四期上线") })
+            IconCircle(Icons.Outlined.Cast, { app.openCast() })
             Spacer(Modifier.width(16.dp))
             IconCircle(Icons.Outlined.Settings, { app.push(Route.Settings) })
         }
@@ -164,7 +164,7 @@ fun PhoneHeader(title: String? = null) {
         IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
         Spacer(Modifier.width(12.dp))
         Box(Modifier.border(1.dp, c.accent.copy(alpha = 0.0f), RoundedCornerShape(50))) {
-            IconCircle(Icons.Outlined.Cast, { app.toast("投屏（ZXYS Cast）在第四期上线") })
+            IconCircle(Icons.Outlined.Cast, { app.openCast() })
         }
     }
 }

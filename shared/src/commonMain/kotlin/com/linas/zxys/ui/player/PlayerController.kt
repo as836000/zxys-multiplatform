@@ -872,6 +872,56 @@ class PlayerController(
         if (isVod) playAt(curIdx, bgPos, force = true) else playLive(curCh, lineIdx, force = true)
     }
 
+    // =========================================================================
+    // 4期：投屏（ZXYS Cast）——把正在播的打包推给电视
+    // =========================================================================
+
+    /**
+     * [tvEngine]=电视能跑 jar/py：引擎源推原始集 id 让电视自己解析（手机本地代理 127.0.0.1 地址电视用不了）；
+     * 否则推已解析的直链（本地代理地址换回原始 id）。
+     */
+    fun castMedia(tvEngine: Boolean): com.linas.zxys.cast.CastMedia? {
+        if (!isVod) {
+            val ch = currentChannel ?: return null
+            val line = ch.lines.getOrNull(lineIdx) ?: ch.lines.firstOrNull() ?: return null
+            val h = buildMap {
+                if (line.ua.isNotBlank()) put("User-Agent", line.ua)
+                if (line.referer.isNotBlank()) put("Referer", line.referer)
+            }
+            return com.linas.zxys.cast.CastMedia(
+                title = ch.name, live = true,
+                episodes = listOf(com.linas.zxys.cast.CastEp(ch.name, line.url)), headers = h, adFilter = false,
+            )
+        }
+        val a = vodArgs ?: return null
+        val src = app.sourceByApi(currentSourceApi)?.takeIf { it.api == currentSourceApi } ?: a.src
+        val lineIndex = lines.indexOfFirst { it.name == currentLineName }.coerceAtLeast(0)
+        val rawLine = lines.getOrNull(lineIndex)?.episodes.orEmpty()
+        val cur = playList.getOrNull(curIdx)
+        val eps: List<Episode>
+        val idx: Int
+        if (src.isEngineKind && tvEngine && rawLine.isNotEmpty()) {
+            eps = rawLine
+            idx = rawLine.indexOfFirst { it.name == cur?.name }.let { if (it >= 0) it else curIdx.coerceIn(0, rawLine.size - 1) }
+        } else {
+            eps = playList.map { e ->
+                if (MediaUrls.isLocalProxyUrl(e.url)) rawLine.firstOrNull { it.name == e.name } ?: e else e
+            }
+            idx = curIdx
+        }
+        return com.linas.zxys.cast.CastMedia(
+            title = title.ifBlank { a.title }, pic = a.pic, source = com.linas.zxys.cast.CastSource.of(src), vodId = currentVodId,
+            lines = lines.map { com.linas.zxys.cast.CastLine(it.name, it.episodes.map { e -> com.linas.zxys.cast.CastEp(e.name, e.url) }) },
+            lineIndex = lineIndex, episodes = eps.map { com.linas.zxys.cast.CastEp(it.name, it.url) }, index = idx,
+            positionMs = positionMs, headers = if (MediaUrls.isLocalProxyUrl(cur?.url ?: "")) emptyMap() else headers, adFilter = adFilterOn,
+        )
+    }
+
+    /** 投出去后本机暂停（不在两边同时出声）。 */
+    fun pauseForCast() {
+        if (!userPaused) togglePause()
+    }
+
     @Suppress("unused")
     private fun describe(e: Throwable?) = VodClient.describeFailure(e)
 }

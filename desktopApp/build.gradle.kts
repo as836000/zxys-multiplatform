@@ -28,7 +28,7 @@ compose.desktop {
             // jlink 精简 JRE：GBK 解码要 jdk.charsets，HTTPS 的 EC 证书要 jdk.crypto.ec
             modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec")
             packageName = "ZXYS"
-            packageVersion = "1.3.0" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.3.0）
+            packageVersion = "1.4.0" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.0）
             description = "ZXYS 影视播放器（统一版骨架）"
             vendor = "linas"
             macOS {
@@ -62,7 +62,8 @@ tasks.register<JavaExec>("shots") {
     classpath = sourceSets["main"].runtimeClasspath
     args(
         (project.findProperty("shotsDir") ?: "shots").toString(),
-        (project.findProperty("mockImg") ?: "img").toString()
+        (project.findProperty("mockImg") ?: "img").toString(),
+        (project.findProperty("shotsOnly") ?: "").toString()
     )
     jvmArgs("-Djava.awt.headless=true")
 }

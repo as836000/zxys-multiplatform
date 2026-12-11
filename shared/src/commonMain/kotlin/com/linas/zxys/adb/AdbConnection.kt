@@ -1,0 +1,417 @@
+package com.linas.zxys.adb
+
+import com.linas.zxys.net.Bytes
+import com.linas.zxys.net.Net
+import io.ktor.network.sockets.Socket
+import io.ktor.network.sockets.openReadChannel
+import io.ktor.network.sockets.openWriteChannel
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.readFully
+import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+
+class AdbException(msg: String) : Exception(msg)
+
+/** 一条 ADB 流（OPEN 出去的 shell: / exec: / sync: …）。 */
+class AdbStream internal constructor(private val conn: AdbConnection, val localId: Int) {
+    internal var remoteId = 0
+    internal val opened = CompletableDeferred<Boolean>()
+    internal val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+    internal val okays = Channel<Unit>(Channel.UNLIMITED)
+    var closed = false
+        internal set
+    private var pending: ByteArray = ByteArray(0)
+
+    /** 写（按对方 maxData 切块，每块等 OKAY 再发下一块）。 */
+    suspend fun write(data: ByteArray) {
+        var off = 0
+        val chunk = conn.maxData.coerceAtMost(Adb.MAX_DATA).coerceAtLeast(1024)
+        while (off < data.size) {
+            if (closed) throw AdbException("流已关闭")
+            val end = minOf(off + chunk, data.size)
+            conn.send(AdbMessage(Adb.A_WRTE, localId, remoteId, data.copyOfRange(off, end)))
+            withTimeoutOrNull(30_000) { okays.receive() } ?: throw AdbException("盒子没回应（写入超时）")
+            if (closed) throw AdbException("流已关闭")
+            off = end
+        }
+    }
+
+    /** 读一块；流关了返回 null。 */
+    suspend fun read(): ByteArray? {
+        if (pending.isNotEmpty()) return pending.also { pending = ByteArray(0) }
+        return incoming.receiveCatching().getOrNull()
+    }
+
+    suspend fun readExactly(n: Int): ByteArray {
+        val out = ByteArray(n)
+        var got = 0
+        while (got < n) {
+            val b = read() ?: throw AdbException("流提前关闭")
+            val take = minOf(b.size, n - got)
+            b.copyInto(out, got, 0, take)
+            got += take
+            if (take < b.size) pending = b.copyOfRange(take, b.size)
+        }
+        return out
+    }
+
+    /** 读到流关闭为止（[stopWhen] 看到结束标记也提前返回）。 */
+    suspend fun readAll(maxBytes: Int = 64 * 1024 * 1024, stopWhen: ((ByteArray) -> Boolean)? = null): ByteArray {
+        val acc = ArrayList<ByteArray>()
+        var total = 0
+        while (true) {
+            val b = read() ?: break
+            acc += b
+            total += b.size
+            if (total > maxBytes) throw AdbException("输出过大")
+            if (stopWhen != null && stopWhen(joinChunks(acc, total))) break
+        }
+        return joinChunks(acc, total)
+    }
+
+    private fun joinChunks(acc: List<ByteArray>, total: Int): ByteArray {
+        val out = ByteArray(total)
+        var p = 0
+        for (c in acc) { c.copyInto(out, p); p += c.size }
+        return out
+    }
+
+    suspend fun close() {
+        if (!closed) {
+            closed = true
+            runCatching { conn.send(AdbMessage(Adb.A_CLSE, localId, remoteId)) }
+        }
+        conn.removeStream(localId)
+        incoming.close()
+    }
+}
+
+/**
+ * 4期：ADB 客户端（纯 Kotlin + ktor-network，四端共用）。WiFi ADB：电视的 5555 端口。
+ * 首次连接电视上弹「允许 USB 调试吗？」（勾「始终允许」后下次免确认）。
+ */
+class AdbConnection private constructor(
+    private val socket: Socket?,
+    private val input: ByteReadChannel,
+    private val output: ByteWriteChannel,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + com.linas.zxys.data.ioDispatcher)
+    private val writeLock = Mutex()
+    private val streams = mutableMapOf<Int, AdbStream>()
+    private val lock = kotlinx.atomicfu.locks.reentrantLock()
+    private var nextId = 1
+    private var pump: Job? = null
+    var maxData: Int = 4096
+        internal set
+    var banner: String = ""
+        private set
+    val model: String get() = AdbText.modelOf(banner)
+    var isConnected = false
+        private set
+
+    internal suspend fun send(m: AdbMessage) {
+        writeLock.withLock {
+            output.writeFully(m.encode())
+            output.flush()
+        }
+    }
+
+    private suspend fun readMessage(): AdbMessage {
+        val h = ByteArray(24)
+        input.readFully(h)
+        val p = AdbMessage.parseHeader(h)
+        val len = p[3]
+        if (len < 0 || len > 16 * 1024 * 1024) throw AdbException("ADB 报文过大")
+        val data = ByteArray(len)
+        if (len > 0) input.readFully(data)
+        return AdbMessage(p[0], p[1], p[2], data)
+    }
+
+    /** 握手：CNXN → (AUTH 挑战：先签名；不认就发公钥，等电视上点允许) → 对方 CNXN。 */
+    private suspend fun handshake(key: RsaKey, keyName: String, onAuthPrompt: () -> Unit) {
+        send(AdbMessage(Adb.A_CNXN, Adb.VERSION, Adb.MAX_DATA, Adb.cstr("host::")))
+        var sentSig = false
+        var sentPub = false
+        while (true) {
+            val m = readMessage()
+            when (m.command) {
+                Adb.A_CNXN -> {
+                    if (m.arg1 != 0) maxData = m.arg1
+                    banner = m.data.decodeToString().trimEnd('\u0000')
+                    return
+                }
+                Adb.A_AUTH -> if (m.arg0 == Adb.AUTH_TOKEN) {
+                    if (!sentSig) {
+                        sentSig = true
+                        send(AdbMessage(Adb.A_AUTH, Adb.AUTH_SIGNATURE, 0, AdbCrypto.sign(key, m.data)))
+                    } else if (!sentPub) {
+                        sentPub = true
+                        onAuthPrompt()
+                        send(AdbMessage(Adb.A_AUTH, Adb.AUTH_RSAPUBLICKEY, 0, Adb.cstr(AdbCrypto.androidPublicKey(key, keyName))))
+                    } else {
+                        // 发过公钥后又要 token：电视在验私钥（AtvBox v8 的坑），再签一次
+                        send(AdbMessage(Adb.A_AUTH, Adb.AUTH_SIGNATURE, 0, AdbCrypto.sign(key, m.data)))
+                    }
+                }
+                Adb.A_STLS -> throw AdbException("这台设备要求 TLS（安卓 11+ 无线调试配对码模式），暂不支持；请在开发者选项里打开「网络 ADB / ADB over network」5555 端口")
+                else -> {}
+            }
+        }
+    }
+
+    private fun startPump() {
+        pump = scope.launch {
+            try {
+                while (isActive) {
+                    val m = readMessage()
+                    dispatch(m)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            } finally {
+                isConnected = false
+                val all = lock.withLockA { streams.values.toList().also { streams.clear() } }
+                all.forEach { s ->
+                    s.closed = true
+                    s.incoming.close()
+                    s.okays.close()
+                    s.opened.complete(false)
+                }
+            }
+        }
+    }
+
+    private suspend fun dispatch(m: AdbMessage) {
+        val s = lock.withLockA { streams[m.arg1] }
+        when (m.command) {
+            Adb.A_OKAY -> {
+                if (s == null) return
+                if (!s.opened.isCompleted) { s.remoteId = m.arg0; s.opened.complete(true) } else s.okays.trySend(Unit)
+            }
+            Adb.A_WRTE -> {
+                if (s == null) { runCatching { send(AdbMessage(Adb.A_CLSE, 0, m.arg0)) }; return }
+                s.incoming.trySend(m.data)
+                send(AdbMessage(Adb.A_OKAY, s.localId, m.arg0))
+            }
+            Adb.A_CLSE -> {
+                if (s == null) return
+                s.closed = true
+                s.opened.complete(false)
+                s.incoming.close()
+                s.okays.close()
+                removeStream(s.localId)
+            }
+            else -> {}
+        }
+    }
+
+    internal fun removeStream(id: Int) { lock.withLockA { streams.remove(id) } }
+
+    suspend fun open(dest: String, timeoutMs: Long = 15_000): AdbStream {
+        if (!isConnected) throw AdbException("没有连接")
+        val s = lock.withLockA { AdbStream(this, nextId++).also { streams[it.localId] = it } }
+        send(AdbMessage(Adb.A_OPEN, s.localId, 0, Adb.cstr(dest)))
+        val ok = withTimeoutOrNull(timeoutMs) { s.opened.await() } ?: false
+        if (!ok) {
+            removeStream(s.localId)
+            throw AdbException("打开 ${dest.substringBefore(':')} 失败")
+        }
+        return s
+    }
+
+    /** 跑一条 shell 命令，返回全部输出（文本）。 */
+    suspend fun shell(cmd: String, timeoutMs: Long = 30_000, stopWhen: ((String) -> Boolean)? = null): String {
+        val s = open("shell:$cmd")
+        return try {
+            withTimeout(timeoutMs) {
+                s.readAll(stopWhen = stopWhen?.let { f -> { b: ByteArray -> f(b.decodeToString()) } }).decodeToString()
+            }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AdbException("命令超时")
+        } finally {
+            s.close()
+        }
+    }
+
+    /** exec:（原样二进制输出，不经 pty 改换行）。 */
+    suspend fun exec(cmd: String, timeoutMs: Long = 30_000): ByteArray {
+        val s = open("exec:$cmd")
+        return try {
+            withTimeout(timeoutMs) { s.readAll() }
+        } finally {
+            s.close()
+        }
+    }
+
+    /**
+     * sync 推文件：SEND "路径,33188" → DATA×n（每块 ≤64K）→ DONE(mtime) → 读 OKAY/FAIL。
+     * [read] 往缓冲里读、返回读到的字节数（-1 = 读完）。
+     */
+    suspend fun push(remotePath: String, size: Long, read: suspend (ByteArray) -> Int, progress: ((Long, Long) -> Unit)? = null) {
+        val s = open("sync:")
+        try {
+            val spec = "$remotePath,33188".encodeToByteArray()
+            s.write(AdbSyncMsg.make("SEND", spec))
+            val buf = ByteArray(Adb.SYNC_DATA_MAX)
+            var sent = 0L
+            while (true) {
+                val n = read(buf)
+                if (n <= 0) break
+                s.write(AdbSyncMsg.header("DATA", n) + buf.copyOf(n))
+                sent += n
+                progress?.invoke(sent, size)
+            }
+            val mtime = (com.linas.zxys.data.nowMs() / 1000).toInt()
+            s.write(AdbSyncMsg.header("DONE", mtime))
+            val head = withTimeoutOrNull(120_000) { s.readExactly(8) } ?: throw AdbException("盒子没确认文件（超时）")
+            val id = head.copyOfRange(0, 4).decodeToString()
+            val len = Bytes.readLe32(head, 4)
+            if (id != "OKAY") {
+                val msg = if (len in 1..65536) s.readExactly(len).decodeToString() else ""
+                throw AdbException("传文件失败：" + msg.ifBlank { id })
+            }
+            runCatching { s.write(AdbSyncMsg.header("QUIT", 0)) }
+        } finally {
+            s.close()
+        }
+    }
+
+    suspend fun pushBytes(remotePath: String, data: ByteArray, progress: ((Long, Long) -> Unit)? = null) {
+        var off = 0
+        push(remotePath, data.size.toLong(), { buf ->
+            if (off >= data.size) -1 else {
+                val n = minOf(buf.size, data.size - off)
+                data.copyInto(buf, 0, off, off + n)
+                off += n
+                n
+            }
+        }, progress)
+    }
+
+    /**
+     * 装 APK（同 AtvBox v8：pm install 输出同时写日志，另起短命令每 3 秒读日志兜底，谁先看到结果算谁）。
+     * 盒子上固定文件名，原文件名带空格/中文时 pm 不会拆错。
+     */
+    suspend fun install(size: Long, read: suspend (ByteArray) -> Int, progress: ((Long, Long) -> Unit)? = null, onInstalling: () -> Unit = {}): String {
+        val remote = "/data/local/tmp/zxys_install.apk"
+        val log = "/data/local/tmp/zxys_install.log"
+        push(remote, size, read, progress)
+        onInstalling()
+        val marker = "ZXYS_EXIT="
+        val done: (String) -> Boolean = { it.contains("Success") || it.contains("Failure") || it.contains(marker) }
+        val cmd = "rm -f $log; pm install -r $remote > $log 2>&1; echo $marker\$? >> $log; cat $log"
+        val out = coroutineScope {
+            val main = async { runCatching { shell(cmd, 600_000, done) }.getOrDefault("") }
+            val poll = async {
+                var r = ""
+                val start = com.linas.zxys.data.nowMs()
+                while (com.linas.zxys.data.nowMs() - start < 600_000 && isConnected) {
+                    delay(3000)
+                    val t = runCatching { shell("cat $log 2>/dev/null", 8000) }.getOrDefault("")
+                    if (done(t)) { r = t; break }
+                }
+                r
+            }
+            val first = select {
+                main.onAwait { it }
+                poll.onAwait { it }
+            }
+            val res = if (done(first)) first else (if (main.isCompleted) poll.await() else main.await())
+            main.cancel(); poll.cancel()
+            res
+        }
+        scope.launch { runCatching { shell("rm -f $remote $log", 10_000) } }
+        val text = out.replace("${marker}0", "").trim()
+        return when {
+            out.contains("Success") || (out.contains("${marker}0") && !out.contains("Failure")) -> text.ifBlank { "Success" }
+            out.contains("Failure") || out.contains(marker) -> throw AdbException("安装失败：" + text.ifBlank { "未知错误" })
+            !isConnected -> throw AdbException("安装过程中连接断了，请到电视上看看是否已装好")
+            else -> throw AdbException("没收到安装结果，请到电视上看看是否已装好")
+        }
+    }
+
+    suspend fun listPackages(thirdParty: Boolean = true): List<String> =
+        AdbText.parsePackages(shell("pm list packages" + if (thirdParty) " -3" else ""))
+
+    suspend fun launch(pkg: String) { shell("monkey -p $pkg -c android.intent.category.LAUNCHER 1", 15_000) }
+    suspend fun uninstall(pkg: String): String = shell("pm uninstall $pkg", 60_000).trim()
+    suspend fun keyevent(code: Int) { shell("input keyevent $code", 10_000) }
+    suspend fun text(t: String) { shell(AdbText.inputTextCommand(t), 10_000) }
+    suspend fun reboot() { runCatching { open("reboot:").close() }.onFailure { shell("reboot", 5000) } }
+
+    /** 截图 PNG：exec:screencap -p；老系统不支持 exec 时退回 shell + base64。 */
+    suspend fun screenshot(): ByteArray {
+        val raw = runCatching { exec("screencap -p", 30_000) }.getOrNull()
+        if (raw != null && raw.size > 8 && raw[1] == 'P'.code.toByte() && raw[2] == 'N'.code.toByte()) return raw
+        val b64 = shell("screencap -p | base64", 30_000)
+        val png = runCatching { Bytes.unb64(b64) }.getOrNull()
+        if (png == null || png.size < 8) throw AdbException("截图失败")
+        return png
+    }
+
+    suspend fun getprop(name: String): String = shell("getprop $name", 8000).trim()
+
+    fun close() {
+        isConnected = false
+        runCatching { socket?.close() }
+        pump?.cancel()
+        scope.cancel()
+    }
+
+    companion object {
+        /**
+         * 连 [host]:[port]。首次连接 [onAuthPrompt] 被调用（界面提示「请在电视上点允许」），最多等 [timeoutMs]。
+         */
+        suspend fun connect(host: String, port: Int, key: RsaKey, keyName: String, onAuthPrompt: () -> Unit = {}, timeoutMs: Long = 60_000): AdbConnection {
+            val s = try { Net.connect(host, port, 5000) } catch (e: CancellationException) {
+                if (e is kotlinx.coroutines.TimeoutCancellationException) throw AdbException("连不上 $host:$port（超时）") else throw e
+            } catch (e: Throwable) {
+                throw AdbException("连不上 $host:$port（${e.message ?: "拒绝连接"}）；请确认电视开了网络调试")
+            }
+            val c = AdbConnection(s, s.openReadChannel(), s.openWriteChannel(autoFlush = false))
+            try {
+                withTimeout(timeoutMs) { c.handshake(key, keyName, onAuthPrompt) }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                c.close(); throw AdbException("等电视授权超时（电视上要点「允许」）")
+            } catch (e: Throwable) {
+                c.close()
+                throw if (e is AdbException) e else AdbException("握手失败：" + (e.message ?: "连接被断开（电视上点了拒绝？）"))
+            }
+            c.isConnected = true
+            c.startPump()
+            return c
+        }
+
+        /** 单测：直接在给定的读写通道上跑（假设备）。 */
+        internal suspend fun over(input: ByteReadChannel, output: ByteWriteChannel, key: RsaKey, keyName: String): AdbConnection {
+            val c = AdbConnection(null, input, output)
+            c.handshake(key, keyName) {}
+            c.isConnected = true
+            c.startPump()
+            return c
+        }
+    }
+}
+
+internal inline fun <T> kotlinx.atomicfu.locks.ReentrantLock.withLockA(block: () -> T): T {
+    lock()
+    try { return block() } finally { unlock() }
+}

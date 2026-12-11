@@ -45,6 +45,8 @@ sealed interface Route {
     data class Player(val args: PlayerArgs) : Route
     data object Settings : Route
     data object Sources : Route
+    /** 4期：电视工具箱（ADB）。 */
+    data object Toolbox : Route
 }
 
 enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Fav("收藏"), Mine("我的") }
@@ -106,6 +108,71 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     }
 
     fun toast(msg: String) = toaster.show(msg)
+
+    // ---- 4期：投屏 / 电视工具箱 ----
+    /** 发送端「投到电视」面板（null = 不显示）。 */
+    var castSheet by mutableStateOf<com.linas.zxys.ui.cast.CastRequest?>(null)
+    /** 电视端配对确认框。 */
+    var castPair by mutableStateOf<com.linas.zxys.ui.cast.PairPrompt?>(null)
+
+    fun openCast(req: com.linas.zxys.ui.cast.CastRequest = com.linas.zxys.ui.cast.CastRequest()) { castSheet = req }
+
+    init {
+        try {
+            com.linas.zxys.cast.Cast.init(
+                com.linas.zxys.cast.CastStore({ stores.readRaw("cast.json") }, { stores.writeRaw("cast.json", it) }),
+                clientName = "ZXYS · " + com.linas.zxys.platform.DeviceInfo.name.ifBlank { com.linas.zxys.platform.platformName() },
+            )
+            com.linas.zxys.adb.TvToolbox.init(
+                { stores.readRaw("adb.json") }, { stores.writeRaw("adb.json", it) },
+                "zxys@" + com.linas.zxys.platform.DeviceInfo.name.ifBlank { com.linas.zxys.platform.platformName() }.replace(' ', '_'),
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    private var backgroundStarted = false
+
+    /** App() 首帧后调：电视端起接收服务；桌面/iOS 保「电视当引擎」的连接；处理扫码深链。截图测试不调。 */
+    fun startBackground() {
+        if (backgroundStarted) return
+        backgroundStarted = true
+        runCatching { com.linas.zxys.ui.cast.CastReceiver.ensure(this) }
+        if (repo.spider is com.linas.zxys.cast.TvBackedSpiderEngine) {
+            runCatching { com.linas.zxys.cast.Cast.startEngineKeeper() }
+            scope.launch {
+                var last = com.linas.zxys.cast.Cast.engineAvailable.value
+                com.linas.zxys.cast.Cast.engineAvailable.collect { ok ->
+                    if (ok != last) {
+                        last = ok
+                        vod.onEngineChanged()
+                        if (ok) toast("已连上电视：jar/py 源可借电视运行")
+                    }
+                }
+            }
+        }
+        scope.launch {
+            com.linas.zxys.platform.DeepLinks.pending.collect { url ->
+                if (url != null) {
+                    com.linas.zxys.platform.DeepLinks.pending.value = null
+                    handleDeepLink(url)
+                }
+            }
+        }
+    }
+
+    /** zxys://connect?h=IP&p=9958&a=5555&n=名字 */
+    private fun handleDeepLink(url: String) {
+        if (!url.startsWith("zxys://")) return
+        val q = url.substringAfter('?', "").split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
+        val h = q["h"]?.takeIf { com.linas.zxys.net.LanScan.isIpv4(it) } ?: return
+        val p = q["p"]?.toIntOrNull() ?: com.linas.zxys.cast.CAST_PORT
+        q["a"]?.toIntOrNull()?.let { a -> com.linas.zxys.adb.TvToolbox.remember(com.linas.zxys.adb.AdbDevice(h, a)) }
+        scope.launch {
+            val d = com.linas.zxys.cast.Cast.addManual("$h:$p")
+            if (d == null) toast("没连上 $h（手机和电视要在同一个 WiFi）") else { toast("已找到电视 ${d.name}"); openCast() }
+        }
+    }
 
     /** 0.2.1：崩溃日志弹窗内容（null = 不显示）。启动时有没看过的崩溃就弹。 */
     var crashText by mutableStateOf(try { com.linas.zxys.data.CrashLog.takeUnseen() } catch (_: Throwable) { null })
@@ -259,6 +326,17 @@ class VodModel(private val app: AppModel) {
     }
 
     fun loadMore() = browse(page + 1)
+
+    /** 4期：「电视当引擎」连上 / 断开：重读源列表；当前源变得能用了就重新加载。 */
+    fun onEngineChanged() {
+        refreshSources()
+        val src = current ?: return
+        if (app.repo.isRunnable(src) && items.isEmpty()) {
+            if (!started) ensureStarted() else { loadTypes(src); browse(1) }
+            homeFor = ""
+            loadHome()
+        }
+    }
 
     fun loadHome() {
         val src = current ?: return

@@ -218,7 +218,7 @@ fun TvHome() {
                     Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                         ZxButton(hero.primary, Icons.Filled.PlayArrow, primary = true, onClick = hero.onPrimary, focusRequester = primaryFocus)
                         hero.onDetail?.let { ZxButton("详情", Icons.Outlined.Info, primary = false, onClick = it) }
-                        ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = { app.toast("投屏（ZXYS Cast）在第四期上线") })
+                        ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = { app.openCast() })
                     }
                 }
                 Spacer(Modifier.height(if (compact) 14.dp else 22.dp))

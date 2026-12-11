@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import Shared
 
 @main
 struct iOSApp: App {
@@ -14,6 +15,8 @@ struct iOSApp: App {
             ContentView()
                 .ignoresSafeArea(.all)
                 .preferredColorScheme(.dark)
+                // 4期：电视「扫码连接」二维码 zxys://connect?...
+                .onOpenURL { url in MainViewControllerKt.handleOpenUrl(url: url.absoluteString) }
         }
     }
 }

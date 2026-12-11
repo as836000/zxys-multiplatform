@@ -9,11 +9,11 @@ actual fun platformName(): String = "Desktop (${System.getProperty("os.name")} $
 /** 3期：vlcj + 自带 VLC 3.0.x 运行库（直播档见 ZxysDesktop.init 注入的工厂）。 */
 actual fun createPlayerEngine(): PlayerEngine = VlcjPlayerEngine(VlcjProfile.VOD)
 
-/** jar/py 源：返回「仅安卓可用」（第四期接电视当引擎 / 远程桥接）。 */
-actual fun createSpiderEngine(): SpiderEngine = UnsupportedSpiderEngine("仅安卓可用")
+/** jar/py 源：4期「电视当引擎」——局域网有已配对的安卓电视就借它跑，否则「仅安卓可用」。 */
+actual fun createSpiderEngine(): SpiderEngine = com.linas.zxys.cast.TvBackedSpiderEngine(UnsupportedSpiderEngine("仅安卓可用"))
 
-/** TODO(第四期)：JmDNS。 */
-actual fun createLanDiscovery(): LanDiscovery = StubLanDiscovery()
+/** 4期：JmDNS（mDNS _zxys._tcp）。 */
+actual fun createLanDiscovery(): LanDiscovery = com.linas.zxys.net.JmdnsDiscovery()
 
 /** TODO：本地加密文件（Windows DPAPI / macOS 钥匙串可选）。 */
 actual fun createSecureStore(): SecureStore = InMemorySecureStore()
