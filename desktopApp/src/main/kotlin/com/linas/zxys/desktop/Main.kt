@@ -19,7 +19,24 @@ import java.awt.Toolkit
 import java.awt.event.AWTEventListener
 import java.awt.event.MouseEvent
 
-fun main() = application {
+/**
+ * 0.4.3：CI 冒烟用。设了环境变量 ZXYS_SMOKE_FILE 时，把 JVM 信息写进该文件（能写出来 = JVM 初始化成功），
+ * 窗口画出第一帧后再追加 WINDOW_OK；再设 ZXYS_SMOKE_EXIT=1 则 3 秒后自动退出。普通用户不受影响。
+ */
+private val smokeFile: java.io.File? = System.getenv("ZXYS_SMOKE_FILE")?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+
+private fun smoke(line: String) {
+    val f = smokeFile ?: return
+    runCatching { f.appendText(line + "\n") }
+}
+
+fun main() {
+    smoke("JVM_OK java.version=${System.getProperty("java.version")} java.home=${System.getProperty("java.home")} " +
+        "resources.dir=${System.getProperty("compose.application.resources.dir")} file.encoding=${System.getProperty("file.encoding")}")
+    zxysMain()
+}
+
+private fun zxysMain() = application {
     // 0.2.1：全局崩溃捕获（堆栈写 crash/last_crash.txt，下次启动弹窗）
     com.linas.zxys.data.installCrashHandler()
     // 3期：vlcj 播放器工厂、扫码推送、播放器音量
@@ -60,6 +77,12 @@ fun main() = application {
             }
             Toolkit.getDefaultToolkit().addAWTEventListener(listener, AWTEvent.MOUSE_EVENT_MASK)
             onDispose { Toolkit.getDefaultToolkit().removeAWTEventListener(listener) }
+        }
+        if (smokeFile != null) {
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                smoke("WINDOW_OK vlc=${com.linas.zxys.engine.VlcjRuntime.bundledDirs().joinToString()}")
+                if (System.getenv("ZXYS_SMOKE_EXIT") == "1") { kotlinx.coroutines.delay(3000); exitApplication() }
+            }
         }
         App(isTv = false)
     }

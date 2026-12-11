@@ -1,0 +1,155 @@
+name: windows
+
+# 0.4.3：Windows 包改在 windows runner 上用 Compose（jpackage）出：真正的 ZXYS.exe 启动器 + jlink 运行时 + 自带 VLC，另出 msi。
+# 只手动触发。出包后冒烟：在 ASCII 路径和「中文+空格」路径各启动一次 ZXYS.exe，确认 JVM 初始化成功、窗口画出来。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "文件名里的版本号"
+        default: "0.4.3"
+      vlc_version:
+        description: "随包带的 VLC 版本（3.0.x）"
+        default: "3.0.24"
+      diag_tag:
+        description: "顺带诊断的旧绿色版 Release tag（留空跳过）"
+        default: "v0.4.2"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    env:
+      V: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: 带上 libVLC（官方 win64 zip → desktopApp/resources/windows/vlc，裁剪同旧表）
+        shell: bash
+        env:
+          VLC_VER: ${{ inputs.vlc_version || '3.0.24' }}
+        run: |
+          set -e
+          curl -fL --retry 3 --retry-all-errors -o vlc.zip "https://download.videolan.org/pub/videolan/vlc/$VLC_VER/win64/vlc-$VLC_VER-win64.zip"
+          7z x -y -ovlcx vlc.zip > /dev/null
+          bash scripts/vlc-win-trim.sh "$(ls -d vlcx/vlc-*/ | head -1)" desktopApp/resources/windows/vlc
+          ls desktopApp/resources/windows/vlc
+
+      - name: createDistributable（ZXYS.exe + runtime + app）
+        shell: bash
+        run: ./gradlew :desktopApp:createReleaseDistributable --no-daemon --console=plain
+
+      - name: 检查产物
+        shell: pwsh
+        run: |
+          $app = "desktopApp/build/compose/binaries/main-release/app/ZXYS"
+          Get-ChildItem $app | Format-Table Name, Length
+          foreach ($f in @("ZXYS.exe", "runtime/lib/modules", "runtime/bin/server/jvm.dll", "app/ZXYS.cfg", "app/resources/vlc/libvlc.dll", "app/resources/vlc/plugins/video_output/libvmem_plugin.dll")) {
+            if (-not (Test-Path "$app/$f")) { Write-Error "缺 $f"; exit 1 } else { Write-Host "ok $f" }
+          }
+          Get-Content "$app/app/ZXYS.cfg" | Select-Object -First 20
+          if (Test-Path "$app/runtime/bin/java.exe") { & "$app/runtime/bin/java.exe" -version } else { Write-Host "runtime 里没有 java.exe（jlink strip-native-commands），以下用 ZXYS.exe 冒烟" }
+
+      - name: 冒烟：ZXYS.exe 在 ASCII 路径 / 中文+空格路径启动
+        shell: pwsh
+        run: |
+          $src = (Resolve-Path "desktopApp/build/compose/binaries/main-release/app/ZXYS").Path
+          $dirs = @("C:\zs\ascii\ZXYS", "C:\zs\中文 路径\ZXYS")
+          $bad = 0
+          foreach ($d in $dirs) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $d) | Out-Null
+            Copy-Item -Recurse -Force $src $d
+            $log = Join-Path $env:RUNNER_TEMP ("smoke-" + [guid]::NewGuid().ToString() + ".txt")
+            $env:ZXYS_SMOKE_FILE = $log
+            $env:ZXYS_SMOKE_EXIT = "1"
+            $p = Start-Process -FilePath (Join-Path $d "ZXYS.exe") -WorkingDirectory $d -PassThru
+            $ok = $false
+            for ($i = 0; $i -lt 90; $i++) {
+              Start-Sleep -Seconds 1
+              if ((Test-Path $log) -and (Select-String -Path $log -Pattern "WINDOW_OK" -Quiet)) { $ok = $true; break }
+              if ($p.HasExited) { break }
+            }
+            Start-Sleep -Seconds 4
+            Write-Host "== $d  exited=$($p.HasExited) exit=$(if ($p.HasExited) { $p.ExitCode } else { 'running' })"
+            if (Test-Path $log) { Get-Content $log } else { Write-Host "没有冒烟日志（JVM 没起来）" }
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            Get-Process -Name ZXYS -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            if (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern "JVM_OK" -Quiet))) { Write-Host "SMOKE_FAIL JVM $d"; $bad++ }
+            elseif (-not $ok) { Write-Host "SMOKE_WARN 窗口没确认画出 $d" }
+            else { Write-Host "SMOKE_OK $d" }
+          }
+          if ($bad -gt 0) { exit 1 }
+
+      - name: 打 zip（ZXYS-Next-<版本>-windows/ZXYS.exe …）
+        shell: pwsh
+        run: |
+          $name = "ZXYS-Next-$env:V-windows"
+          New-Item -ItemType Directory -Force -Path "pkg" | Out-Null
+          Copy-Item -Recurse "desktopApp/build/compose/binaries/main-release/app/ZXYS" "pkg/$name"
+          # 软件渲染：老显卡黑屏 / 花屏时用（skiko 读 SKIKO_RENDER_API）
+          $bat = "@echo off`r`nset SKIKO_RENDER_API=SOFTWARE`r`nstart """" ""%~dp0ZXYS.exe""`r`n"
+          [IO.File]::WriteAllText("$PWD/pkg/$name/ZXYS-软件渲染.bat", $bat, [Text.Encoding]::ASCII)
+          $txt = @"
+          ZXYS Next $env:V（Windows x64）
+
+          启动：双击 ZXYS.exe。
+          画面黑屏 / 花屏 / 很卡：双击「ZXYS-软件渲染.bat」。
+          解压后整个文件夹一起放（ZXYS.exe 依赖同目录的 app\ 和 runtime\），可以给 ZXYS.exe 建桌面快捷方式。
+          也可以用 msi 安装包（装到当前用户，不需要管理员，自动建开始菜单和桌面快捷方式）。
+
+          自带 Java 17 运行时（runtime\）和 VLC 播放组件（app\resources\vlc\），不用另外安装。
+          数据目录：%APPDATA%\ZXYS\files（导入的源、收藏、断点都在这里，和旧版通用）。
+          "@
+          [IO.File]::WriteAllText("$PWD/pkg/$name/说明.txt", ($txt -replace "(?m)^          ", "" -replace "`r?`n", "`r`n"), (New-Object Text.UTF8Encoding $true))
+          Push-Location pkg
+          7z a -tzip -mx=7 "../ZXYS-Next-$env:V-windows.zip" $name | Out-Null
+          Pop-Location
+          Get-Item "ZXYS-Next-$env:V-windows.zip" | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zxys-windows-x64
+          path: ZXYS-Next-${{ inputs.version }}-windows.zip
+          retention-days: 14
+
+      - name: packageMsi
+        id: msi
+        continue-on-error: true
+        shell: bash
+        run: ./gradlew :desktopApp:packageReleaseMsi --no-daemon --console=plain && ls -la desktopApp/build/compose/binaries/main-release/msi/
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.msi.outcome == 'success' }}
+        with:
+          name: zxys-windows-msi
+          path: desktopApp/build/compose/binaries/main-release/msi/*.msi
+          retention-days: 14
+
+      - name: 诊断旧绿色版（沙箱 Linux 拼的 jre + .bat）：ASCII / 中文路径 / chcp 65001 下 java -version
+        if: ${{ inputs.diag_tag != '' }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Write-Host "ANSI codepage: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').ACP)  OEM: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP)"
+          gh release download "${{ inputs.diag_tag }}" --repo "$env:GITHUB_REPOSITORY" --pattern "*windows.zip" --dir old
+          $zip = (Get-ChildItem old/*.zip | Select-Object -First 1).FullName
+          foreach ($root in @("C:\zd\ascii", "C:\zd\中文 路径")) {
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            7z x -y "-o$root" $zip | Out-Null
+            $d = (Get-ChildItem $root -Directory | Select-Object -First 1).FullName
+            Write-Host "===== $d"
+            Write-Host "modules: $((Get-Item "$d\jre\lib\modules").Length) bytes  sha256 $((Get-FileHash "$d\jre\lib\modules").Hash)"
+            & "$d\jre\bin\java.exe" -version 2>&1 | ForEach-Object { "  java -version: $_" }
+            Write-Host "  exit=$LASTEXITCODE"
+            cmd /c "chcp 65001 >nul & ""$d\jre\bin\java.exe"" -version" 2>&1 | ForEach-Object { "  chcp65001: $_" }
+            Write-Host "  exit(chcp65001)=$LASTEXITCODE"
+          }

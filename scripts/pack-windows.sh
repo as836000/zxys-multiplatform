@@ -1,4 +1,5 @@
 #!/bin/bash
+# ⚠ 0.4.3 起停用：Windows 改由 CI（.github/workflows/windows.yml）出 ZXYS.exe（jpackage）+ msi。本脚本只留作参考。
 # 3期：在 Linux 上组装 Windows x64 绿色版 zip（用户规则：Windows 本地打包，不走 CI）。
 # 用法：scripts/pack-windows.sh <版本> <输出 zip> [缓存目录]
 #   需要先跑 gradle :desktopApp:winUberJar（→ desktopApp/build/win/ZXYS.jar）

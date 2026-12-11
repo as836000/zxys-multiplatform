@@ -19,13 +19,24 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.linas.zxys.desktop.MainKt"
+        // 0.4.3：发布包（createReleaseDistributable / packageRelease*）走 ProGuard 保守裁剪：不混淆、不优化，
+        // 只删没用到的 Compose 类（material 图标占 jar 的 40%），其余（vlcj/JNA、ktor、serialization…）全保留。
+        buildTypes.release.proguard {
+            obfuscate.set(false)
+            optimize.set(false)
+            configurationFiles.from(project.file("proguard-desktop.pro"))
+        }
+        // 0.4.3：同旧绿色版 .vbs 的启动参数（jpackage 的 ZXYS.exe / mac 启动器都会带上）
+        jvmArgs += listOf("-Xms64m", "-Xmx1024m", "-Dfile.encoding=UTF-8")
         nativeDistributions {
-            // Windows：createDistributable 出带 JRE 的文件夹，CI 里压成 zip；macOS：dmg
+            // 0.4.3：Windows 改由 CI（windows.yml，windows-latest）createDistributable → 真正的 ZXYS.exe 启动器 + jlink 运行时，
+            // 另出 msi；不再在沙箱 Linux 上拼 JRE + .vbs/.bat。macOS：dmg
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
             // 3期：libVLC 随包带（CI 下载到 resources/windows/vlc、resources/macos/vlc，不进仓库），
             // 运行时在 compose.application.resources.dir/vlc 下找（VlcjRuntime）
             appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
-            // jlink 精简 JRE：GBK 解码要 jdk.charsets，HTTPS 的 EC 证书要 jdk.crypto.ec
+            // jlink 精简 JRE（Compose 默认已带 java.base / java.desktop / java.logging / jdk.crypto.ec）：
+            // GBK 解码要 jdk.charsets，HTTPS 的 EC 证书要 jdk.crypto.ec。0.4.3 起 Windows 也用它（不再带完整 JRE）。
             modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec")
             packageName = "ZXYS"
             packageVersion = "1.4.3" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.3）
@@ -36,6 +47,9 @@ compose.desktop {
             }
             windows {
                 menuGroup = "ZXYS"
+                shortcut = true          // msi：桌面快捷方式
+                dirChooser = true        // msi：可选安装目录
+                perUserInstall = true    // msi：装到当前用户，不要管理员权限
                 upgradeUuid = "6c2f3f0e-1b0a-4d49-9a3e-6f1a2b9c7d11"
             }
         }

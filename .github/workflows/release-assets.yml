@@ -11,7 +11,7 @@ on:
         description: "ios.yml 的 run id（留空跳过）"
         default: ""
       desktop_run:
-        description: "desktop.yml 的 run id（留空跳过）"
+        description: "desktop.yml 或 windows.yml 的 run id（留空跳过）"
         default: ""
       assets_branch:
         description: "放额外文件（如安卓包）的分支（留空跳过）"
@@ -60,6 +60,7 @@ jobs:
           f=$(ls dl/zxys-ios-unsigned-ipa/*.zip 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-ios-unsigned.zip"
           f=$(ls dl/zxys-windows-x64/*.zip 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-windows.zip"
           f=$(ls dl/zxys-macos-x86_64-dmg/*.dmg 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-mac-intel.dmg"
+          f=$(ls dl/zxys-windows-msi/*.msi 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-windows.msi"
           if [ -d extra ]; then find extra -maxdepth 1 -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.dmg' \) -exec cp {} up/ \; ; fi
           # 超过 100MB 的包（Git 单文件上限）在分支里切成 <名>.part-aa/ab/…，这里拼回原文件；有 <名>.sha256 就校验
           if [ -d extra ]; then

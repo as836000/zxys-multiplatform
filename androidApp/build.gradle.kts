@@ -20,13 +20,20 @@ android {
         versionName = "0.4.3"
         // 旧版 12.18：只留 ARM 两个 ABI（Guard .so 只有 ARM；蓝叠上整进程走 Houdini 变 ARM）。
         // Chaquopy 也要求显式声明 ABI。
+        // 0.4.3：分 ABI 出包（-PzxysAbi=armeabi-v7a 或 arm64-v8a，各出一个 apk，versionCode 相同）；不传 = 两个都带（通用包）。
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+            val one = (project.findProperty("zxysAbi") as String?)?.takeIf { it.isNotBlank() }
+            abiFilters += if (one != null) listOf(one) else listOf("armeabi-v7a", "arm64-v8a")
         }
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 0.4.3：发布包走 release + R8 保守裁剪（不混淆不优化，只删没用到的 Compose 类，见 proguard-rules.pro），
+            // 仍用同一把 debug key 签（证书 SHA-256 aa8f6345…8dbe），可覆盖安装 0.4.2 及以前的 debug 包。
+            isMinifyEnabled = true
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
         }
     }
     compileOptions {
