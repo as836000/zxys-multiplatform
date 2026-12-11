@@ -33,8 +33,10 @@ jobs:
           SRC="$MNT/VLC.app/Contents/MacOS"
           DST=desktopApp/resources/macos/vlc
           mkdir -p "$DST/lib"
-          cp -a "$SRC/lib/libvlc.dylib" "$SRC/lib/libvlccore.dylib" "$DST/lib/" || cp -a "$SRC"/lib/libvlc*.dylib "$DST/lib/"
-          cp -a "$SRC/plugins" "$DST/plugins"
+          # libvlc.dylib / libvlccore.dylib 在官方包里是指向 .5/.9 的软链接：一律解引用拷成实体文件（Compose 打包不跟软链接）
+          cp -L "$SRC"/lib/*.dylib "$DST/lib/"
+          cp -RL "$SRC/plugins" "$DST/plugins"
+          find "$DST" -type l -print -delete
           hdiutil detach "$MNT" || true
           P=$DST/plugins
           # 瘦身（同 Windows 裁剪表的思路）：界面/转码输出/可视化等用不上
