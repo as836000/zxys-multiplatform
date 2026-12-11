@@ -111,4 +111,20 @@ class SearchFilterTest {
         assertEquals("流浪地球2", SearchFilter.normalizeTitle("流浪地球 2！"))
         assertEquals("哪吒", SearchFilter.normTitle("【高清】哪吒(2019)"))
     }
+
+    /** 0.4.3：normalizeTitle 不再用 \\p{..} 正则（iOS K/N 抛 PatternSyntaxException），逐字判断，结果与原正则一致。 */
+    @Test
+    fun normalizeTitleNoUnicodeRegex() {
+        assertEquals("斗罗大陆2绝世唐门", SearchFilter.normalizeTitle("斗罗大陆2：绝世唐门"))
+        assertEquals("theboys第四季", SearchFilter.normalizeTitle("The Boys · 第四季"))
+        assertEquals("流浪地球ⅱ", SearchFilter.normalizeTitle("流浪地球Ⅱ"))       // Nl 保留（\\p{N}），小写
+        assertEquals("emc²", SearchFilter.normalizeTitle("E = mc²"))  // No 保留
+        assertEquals("ナルト12", SearchFilter.normalizeTitle("ナルト【12】"))
+        assertEquals("", SearchFilter.normalizeTitle("  ！？—…「」 "))
+        assertEquals("", SearchFilter.normalizeTitle(""))
+        // 同名不同标点聚到一组
+        val a = VodItem(id = "1", name = "斗罗大陆2：绝世唐门", sourceName = "A")
+        val b = VodItem(id = "9", name = "斗罗大陆 2 绝世唐门", sourceName = "B")
+        assertEquals(1, SearchFilter.aggregate(listOf(a, b)).size)
+    }
 }

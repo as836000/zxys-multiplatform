@@ -11,8 +11,17 @@ object SearchFilter {
 
     // ---------------- 聚合（VodViewModel.search 的 rebuildResults） ----------------
 
-    /** 归一化片名：去非字母数字、小写（聚合搜索与自动换源共用）。来源 VodScreens.kt normalizeTitle。 */
-    fun normalizeTitle(s: String): String = s.replace(Regex("[^\\p{L}\\p{N}]"), "").lowercase()
+    /**
+     * 归一化片名：去非字母数字、小写（聚合搜索与自动换源共用）。来源 VodScreens.kt normalizeTitle。
+     * 0.4.3：原来用正则 `[^\p{L}\p{N}]`，iOS（Kotlin/Native）不认 `\p{..}` → PatternSyntaxException，
+     * 搜索一聚合就失败。改成逐字判断（同 [normTitle]），另把 \p{N} 里的 Nl/No（Ⅱ、² 等）也留下，
+     * 与 JVM 上原正则结果一致。
+     */
+    fun normalizeTitle(s: String): String = s.filter(::isTitleChar).lowercase()
+
+    /** 等价于 `\p{L}|\p{N}`：字母、十进制数字、字母型数字（Ⅱ）、其他数字（²、①）。 */
+    internal fun isTitleChar(c: Char): Boolean =
+        c.isLetterOrDigit() || c.category == CharCategory.LETTER_NUMBER || c.category == CharCategory.OTHER_NUMBER
 
     /** 聚合去重身份：有源 id 用源 id，没有退回 sourceName（审查第 14 条 / fix10）。 */
     fun itemIdentity(item: VodItem): String = item.sourceId.ifBlank { item.sourceName } + "\u0000" + item.id

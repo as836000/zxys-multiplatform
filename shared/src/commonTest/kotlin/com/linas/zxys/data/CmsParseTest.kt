@@ -7,13 +7,30 @@ import kotlin.test.assertTrue
 /** CMS json/xml 解析。期望值按旧版 android data/VodClient.kt 的真实行为。 */
 class CmsParseTest {
 
+    /** 安卓（fix16）拼法。0.4.3：显式钉住 Flavor.Android——iOS 测试默认 flavor 是 Apple，原来隐含假设跑在 JVM/安卓上。 */
     @Test
-    fun buildApiUrl() {
+    fun buildApiUrl() = withFlavor(Flavor.Android) {
         assertEquals("https://a.com/api.php/provide/vod/?ac=list", VodClient.buildApiUrl("https://a.com", mapOf("ac" to "list")))
         assertEquals("https://a.com/api.php/provide/vod?ac=detail&ids=1", VodClient.buildApiUrl("https://a.com/api.php/provide/vod/", mapOf("ac" to "detail", "ids" to "1")))
         assertEquals("https://a.com/xml.php?ac=videolist&pg=2", VodClient.buildApiUrl("https://a.com/xml.php", linkedMapOf("ac" to "videolist", "pg" to "2")))
         // 旧版真实行为：带 query 的 .php 地址不以 .php 结尾，会被补上 api.php 路径（照旧）
         assertEquals("https://a.com/x.php?k=1/api.php/provide/vod/&ac=list", VodClient.buildApiUrl("https://a.com/x.php?k=1", mapOf("ac" to "list")))
+    }
+
+    /** 苹果 / Windows（旧 iOS VodDirect / WPF BuildUrl）拼法。 */
+    @Test
+    fun buildApiUrlApple() = withFlavor(Flavor.Apple) {
+        assertEquals("https://a.com/api.php/provide/vod/?ac=list", VodClient.buildApiUrl("https://a.com", mapOf("ac" to "list")))
+        assertEquals("https://a.com/api.php/provide/vod/?ac=detail&ids=1", VodClient.buildApiUrl("https://a.com/api.php/provide/vod/", mapOf("ac" to "detail", "ids" to "1")))
+        assertEquals("https://a.com/xml.php?ac=videolist&pg=2", VodClient.buildApiUrl("https://a.com/xml.php", linkedMapOf("ac" to "videolist", "pg" to "2")))
+        assertEquals("https://a.com/x.php?k=1&ac=list", VodClient.buildApiUrl("https://a.com/x.php?k=1", mapOf("ac" to "list")))
+        assertEquals("https://a.com/api/vod/?ac=list", VodClient.buildApiUrl("https://a.com/api/vod", mapOf("ac" to "list")))
+    }
+
+    private fun withFlavor(f: Flavor, block: () -> Unit) {
+        val old = PlatformProfile.flavor
+        PlatformProfile.flavor = f
+        try { block() } finally { PlatformProfile.flavor = old }
     }
 
     @Test
