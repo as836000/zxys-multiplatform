@@ -88,7 +88,7 @@ fun openContinue(app: com.linas.zxys.ui.AppModel, e: ContinueEntry, autoPlay: Bo
 
 /** 12.49：点海报不直接进当前源详情（源一坏就全坏）——带片名去聚合搜索，各源版本列出来再挑。 */
 fun openBySearch(app: com.linas.zxys.ui.AppModel, item: VodItem) {
-    if (item.name.isNotBlank()) app.push(Route.Search(prefill = item.name))
+    if (item.name.isNotBlank()) app.push(Route.Search(prefill = item.name, origin = item))
 }
 
 fun continueSub(e: ContinueEntry): String {
@@ -170,8 +170,8 @@ fun TvHome() {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (app.vod.homeLoading) Loading(text = "正在加载首页…")
                 else {
-                    EmptyHint("还没有片源", detail = "先导入一份配置（点播源 / 直播订阅）")
-                    ZxButton("导入配置", onClick = { app.push(Route.Sources) }, focusRequester = primaryFocus)
+                    EmptyHint(if (app.vod.sources.isEmpty() && app.stores.loadImportHistory().isNotEmpty()) "没有可用的点播源" else "还没有片源", detail = app.vod.noSourceHint() ?: "先导入一份配置（点播源 / 直播订阅）")
+                    ZxButton("导入配置", onClick = { app.openImport() }, focusRequester = primaryFocus)
                     LaunchedEffect(Unit) { runCatching { primaryFocus.requestFocus() } }
                 }
             }
@@ -451,8 +451,8 @@ fun PhoneHome() {
         } else if (data.cont.isEmpty()) item("empty") {
             Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (app.vod.homeLoading) Loading(text = "正在加载…") else {
-                    EmptyHint("还没有片源", detail = "先导入一份配置（点播源 / 直播订阅）")
-                    ZxButton("导入配置", onClick = { app.push(Route.Sources) })
+                    EmptyHint(if (app.vod.sources.isEmpty() && app.stores.loadImportHistory().isNotEmpty()) "没有可用的点播源" else "还没有片源", detail = app.vod.noSourceHint() ?: "先导入一份配置（点播源 / 直播订阅）")
+                    ZxButton("导入配置", onClick = { app.openImport() })
                 }
             }
         }

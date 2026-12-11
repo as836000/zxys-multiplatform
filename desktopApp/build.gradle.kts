@@ -28,7 +28,7 @@ compose.desktop {
             // jlink 精简 JRE：GBK 解码要 jdk.charsets，HTTPS 的 EC 证书要 jdk.crypto.ec
             modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec")
             packageName = "ZXYS"
-            packageVersion = "1.4.1" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.1）
+            packageVersion = "1.4.2" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.2）
             description = "ZXYS 影视播放器（统一版骨架）"
             vendor = "linas"
             macOS {
@@ -104,7 +104,7 @@ tasks.register<Jar>("winUberJar") {
     destinationDirectory.set(layout.buildDirectory.dir("win"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     isZip64 = true
-    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.1") }
+    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.2") }
     val svcDir = layout.buildDirectory.dir("win-services")
     // 只要 Windows 的 skiko 原生库（宿主 linux/mac 的那份排除掉）
     fun keep(f: File) = !(f.name.startsWith("skiko-awt-runtime-") && !f.name.contains("windows"))
@@ -138,5 +138,14 @@ tasks.register<JavaExec>("check041") {
     args((project.findProperty("checkFlavor") ?: "Windows").toString(), (project.findProperty("checkPlay") ?: "false").toString())
     jvmArgs("-Djava.awt.headless=true", "-Xmx900m")
     project.findProperty("vlcDir")?.let { systemProperty("zxys.vlc.dir", it.toString()); environment("LD_LIBRARY_PATH", it.toString()) }
+    isIgnoreExitValue = true
+}
+
+// 0.4.2 诊断（真网络，iOS 苹果风格数据层）：gradle :desktopApp:check042 [-PcheckFlavor=Apple|Windows]
+tasks.register<JavaExec>("check042") {
+    mainClass.set("com.linas.zxys.desktop.Check042Kt")
+    classpath = sourceSets["main"].runtimeClasspath
+    args((project.findProperty("checkFlavor") ?: "Apple").toString())
+    jvmArgs("-Djava.awt.headless=true", "-Xmx700m")
     isIgnoreExitValue = true
 }

@@ -51,7 +51,12 @@ object NativeLibGuard {
         startWatching(ctx)
     }
 
-    private fun allow(): Boolean = try { CrashLog.allowJarNative } catch (_: Throwable) { false }
+    /**
+     * 0.4.2：设置里的「诊断」整块去掉了，「允许 jar 原生库」开关跟着删——一律走默认安全规则
+     * （转译设备隔离 jar 第三方 .so、任何设备隔离弹幕库、Guard 解密库放行）。以前打开过开关的存值不再生效，
+     * 免得没有入口关掉。
+     */
+    private fun allow(): Boolean = false
 
     fun info(): String = if (nativeBridge)
         "本机是 ARM 转译环境（蓝叠 / x86 模拟器等）：默认隔离 jar 自带的全部原生库（弹幕等附加功能不可用，Guard 解密库除外）"

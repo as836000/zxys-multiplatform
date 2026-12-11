@@ -61,3 +61,26 @@ expect fun platformIsIos(): Boolean
 /** 本端可见的点播源：非安卓去掉 jar/py/js 爬虫源。 */
 fun List<VodSource>.forThisPlatform(): List<VodSource> =
     if (PlatformProfile.showsEngineSources) this else filterNot { it.isEngineKind }
+
+/** 0.4.2：给用户看的端名（提示文案用）。 */
+fun platformSideName(): String = when (PlatformProfile.flavor) {
+    Flavor.Android -> "安卓端"
+    Flavor.Apple -> if (platformIsIos()) "苹果端" else "Mac 端"
+    Flavor.Windows -> "电脑端"
+}
+
+/**
+ * 0.4.2：本端一个能用的点播源都没有时的说明。
+ * - 存了源、但全是本端跑不了的 jar/py/js 爬虫源（只导了 fty.json 这类配置）→ 说清楚要导采集接口；
+ * - 导过配置但没有点播源 / 从没导过 → 提示去导入。
+ * 有可用源时调用方不调这里。
+ */
+fun noVodSourceHint(all: List<VodSource>, importedBefore: Boolean, engineSkipped: Int = 0): String {
+    val hiddenEngine = !PlatformProfile.showsEngineSources && (all.any { it.isEngineKind } || engineSkipped > 0)
+    return when {
+        hiddenEngine -> "当前配置没有${platformSideName()}可用的点播源（全是 jar/py 爬虫源，只有安卓版能跑），请导入采集接口（如 https://cj.lziapi.com/api.php/provide/vod/）"
+        all.any { it.kind == "api" && !it.enabled } -> "点播源都停用了：去「设置 → 点播 → 🏠」点一个源启用"
+        importedBefore -> "当前配置里没有点播源（只有直播订阅），请导入采集接口或点播配置"
+        else -> "还没有点播源，去「设置 → 源与导入 → 点播」导入"
+    }
+}

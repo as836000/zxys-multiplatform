@@ -210,7 +210,9 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         if (previewEngine == null) PlayerSurface(engine, Modifier.fillMaxSize())
         else ZxImage((args as? VodArgs)?.pic.orEmpty(), Modifier.fillMaxSize())
         GestureLayer(ctl, tv, onTap = {
-            if (tv && !ctl.isVod && panel == null) panel = Panel.Channels
+            // 0.4.2：只有真电视（遥控器）点画面开台单；电脑 / 手机横屏（宽屏也算 tv 布局）点画面是显隐控制层，
+            // 以前 Windows 直播点画面只会弹台单、控制层里又没有返回钮 → 退不出直播
+            if (layout.isTvDevice && !ctl.isVod && panel == null) panel = Panel.Channels
             else { controls = !controls; tick++ }
         })
 
@@ -281,9 +283,11 @@ private fun ControlsOverlay(
         )
         // ---- 顶部：片名 + 集名；右上：源 · 线路 ----
         Row(Modifier.fillMaxWidth().padding(start = padH, end = padH, top = if (tv) 56.dp else 16.dp), verticalAlignment = Alignment.Top) {
-            if (!tv) {
+            // 0.4.2：返回钮只在真电视上不显示（遥控有返回键）；以前按「宽屏布局」判断，
+            // Windows / Mac 窗口和 iPhone、安卓手机横屏播放都是宽屏 → 没有返回钮
+            if (!LocalZxLayout.current.isTvDevice) {
                 // 0.2.8：返回键 22dp → 44dp 玻璃圆钮
-                IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }, Modifier.padding(end = 12.dp), size = 44.dp)
+                IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }, Modifier.padding(end = if (tv) 20.dp else 12.dp), size = if (tv) 60.dp else 44.dp)
             }
             Column(Modifier.weight(1f)) {
                 Text(ctl.title, color = c.text, fontSize = if (tv) 40.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)

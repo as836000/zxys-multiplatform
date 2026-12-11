@@ -88,6 +88,8 @@ ZXYS Next $VER（Windows x64 绿色版）
 自带：Java 17 运行时（jre\）、VLC $VLC_VER 播放组件（vlc\，已瘦身），不用另外安装。
 数据目录：%APPDATA%\ZXYS\files（导入的源、收藏、断点都在这里）。
 照旧 Windows 版：支持采集接口（type 0 XML / type 1 JSON）、直播 m3u/txt；jar / py / js 爬虫源导入时跳过（只有安卓版能跑，可投屏到安卓电视看）。
+导入：设置 → 源与导入 →「点播」/「直播」行（点行导入，🏠 选首页源/删源/测速，⟲ 历史重导）。
+返回：Esc、鼠标侧键「后退」或左上角返回钮；播放页按 F / F11 切全屏，Esc 退出播放并退出全屏。
 TXT
 
 mkdir -p "$(dirname "$OUT")"

@@ -138,6 +138,8 @@ object ImportStore {
         val ok = a > 0 || s > 0 || l > 0
         if (ok) stores.recordImportHistory(historyText)
         if (ok) recordMapping(stores, historyText, parsed, liveSubs.map { it.url })
+        // 0.4.2：记下本端跳过了多少个爬虫源（首页 / 搜索在零点播源时据此说清原因）
+        if (cfg.skippedSpider > 0) markEngineSkipped(stores, cfg.skippedSpider)
         var m = "点播源：导入 $a 个，跳过 $s 个重复，$b 条格式不对"
         // 0.4.1：非安卓端跳过的爬虫源 / 远程接口要说出来（旧 WPF 同款提示），不然像是“导不进去”
         if (cfg.skippedSpider > 0) m += "；跳过 ${cfg.skippedSpider} 个爬虫源（jar/py/js，只有安卓版能跑${if (PlatformProfile.flavor == Flavor.Apple) "" else "，可投屏到安卓电视看"}）"
@@ -157,6 +159,15 @@ object ImportStore {
         if (l > 0) m += "；直播订阅：导入 $l 个"
         return if (ok) ImportOutcome.Ok(m) else ImportOutcome.Fail(m)
     }
+
+    /** 0.4.2：最近一次导入跳过的爬虫源个数（非安卓端；engine_skipped.json）。 */
+    fun markEngineSkipped(stores: Stores, n: Int) {
+        try {
+            stores.writeObject("engine_skipped.json", kotlinx.serialization.json.JsonObject(mapOf("count" to kotlinx.serialization.json.JsonPrimitive(n))))
+        } catch (_: Throwable) { }
+    }
+
+    fun engineSkippedCount(stores: Stores): Int = try { stores.readObject("engine_skipped.json").optInt("count", 0) } catch (_: Throwable) { 0 }
 
     /** 12.36：记一条配置映射（只记已存进库的）。 */
     private fun recordMapping(stores: Stores, key: String, parsedVod: List<VodSource>, liveUrls: List<String>) {

@@ -66,7 +66,7 @@ fun BrowseTab() {
                 vod.items.isEmpty() && vod.loading -> Loading(Modifier.align(Alignment.Center), "正在加载…")
                 vod.items.isEmpty() -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     EmptyHint(vod.error.ifBlank { "这里还没有内容" })
-                    if (vod.sources.isEmpty()) ZxButton("导入配置", onClick = { app.push(Route.Sources) })
+                    if (vod.sources.isEmpty()) ZxButton("导入配置", onClick = { app.openImport() })
                     else ZxButton("重试", primary = false, onClick = { vod.browse(1) })
                 }
                 else -> LazyVerticalGrid(

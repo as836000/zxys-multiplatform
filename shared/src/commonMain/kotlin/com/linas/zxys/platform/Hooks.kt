@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.4.1"
-    const val VERSION_CODE = 14
+    const val VERSION_NAME = "0.4.2"
+    const val VERSION_CODE = 15
 }
 
 /** 播放器工厂：live=true 用直播档（安卓 VlcProfile.LIVE）。没注入就用 [createPlayerEngine]。 */
@@ -34,6 +34,11 @@ object DeviceControls {
 }
 
 /** 前后台（安卓 onStart/onStop 写）：播放页进后台存断点+停流，回前台从原进度重起（旧版审查第 1 条）。 */
+object BackBridge {
+    /** 0.4.2：App 根部登记的返回分发（桌面窗口级 Esc / 鼠标后退键调它）；返回 false = 已经没有可返回的了。 */
+    var dispatch: (() -> Boolean)? = null
+}
+
 object AppLifecycle {
     val foreground = MutableStateFlow(true)
 }

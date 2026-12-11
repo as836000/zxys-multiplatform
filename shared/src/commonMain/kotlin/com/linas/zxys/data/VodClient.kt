@@ -393,10 +393,14 @@ object VodClient {
 
     internal fun parseTypes(json: String): List<Pair<String, String>> {
         val arr = cmsJsonObject(json)?.optJSONArray("class") ?: return emptyList()
-        return arr.mapNotNull { e ->
-            val o = e as? JsonObject ?: return@mapNotNull null
-            o.optString("type_id") to o.optString("type_name")
-        }.filter { it.first.isNotBlank() && it.second.isNotBlank() && !isBlockedType(it.second) }
+        val objs = arr.mapNotNull { it as? JsonObject }
+        // 0.4.2（非安卓）：苹果CMS 的大类（电影片 / 连续剧 / 综艺片 / 动漫片，type_pid=0 且有子类）用 t=大类 id 浏览
+        // 基本拉不到片（片都挂在子类上：动作片、国产剧…）——iPhone「点分类不出片」的原因之一。
+        // 有子类的大类不显示，只列子类和没有子类的顶层类（旧 iOS 是固定 4 类 + 关键词过滤，同样不会点到空大类）。
+        val parents: Set<String> = if (PlatformProfile.isAndroid) emptySet()
+        else objs.map { it.optString("type_pid").trim() }.filter { it.isNotBlank() && it != "0" }.toSet()
+        return objs.map { o -> o.optString("type_id") to o.optString("type_name") }
+            .filter { it.first.isNotBlank() && it.second.isNotBlank() && !isBlockedType(it.second) && it.first !in parents }
     }
 
     /** 12.24：site 的 searchable——int/布尔/字符串都认；缺字段默认可搜。 */

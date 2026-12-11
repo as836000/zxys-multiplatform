@@ -29,7 +29,8 @@ import kotlinx.serialization.json.put
 /** 页面栈（只画栈顶）。 */
 sealed interface Route {
     data object Main : Route
-    data class Search(val prefill: String = "") : Route
+    /** [origin]：从海报点进来的那条（0.4.2：聚合搜索一条都没搜到时，可以直接打开它所在的源）。 */
+    data class Search(val prefill: String = "", val origin: VodItem? = null) : Route
     /**
      * 详情：[alts] 是聚合搜索里同一片在别的源的条目（换源 / 播放兜底用）；
      * [autoPlay] 进页加载完就按断点续播（首页「继续观看」）；[focusEp] 换源后要接着看的集名。
@@ -116,6 +117,14 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     var castPair by mutableStateOf<com.linas.zxys.ui.cast.PairPrompt?>(null)
 
     fun openCast(req: com.linas.zxys.ui.cast.CastRequest = com.linas.zxys.ui.cast.CastRequest()) { castSheet = req }
+
+    /** 0.4.2：fix16 式导入弹层（导入 / 🏠 首页源 / ⟲ 历史），App 根部画。 */
+    var importSheet by mutableStateOf<com.linas.zxys.ui.settings.ImportSheetReq?>(null)
+    /** 导入 / 删源后 +1（设置页的「当前配置」跟着刷新）。 */
+    var importTick by mutableStateOf(0)
+    fun openImport(kind: com.linas.zxys.ui.settings.ImportSheetKind = com.linas.zxys.ui.settings.ImportSheetKind.Import, mode: com.linas.zxys.ui.settings.ImportMode = com.linas.zxys.ui.settings.ImportMode.VOD) {
+        importSheet = com.linas.zxys.ui.settings.ImportSheetReq(kind, mode)
+    }
 
     init {
         try {
@@ -260,7 +269,10 @@ class VodModel(private val app: AppModel) {
             val (lastId, _) = app.stores.loadLastVod()
             current = sources.firstOrNull { it.id == lastId && app.repo.isRunnable(it) }
                 ?: sources.firstOrNull { app.repo.isRunnable(it) } ?: sources.firstOrNull()
-            if (cur != null) { started = false; homeFor = "" }
+            // 0.4.2：以前只在「换掉已有的当前源」时重置；空装机第一次导入（cur == null → 有源）不重置，
+            // started 早被置 true，分类不拉、影视页一直停在「还没有点播源」——iPhone 上「点分类不出片」就是这个。
+            if (cur != null || current != null) { started = false; homeFor = "" }
+            if (current == null) { types = emptyList(); items.clear() }
         }
     }
 
@@ -295,7 +307,7 @@ class VodModel(private val app: AppModel) {
     fun browse(p: Int) {
         if (p > 1 && (loading || endReached)) return
         val src = current ?: run {
-            error = "还没有点播源，去「设置 → 导入配置」导入"
+            error = noSourceHint() ?: "还没有点播源，去「设置 → 源与导入 → 点播」导入"
             return
         }
         if (!app.repo.isRunnable(src)) {
@@ -327,6 +339,15 @@ class VodModel(private val app: AppModel) {
     }
 
     fun loadMore() = browse(page + 1)
+
+    /**
+     * 0.4.2：没有本端能用的点播源时给的说明（null = 有可用源）。
+     * 非安卓端配置里全是 jar/py 爬虫源（如 fty.json）时说清楚，而不是让用户点进去看到「没搜到相关影片」。
+     */
+    fun noSourceHint(): String? = try {
+        val runnable = app.repo.browsableSources().any { app.repo.isRunnable(it) }
+        if (runnable) null else com.linas.zxys.data.noVodSourceHint(app.stores.loadVodSources(), app.stores.loadImportHistory().isNotEmpty(), com.linas.zxys.data.ImportStore.engineSkippedCount(app.stores))
+    } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
 
     /** 4期：「电视当引擎」连上 / 断开：重读源列表；当前源变得能用了就重新加载。 */
     fun onEngineChanged() {

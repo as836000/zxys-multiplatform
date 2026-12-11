@@ -1,0 +1,514 @@
+package com.linas.zxys.ui.settings
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linas.zxys.data.ImportOutcome
+import com.linas.zxys.data.ImportStore
+import com.linas.zxys.data.PlatformProfile
+import com.linas.zxys.data.SourceTestState
+import com.linas.zxys.data.SourceTestStatus
+import com.linas.zxys.data.SourceTester
+import com.linas.zxys.data.Stores
+import com.linas.zxys.data.forThisPlatform
+import com.linas.zxys.data.statusText
+import com.linas.zxys.platform.EngineCache
+import com.linas.zxys.platform.ScanPush
+import com.linas.zxys.platform.ScanPushHandle
+import com.linas.zxys.theme.ZxTheme
+import com.linas.zxys.ui.AppModel
+import com.linas.zxys.ui.LocalApp
+import com.linas.zxys.ui.cast.SheetFrame
+import com.linas.zxys.ui.cast.SheetTitle
+import com.linas.zxys.ui.kit.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/*
+ * 0.4.2：导入改回安卓旧版 fix16 那一种（OK 影视式），三端统一：
+ *  - 设置页「点播」「直播」各一行：右边显示当前配置地址，后面两个小方钮 🏠 首页 / ⟲ 历史；
+ *  - 点行本身 → 导入弹窗（扫码推送二维码 + 输入框 + 选择/确定/取消 + 已导列表，“删”只删从哪边进的那一侧）；
+ *  - 🏠 → 点播源 / 直播订阅列表收纳在这里（选首页源、删除、测速、聚合搜索开关），不再在导入页单独摆两大块；
+ *  - ⟲ → 导入过的配置，点一条重新导入。
+ * 导入逻辑（解析、报错）不动，仍走 0.4.1 的 ImportStore（各端按 PlatformProfile 走旧版行为）。
+ */
+
+enum class ImportMode { VOD, LIVE }
+
+enum class ImportSheetKind { Import, Home, History }
+
+data class ImportSheetReq(val kind: ImportSheetKind, val mode: ImportMode)
+
+/** 显示用：链接原样，粘贴的 JSON 显示前 20 字（fix16 ImportRows.displayOf）。 */
+fun configDisplay(raw: String): String {
+    val t = raw.trim()
+    return if (t.startsWith("http://") || t.startsWith("https://")) t
+    else "粘贴的配置（" + t.replace(Regex("\\s+"), " ").take(20) + "…）"
+}
+
+/** 最近一条带了点播源（live=false）或直播订阅（live=true）的导入配置；都没有就取历史第一条（fix16 currentConfigOf）。 */
+fun currentConfigOf(stores: Stores, live: Boolean): String = try {
+    val history = stores.loadImportHistory()
+    val hit = history.firstOrNull { key ->
+        val (vodIds, liveUrls) = stores.importMappingFor(key)
+        if (live) liveUrls.isNotEmpty() else vodIds.isNotEmpty()
+    }
+    hit ?: history.firstOrNull().orEmpty()
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Throwable) {
+    ""
+}
+
+/** 导入并刷新各页（扫码推送从后台线程进来，刷新一律切主线程）。 */
+suspend fun importAndRefresh(app: AppModel, raw: String): ImportOutcome {
+    val r = try {
+        ImportStore.importSourceText(app.stores, raw)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        ImportOutcome.Fail("导入失败：" + (e.message ?: e::class.simpleName ?: ""))
+    }
+    withContext(Dispatchers.Main) {
+        try {
+            app.vod.refreshSources()
+            if (r is ImportOutcome.LiveOk || r.ok) app.liveState().reload()
+            app.vod.ensureStarted()
+            app.importTick++
+        } catch (e: Throwable) {
+            app.toast("导入后刷新出错：" + (e.message ?: ""))
+        }
+    }
+    return r
+}
+
+/** fix9 OkImportRow：一行 = [标签  当前配置地址]  [🏠] [⟲]。 */
+@Composable
+fun OkImportRow(label: String, url: String, fr: FocusRequester? = null, onOpen: () -> Unit, onHome: () -> Unit, onHistory: () -> Unit) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val shape = RoundedCornerShape(if (tv) 18.dp else 14.dp)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp)) {
+        Row(
+            Modifier.weight(1f).zxFocusable(shape, onOpen, 1.02f, fr, glow = false).liquidGlass(shape, GlassLevel.Regular)
+                .heightIn(min = if (tv) 72.dp else 52.dp).padding(horizontal = if (tv) 28.dp else 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, color = c.text, fontSize = if (tv) 21.sp else 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(if (tv) 20.dp else 12.dp))
+            Text(
+                if (url.isBlank()) "还没导入，点这里导入" else configDisplay(url),
+                color = if (url.isBlank()) c.text3 else c.text2, fontSize = if (tv) 17.sp else 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f)
+            )
+        }
+        SquareIcon(Icons.Outlined.Home, onHome)
+        SquareIcon(Icons.Outlined.History, onHistory)
+    }
+}
+
+@Composable
+private fun SquareIcon(icon: ImageVector, onClick: () -> Unit) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
+    Box(
+        Modifier.size(if (tv) 72.dp else 52.dp).zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, glow = false).liquidGlass(shape, GlassLevel.Regular),
+        contentAlignment = Alignment.Center
+    ) { Icon(icon, null, tint = c.text, modifier = Modifier.size(if (tv) 30.dp else 22.dp)) }
+}
+
+/** 全局弹层入口（App 根部画）。 */
+@Composable
+fun ImportSheetHost(req: ImportSheetReq, onClose: () -> Unit) {
+    when (req.kind) {
+        ImportSheetKind.Import -> ImportDialog(req.mode, onClose)
+        ImportSheetKind.Home -> HomePickDialog(req.mode, onClose)
+        ImportSheetKind.History -> ImportHistoryDialog(req.mode, onClose)
+    }
+}
+
+/* ---------------- 导入弹窗（fix16 ImportDialog） ---------------- */
+
+@Composable
+fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
+    val app = LocalApp.current
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val scope = rememberCoroutineScope()
+    var input by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf("") }
+    var msgOk by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(app.stores.loadImportHistory()) }
+    var selected by remember { mutableStateOf(history.firstOrNull()) }
+    var push by remember { mutableStateOf<ScanPushHandle?>(null) }
+    var lastPush by remember { mutableStateOf("") }
+    val inputFocus = remember { FocusRequester() }
+    ZxBackHandler(enabled = true) { onClose() }
+
+    fun reloadHistory() {
+        history = app.stores.loadImportHistory()
+        if (selected !in history) selected = history.firstOrNull()
+    }
+
+    // 扫码推送：弹窗开着时起局域网小服务，关掉就停（fix16 同款；iOS 没有这项）
+    DisposableEffect(Unit) {
+        push = try {
+            ScanPush.start?.invoke { raw ->
+                val r = importAndRefresh(app, raw)
+                withContext(Dispatchers.Main) { lastPush = r.message; reloadHistory() }
+                r.message
+            }
+        } catch (_: Throwable) { null }
+        onDispose { push?.stop() }
+    }
+
+    fun doImport(raw: String) {
+        if (busy) return
+        if (raw.isBlank()) { msg = "先粘贴点东西"; msgOk = false; return }
+        busy = true
+        msg = "导入中…"
+        msgOk = true
+        scope.launch {
+            try {
+                val r = importAndRefresh(app, raw)
+                msg = r.message
+                msgOk = r.ok || r is ImportOutcome.LiveOk
+                if (msgOk) input = ""
+                reloadHistory()
+            } finally { busy = false }
+        }
+    }
+
+    SheetFrame(onClose, widthTv = 0.72f) {
+        SheetTitle("导入源", if (mode == ImportMode.VOD) "点播" else "直播")
+        val p = push
+        if (p != null && p.url.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 12.dp)) {
+                val m = remember(p) { p.qrMatrix() }
+                if (m != null) QrCode(m, Modifier.size(if (tv) 150.dp else 120.dp))
+                Column(Modifier.padding(start = 16.dp)) {
+                    Text("用手机扫码，或在浏览器打开", color = c.text, fontSize = if (tv) 17.sp else 13.sp)
+                    Text(p.url.trimEnd('/'), color = c.text, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text("手机和本机须在同一个 WiFi", color = c.text3, fontSize = if (tv) 14.sp else 11.sp, modifier = Modifier.padding(top = 6.dp))
+                    if (lastPush.isNotBlank()) Text("手机刚推来一条：$lastPush", color = Color(0xFF7BD88F), fontSize = if (tv) 14.sp else 11.sp, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+        Text(
+            "粘贴链接或 JSON：点播源 JSON、直播订阅、采集接口都认；一行一个可批量导入，行首可写名字，如：非凡,https://api.ffzyapi.com/api.php/provide/vod/" +
+                if (PlatformProfile.showsEngineSources) "" else "（jar / py 爬虫源只有安卓版能用，这里会跳过）",
+            color = c.text2, fontSize = if (tv) 16.sp else 12.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        var focused by remember { mutableStateOf(false) }
+        BasicTextField(
+            input, { input = it },
+            textStyle = TextStyle(color = c.text, fontSize = if (tv) 19.sp else 14.sp, fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily),
+            cursorBrush = SolidColor(c.accent),
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (tv) 110.dp else 88.dp, max = if (tv) 220.dp else 180.dp)
+                .liquidGlass(RoundedCornerShape(16.dp), GlassLevel.Regular)
+                .then(if (focused) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)
+                .focusRequester(inputFocus)
+                .onFocusChanged { focused = it.isFocused }.padding(14.dp),
+            decorationBox = { inner ->
+                Box {
+                    if (input.isEmpty()) Text("粘贴链接或 JSON（可多行批量）", color = c.text3, fontSize = if (tv) 19.sp else 14.sp)
+                    inner()
+                }
+            }
+        )
+        if (msg.isNotBlank()) Text(
+            msg, color = if (msgOk) Color(0xFF7BD88F) else Color(0xFFFF8A80), fontSize = if (tv) 16.sp else 12.sp,
+            modifier = Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.25f)).padding(10.dp)
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // 选择：把已导列表里选中的那条（默认最新一条）填进输入框
+            ZxButton("选择", primary = false, onClick = { selected?.let { input = it } })
+            ZxButton(if (busy) "导入中…" else "确定", primary = true, onClick = { doImport(input) })
+            ZxButton("取消", primary = false, onClick = onClose)
+        }
+        Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
+        Text(
+            if (history.isEmpty()) "还没有已导配置"
+            else if (mode == ImportMode.VOD) "已导列表（点一条填进输入框；“删”只删该配置的点播源，直播订阅不动）"
+            else "已导列表（点一条填进输入框；“删”只删该配置的直播订阅，点播源不动）",
+            color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            history.forEachIndexed { i, h ->
+                key("$i:$h") {
+                    val shape = RoundedCornerShape(12.dp)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            configDisplay(h), color = c.text, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).zxFocusable(shape, { input = h; selected = h }, 1.02f, glow = false)
+                                .then(if (h == selected) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Clear))
+                                .padding(horizontal = 12.dp, vertical = if (tv) 12.dp else 9.dp)
+                        )
+                        ConfirmAction("删") {
+                            if (busy) return@ConfirmAction
+                            val r = try { ImportStore.deleteConfig(app.stores, h, vodMode = mode == ImportMode.VOD) } catch (e: Throwable) { null }
+                            if (r == null) { msg = "删除失败"; msgOk = false; return@ConfirmAction }
+                            app.scope.launch { try { EngineCache.cleaner?.invoke(r.doomedSources) } catch (_: Throwable) { } }
+                            msg = r.message; msgOk = true
+                            reloadHistory()
+                            app.vod.refreshSources()
+                            if (mode == ImportMode.LIVE) app.liveState().reload()
+                            app.importTick++
+                        }
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { if (!tv) { delay(200); runCatching { inputFocus.requestFocus() } } }
+}
+
+/* ---------------- 🏠：点播源 / 直播订阅（收纳在这里） ---------------- */
+
+@Composable
+fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
+    val app = LocalApp.current
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val scope = rememberCoroutineScope()
+    val test = remember { mutableStateMapOf<String, SourceTestState>() }
+    var testing by remember { mutableStateOf(false) }
+    ZxBackHandler(enabled = true) { onClose() }
+    if (mode == ImportMode.VOD) {
+        var sources by remember { mutableStateOf(app.stores.loadVodSources().forThisPlatform()) }
+        var cur by remember { mutableStateOf(app.vod.current?.id ?: app.stores.loadLastVod().first) }
+        var agg by remember { mutableStateOf(app.stores.loadAggSearch()) }
+        SheetFrame(onClose, widthTv = 0.66f) {
+            SheetTitle("点播首页源 · ${sources.size}", "点一个设为点播页默认打开的源；删除要按两下")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                SmallAction("聚合搜索：" + if (agg) "开" else "关", highlight = agg) { agg = !agg; app.stores.saveAggSearch(agg) }
+                SmallAction(if (testing) "测速中…" else "一键测速") {
+                    if (testing) return@SmallAction
+                    testing = true
+                    scope.launch {
+                        try { SourceTester(app.repo.spider).testVodSources(sources.filter { it.enabled }) { id, st -> test[id] = st } } finally { testing = false }
+                    }
+                }
+            }
+            if (sources.isEmpty()) Text(app.vod.noSourceHint() ?: "还没有点播源", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                sources.forEachIndexed { i, s ->
+                    key("$i:${s.id}") {
+                        val runnable = app.repo.isRunnable(s)
+                        val sub = test[s.id]?.statusText()?.replace("✗", "×")
+                            ?: listOfNotNull(
+                                if (!runnable) app.repo.spider.unavailableReason else null,
+                                if (!s.enabled) "已停用（点一下启用并设为首页）" else null,
+                                if (s.kind == "api" && s.isXmlCms) "XML" else null,
+                                if (!s.searchable) "不参与搜索" else null,
+                            ).joinToString(" · ").ifBlank { s.api.removePrefix("pasted:").take(60) }
+                        PickRow(s.name, sub, s.id == cur, statusColor(test[s.id]), dim = !runnable || !s.enabled, onPick = {
+                            if (!runnable) { app.toast("${s.name}：${app.repo.spider.unavailableReason}"); return@PickRow }
+                            if (!s.enabled) app.stores.setVodSourceEnabled(s.id, true)
+                            app.vod.refreshSources()
+                            val fresh = app.vod.sources.firstOrNull { it.id == s.id } ?: s
+                            app.vod.selectSource(fresh)
+                            cur = s.id
+                            onClose()
+                        }) {
+                            val doomed = app.stores.loadVodSources().filter { it.id == s.id }
+                            if (app.stores.deleteVodSources(setOf(s.id))) {
+                                app.stores.pruneVodIdsFromMappings(setOf(s.id))
+                                app.scope.launch { try { EngineCache.cleaner?.invoke(doomed) } catch (_: Throwable) { } }
+                            }
+                            sources = app.stores.loadVodSources().forThisPlatform()
+                            app.vod.refreshSources()
+                            app.vod.ensureStarted()
+                            app.importTick++
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        var subs by remember { mutableStateOf(app.stores.loadLiveSubs()) }
+        var cur by remember { mutableStateOf(app.stores.loadLastLiveSub()) }
+        SheetFrame(onClose, widthTv = 0.66f) {
+            SheetTitle("直播首页订阅 · ${subs.size}", "点一个设为直播页默认的订阅；删除要按两下")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                SmallAction(if (testing) "测速中…" else "一键测速") {
+                    if (testing) return@SmallAction
+                    testing = true
+                    scope.launch { try { SourceTester(app.repo.spider).testLiveSubs(subs) { url, st -> test[url] = st } } finally { testing = false } }
+                }
+            }
+            if (subs.isEmpty()) Text("还没有直播订阅", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                subs.forEachIndexed { i, s ->
+                    key("$i:${s.url}") {
+                        val name = s.name.ifBlank { s.url }
+                        PickRow(name, test[s.url]?.statusText()?.replace("✗", "×") ?: s.url, s.name == cur, statusColor(test[s.url]), dim = false, onPick = {
+                            app.stores.saveLastLiveSub(s.name)
+                            val st = app.liveState()
+                            if (s.name in st.sourceNames) st.selectSource(s.name)
+                            cur = s.name
+                            onClose()
+                        }) {
+                            app.stores.deleteLiveSubsByUrls(listOf(s.url))
+                            subs = app.stores.loadLiveSubs()
+                            if (s.name == cur) { val next = subs.firstOrNull()?.name ?: ""; app.stores.saveLastLiveSub(next); cur = next }
+                            app.liveState().reload()
+                            app.importTick++
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickRow(title: String, sub: String, selected: Boolean, subColor: Color, dim: Boolean, onPick: () -> Unit, onDelete: () -> Unit) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier.weight(1f).zxFocusable(shape, onPick, 1.02f, glow = false)
+                .then(if (selected) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Regular))
+                .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 12.dp else 9.dp)
+        ) {
+            Text(title + if (selected) "  ✓" else "", color = if (dim) c.text3 else c.text, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotBlank()) Text(sub, color = subColor, fontSize = if (tv) 14.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        ConfirmAction("删除", onDelete)
+    }
+}
+
+/* ---------------- ⟲：导入历史（点一条重新导入） ---------------- */
+
+@Composable
+fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
+    val app = LocalApp.current
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val scope = rememberCoroutineScope()
+    val history = remember { app.stores.loadImportHistory() }
+    val current = remember { currentConfigOf(app.stores, live = mode == ImportMode.LIVE) }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf("") }
+    ZxBackHandler(enabled = true) { onClose() }
+    SheetFrame(onClose, widthTv = 0.66f) {
+        SheetTitle("导入历史", "点一条重新导入（换配置）")
+        if (msg.isNotBlank()) Text(msg, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+        if (history.isEmpty()) Text("还没有导入过配置", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            history.forEachIndexed { i, raw ->
+                key("$i:$raw") {
+                    val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
+                    val sel = raw == current
+                    Text(
+                        configDisplay(raw) + if (sel) "  ✓" else "", color = c.text, fontSize = if (tv) 17.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().zxFocusable(shape, {
+                            if (busy) return@zxFocusable
+                            busy = true
+                            msg = "导入中…"
+                            scope.launch {
+                                try { msg = importAndRefresh(app, raw).message } finally { busy = false }
+                            }
+                        }, 1.02f, glow = false)
+                            .then(if (sel) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Regular))
+                            .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 14.dp else 11.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        ZxButton("关闭", primary = false, onClick = onClose)
+    }
+}
+
+/* ---------------- 小部件（原 SourcesScreen 里的） ---------------- */
+
+@Composable
+private fun statusColor(t: SourceTestState?): Color {
+    val c = ZxTheme.colors
+    return when (t?.status) {
+        SourceTestStatus.OK -> Color(0xFF7BD88F)
+        SourceTestStatus.FAILED -> Color(0xFFFF8A80)
+        SourceTestStatus.TESTING -> c.accent
+        else -> c.text3
+    }
+}
+
+@Composable
+internal fun SmallAction(text: String, highlight: Boolean = false, onClick: () -> Unit) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val shape = RoundedCornerShape(50)
+    Text(
+        text, color = if (highlight) c.accent else c.text, fontSize = if (tv) 16.sp else 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+        modifier = Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, glow = false).liquidGlass(shape, GlassLevel.Clear)
+            .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp).wrapContentHeight())
+            .padding(horizontal = if (tv) 18.dp else 12.dp, vertical = if (tv) 9.dp else 6.dp)
+    )
+}
+
+/** fix11：删除要按两下（第一下“上膛”变「确认…」，焦点离开 / 3 秒后复位）。 */
+@Composable
+internal fun ConfirmAction(text: String, onConfirm: () -> Unit) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) { if (armed) { delay(3000); armed = false } }
+    val shape = RoundedCornerShape(50)
+    Text(
+        if (armed) "确认$text" else text, color = if (armed) Color(0xFFFF8A80) else c.text2, fontSize = if (tv) 16.sp else 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+        modifier = Modifier.onFocusChanged { if (!it.hasFocus) armed = false }
+            .zxFocusable(shape, { if (armed) { armed = false; onConfirm() } else armed = true }, BUTTON_FOCUS_SCALE, glow = false)
+            .then(if (armed) Modifier.clip(shape).background(Color(0x33FF8A80)) else Modifier.liquidGlass(shape, GlassLevel.Clear))
+            .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp).wrapContentHeight())
+            .padding(horizontal = if (tv) 18.dp else 12.dp, vertical = if (tv) 9.dp else 6.dp)
+    )
+}
+
+@Composable
+internal fun QrCode(m: Array<BooleanArray>, modifier: Modifier) {
+    Canvas(modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp)) {
+        val n = m.size
+        if (n == 0) return@Canvas
+        val cell = size.minDimension / n
+        for (y in 0 until n) for (x in 0 until m[y].size) {
+            if (m[y][x]) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
+        }
+    }
+}

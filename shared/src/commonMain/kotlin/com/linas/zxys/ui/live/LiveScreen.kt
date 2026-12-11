@@ -128,7 +128,7 @@ fun LiveScreen() {
                 EmptyHint(st.error.ifBlank { "还没有直播台" }, detail = st.failed.take(5).joinToString("\n") { "${it.first}：${it.second}" })
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     ZxButton("重新加载", primary = false, onClick = { st.reload() })
-                    ZxButton("导入订阅", onClick = { app.push(Route.Sources) })
+                    ZxButton("导入订阅", onClick = { app.openImport(com.linas.zxys.ui.settings.ImportSheetKind.Import, com.linas.zxys.ui.settings.ImportMode.LIVE) })
                 }
             }
             return@Column

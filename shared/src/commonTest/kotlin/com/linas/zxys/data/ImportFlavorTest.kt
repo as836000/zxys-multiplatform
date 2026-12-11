@@ -216,8 +216,9 @@ class ImportFlavorTest {
         val stores = newStores()
         val r = ImportStore.importSourceText(stores, "非凡,https://a.com/api.php/provide/vod/\n量子 https://b.com/api.php/provide/vod/at/xml/")
         assertTrue(r.ok, r.message)
-        assertEquals(listOf("非凡", "量子"), stores.loadVodSources().map { it.name })
-        assertTrue(stores.loadVodSources()[1].isXmlCms)
+        // 批量是 4 路并发导入（fix14），落库先后不固定——按名字比
+        assertEquals(listOf("量子", "非凡").sorted(), stores.loadVodSources().map { it.name }.sorted())
+        assertTrue(stores.loadVodSources().first { it.name == "量子" }.isXmlCms)
     }
 
     // ---------------- 采集接口请求 / 解析 ----------------

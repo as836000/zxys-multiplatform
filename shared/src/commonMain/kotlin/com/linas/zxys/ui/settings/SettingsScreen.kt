@@ -29,17 +29,12 @@ import com.linas.zxys.ui.kit.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-private val BACKDROP_NAMES = listOf("关闭", "暗", "标准", "亮")
-
-/** 设置：源与导入入口、播放器相关、界面（焦点描边）、版本信息。 */
+/** 设置：源与导入（fix16 式两行）、投屏与电视、关于。0.4.2 去掉「播放」「界面」「诊断」（崩溃日志仍在启动时自动弹出）。 */
 @Composable
 fun SettingsScreen(standalone: Boolean) {
     val app = LocalApp.current
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
-    var agg by remember { mutableStateOf(app.stores.loadAggSearch()) }
-    var speed by remember { mutableStateOf(app.stores.loadPlaySpeed()) }
     val first = remember { FocusRequester() }
     val engineName = remember { runCatching { PlayerEngines.create(false).also { it.release() }.name }.getOrDefault("—") }
     val pad = if (tv) 96.dp else 18.dp
@@ -61,50 +56,23 @@ fun SettingsScreen(standalone: Boolean) {
             Text("我的", color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(bottom = 16.dp))
         }
 
+        // 0.4.2：导入改回安卓旧版 fix16（OK 影视式）——点播 / 直播各一行 + 🏠 首页源 + ⟲ 历史，点行开导入弹窗；
+        // 点播源 / 直播订阅列表收进 🏠 里。用户 2026-12-11：设置里不要「播放」「界面」「诊断」三块。
+        val tick = app.importTick
+        val vodUrl = remember(tick, app.importSheet) { currentConfigOf(app.stores, live = false) }
+        val liveUrl = remember(tick, app.importSheet) { currentConfigOf(app.stores, live = true) }
         Group("源与导入") {
-            SettingRow("导入配置 / 源管理", "点播源、直播订阅、导入历史、源测速、扫码推送", "进入", first) { app.push(Route.Sources) }
-        }
-        Group("播放") {
-            SettingRow("去插播广告", "点播起播前去掉 m3u8 里的插播广告段（播放页「去广告」胶囊同一个开关）", if (app.adFilterOn) "已开" else "已关") { app.changeAdFilter(!app.adFilterOn) }
-            SettingRow("聚合搜索", "开：搜所有参与搜索的源；关：只搜当前源", if (agg) "已开" else "已关") { agg = !agg; app.stores.saveAggSearch(agg) }
-            SettingRow("默认倍速", "播放页里改的倍速也会记住", formatSpeed(speed)) {
-                val i = SPEEDS.indexOf(speed)
-                speed = SPEEDS[(if (i < 0) 1 else i + 1) % SPEEDS.size]
-                app.stores.savePlaySpeed(speed)
-            }
-            SettingRow("起播判死 / 卡死恢复", "35 秒没起播且 20 秒无动静才算失败；卡 7 秒软恢复、再 8 秒原地重开（fix16 参数）", "固定", onClick = null)
-            SettingRow("失败换线", "同地址重试一次 → 同源换下一条线路，不自动换到别的源", "固定", onClick = null)
-        }
-        Group("界面") {
-            SettingRow("焦点细白描边", "关掉就是纯放大 + 柔光", if (app.focusOutline) "已开" else "已关") { app.changeFocusOutline(!app.focusOutline) }
-            // 0.3.1：背景图亮度（点一下换一档：标准 → 亮 → 关 → 暗 → 标准）
-            SettingRow("背景图", "原创科幻背景（夜幕琥珀）；觉得晃眼就调暗或关掉", BACKDROP_NAMES[app.backdropLevel.coerceIn(0, 3)]) {
-                app.changeBackdrop(when (app.backdropLevel) { 2 -> 3; 3 -> 0; 0 -> 1; else -> 2 })
-            }
+            OkImportRow("点播", vodUrl, first,
+                onOpen = { app.openImport(ImportSheetKind.Import, ImportMode.VOD) },
+                onHome = { app.openImport(ImportSheetKind.Home, ImportMode.VOD) },
+                onHistory = { app.openImport(ImportSheetKind.History, ImportMode.VOD) })
+            OkImportRow("直播", liveUrl,
+                onOpen = { app.openImport(ImportSheetKind.Import, ImportMode.LIVE) },
+                onHome = { app.openImport(ImportSheetKind.Home, ImportMode.LIVE) },
+                onHistory = { app.openImport(ImportSheetKind.History, ImportMode.LIVE) })
         }
         Group("投屏与电视") {
             CastSettings()
-        }
-        Group("诊断") {
-            // 0.3.1：jar 自带原生库（弹幕 danMugo 等）默认隔离；只在有 jar 引擎的平台（安卓）显示
-            com.linas.zxys.data.CrashLog.jarNativeInfo?.let { infoFn ->
-                var allowNative by remember { mutableStateOf(com.linas.zxys.data.CrashLog.allowJarNative) }
-                val info = remember { runCatching { infoFn() }.getOrDefault("") }
-                SettingRow(
-                    "允许 jar 原生库（可能闪退）",
-                    if (allowNative) "已放行 jar 自带的全部原生库：弹幕等附加功能可用，但在转译环境（蓝叠等）可能闪退"
-                    else "$info。打开后不再隔离（下次加载 jar 生效）",
-                    if (allowNative) "已开" else "已关"
-                ) {
-                    allowNative = !allowNative
-                    com.linas.zxys.data.CrashLog.allowJarNative = allowNative
-                    app.toast(if (allowNative) "已允许 jar 原生库，闪退的话再关掉" else "已恢复默认隔离")
-                }
-            }
-            SettingRow("上次崩溃日志", "闪退后下次启动会自动弹出；这里可以再看、复制或扫码", if (com.linas.zxys.data.CrashLog.lastCrash() != null) "查看" else "没有") {
-                val t = com.linas.zxys.data.CrashLog.lastCrash() ?: com.linas.zxys.data.CrashLog.lastError()
-                if (t == null) app.toast("没有崩溃记录") else app.crashText = t
-            }
         }
         Group("关于") {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
@@ -114,7 +82,8 @@ fun SettingsScreen(standalone: Boolean) {
             InfoLine("版本", "${AppInfo.VERSION_NAME}（${AppInfo.VERSION_CODE}）")
             InfoLine("平台", platformName())
             InfoLine("播放内核", engineName)
-            InfoLine("jar / py 源", if (app.repo.spider.supportsJar) "本机可用" else app.repo.spider.unavailableReason)
+            // 0.4.2：非安卓端 jar/py 一律隐藏（不提）
+            if (com.linas.zxys.data.PlatformProfile.showsEngineSources) InfoLine("jar / py 源", if (app.repo.spider.supportsJar) "本机可用" else app.repo.spider.unavailableReason)
             InfoLine("说明", "纯外壳：不带内置源、不登录，源和订阅只存本机")
         }
     }

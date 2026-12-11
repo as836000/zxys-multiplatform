@@ -92,3 +92,10 @@ jobs:
           name: zxys-ios-unsigned-ipa
           path: iosApp/ZXYS-ios-unsigned-ipa.zip
           retention-days: 14
+      - name: iOS 数据层真网络冒烟（K/N + Ktor Darwin，模拟器；不影响出包）
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          xcrun simctl list devices available | head -30 || true
+          ./gradlew :shared:iosSimulatorArm64Test --tests "com.linas.zxys.data.IosNetSmokeTest" --no-daemon --console=plain || echo "SMOKE_FAILED"
+          for f in shared/build/test-results/iosSimulatorArm64Test/*.xml; do echo "== $f"; grep -o "IOSNET[^&<]*" "$f" || true; grep -o '<failure message="[^"]*' "$f" | head -5 || true; done

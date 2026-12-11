@@ -75,6 +75,8 @@ fun SearchScreen(route: Route.Search) {
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<AggResult>>(emptyList()) }
     var errors by remember { mutableStateOf<List<String>>(emptyList()) }
+    var noSource by remember { mutableStateOf("") }
+    var targetCount by remember { mutableStateOf(0) }
     var history by remember { mutableStateOf(app.stores.loadSearchHistory()) }
     var hot by remember { mutableStateOf<List<String>>(emptyList()) }
     var pool by remember { mutableStateOf((app.vod.homeItems + app.vod.items).map { it.name }.distinct()) }
@@ -99,12 +101,18 @@ fun SearchScreen(route: Route.Search) {
         results = emptyList()
         errors = emptyList()
         job?.cancel()
-        val targets = SearchFilter.searchTargets(sources, app.stores.loadAggSearch(), app.stores.loadLastVod().first)
+        val targets0 = SearchFilter.searchTargets(sources, app.stores.loadAggSearch(), app.stores.loadLastVod().first)
             .filter { app.repo.isRunnable(it) }
+        // 0.4.2：从海报点进来的，海报所在的源一定参与搜索（哪怕它在配置里标了不参与搜索）
+        val originSrc = route.origin?.takeIf { t == route.prefill }?.let { SearchFilter.findSourceFor(it, sources) }?.takeIf { app.repo.isRunnable(it) }
+        val targets = if (originSrc != null && targets0.none { it.id == originSrc.id }) targets0 + originSrc else targets0
         if (targets.isEmpty()) {
-            errors = listOf("没有可搜索的源（去设置导入配置，或在源管理里打开“参与搜索”）")
+            // 0.4.2：没有本端能用的点播源时说清原因（以前只显示「没搜到相关影片」）
+            noSource = app.vod.noSourceHint() ?: "没有参与搜索的源（去「设置 → 点播 → 🏠」打开聚合搜索或换个源）"
             return
         }
+        noSource = ""
+        targetCount = targets.size
         searching = true
         job = scope.launch {
             try {
@@ -218,7 +226,16 @@ fun SearchScreen(route: Route.Search) {
                 }
             }
         } else {
-            Results(query, searching, results, errors, tv, Modifier.weight(1f), openItem)
+            // 0.4.2：一条都没搜到时：零可用源 → 说清原因；全部源都报错 → 「搜索出错」；从海报进来的 → 可直接打开它所在的源
+            val origin = route.origin?.takeIf { query == route.prefill }
+            val originSrc = origin?.let { o -> SearchFilter.findSourceFor(o, sources)?.takeIf { app.repo.isRunnable(it) } }
+            val emptyTitle = when {
+                noSource.isNotBlank() -> "没有可用的点播源"
+                errors.isNotEmpty() && errors.size >= targetCount -> "搜索出错，没拿到结果"
+                else -> "没搜到相关影片"
+            }
+            Results(query, searching, results, if (noSource.isNotBlank()) listOf(noSource) else errors, tv, Modifier.weight(1f), openItem, emptyTitle,
+                fallback = if (origin != null && originSrc != null) ({ ZxButton("直接打开「${originSrc.name}」里的这部", primary = true, onClick = { app.push(Route.Detail(originSrc, origin)) }) }) else null)
         }
     }
 }
@@ -354,6 +371,8 @@ private fun KeyCap(label: String, modifier: Modifier, fr: FocusRequester? = null
 private fun Results(
     query: String, searching: Boolean, results: List<AggResult>, errors: List<String>, tv: Boolean, modifier: Modifier,
     open: (AggResult, VodItem) -> Unit,
+    emptyTitle: String = "没搜到相关影片",
+    fallback: (@Composable () -> Unit)? = null,
 ) {
     val c = ZxTheme.colors
     val exact = remember(results, query) { SearchFilter.exactMatches(results, query) }
@@ -376,7 +395,10 @@ private fun Results(
             Text("正在搜索…已出 ${results.size} 部", color = c.text3, fontSize = if (tv) 17.sp else 13.sp, modifier = Modifier.padding(start = 12.dp))
         }
         if (results.isEmpty()) {
-            if (!searching) EmptyHint("没搜到相关影片", Modifier.fillMaxWidth().weight(1f), errors.take(8).joinToString("\n"))
+            if (!searching) Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                EmptyHint(emptyTitle, Modifier.fillMaxWidth(), errors.take(8).joinToString("\n"))
+                fallback?.invoke()
+            }
             return@Column
         }
         fun label(n: String) = if (n == ALL) "全部结果" else n

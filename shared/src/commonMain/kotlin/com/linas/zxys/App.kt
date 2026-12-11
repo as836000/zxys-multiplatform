@@ -26,7 +26,6 @@ import com.linas.zxys.ui.kit.*
 import com.linas.zxys.ui.player.PlayerScreen
 import com.linas.zxys.ui.search.SearchScreen
 import com.linas.zxys.ui.settings.SettingsScreen
-import com.linas.zxys.ui.settings.SourcesScreen
 
 /**
  * 四端共用入口。
@@ -63,6 +62,10 @@ fun AppRoot(app: AppModel) {
     ZxysTheme(ZxUiPrefs(focusOutline = app.focusOutline, backdrop = app.backdropLevel)) {
         CompositionLocalProvider(LocalApp provides app, LocalBack provides back, LocalToaster provides app.toaster) {
             PlatformBackHandler(enabled = back.active) { back.dispatch() }
+            DisposableEffect(back) {
+                com.linas.zxys.platform.BackBridge.dispatch = { back.dispatch() }
+                onDispose { com.linas.zxys.platform.BackBridge.dispatch = null }
+            }
             BoxWithConstraints(
                 Modifier
                     .fillMaxSize()
@@ -97,11 +100,12 @@ fun AppRoot(app: AppModel) {
                             is Route.Detail -> key(top) { DetailScreen(top) }
                             is Route.Player -> key(top) { PlayerScreen(top.args) }
                             Route.Settings -> SettingsScreen(standalone = true)
-                            Route.Sources -> SourcesScreen()
+                            Route.Sources -> SettingsScreen(standalone = true)
                             Route.Toolbox -> com.linas.zxys.ui.tools.ToolboxScreen()
                         }
                         app.castSheet?.let { r -> com.linas.zxys.ui.cast.CastSheet(r) { app.castSheet = null } }
                         app.castPair?.let { p -> com.linas.zxys.ui.cast.PairDialog(p) }
+                        app.importSheet?.let { r -> key(r) { com.linas.zxys.ui.settings.ImportSheetHost(r) { app.importSheet = null } } }
                         app.crashText?.let { t -> com.linas.zxys.ui.settings.CrashDialog(t) { app.crashText = null } }
                         TopPill(
                             app.toaster.message,

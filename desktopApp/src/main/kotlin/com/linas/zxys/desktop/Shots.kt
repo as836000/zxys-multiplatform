@@ -152,6 +152,29 @@ fun main(args: Array<String>) {
     shot("tv_pair", emptyList()) { app -> app.castPair = com.linas.zxys.ui.cast.PairPrompt("ZXYS · 小米 14", "4821", kotlinx.coroutines.CompletableDeferred()) }
     shot("tv_toolbox", listOf(Route.Toolbox), setup = { com.linas.zxys.adb.TvToolbox.remember(com.linas.zxys.adb.AdbDevice("192.168.1.20", 5555, "客厅盒子", "MagicBox_M17")) })
     shot("phone_toolbox", listOf(Route.Toolbox), tv = false, w = 1080, h = 2340, dens = 2.625f)
+    // 0.4.2：fix16 式导入（设置两行 + 导入弹窗 + 🏠 + ⟲）、桌面宽窗直播/点播播放页（返回钮）
+    stores.recordImportHistory("https://qist.wyfc.qzz.io/fty.json")
+    stores.recordImportSourceMapping("https://qist.wyfc.qzz.io/fty.json", emptyList(), listOf("http://x/live.m3u"))
+    stores.recordImportHistory(api)
+    stores.recordImportSourceMapping(api, listOf(src.id), emptyList())
+    stores.saveLiveSubs(listOf(com.linas.zxys.data.LiveSubscription(id = "l1", name = "央视卫视", url = "http://x/live.m3u")))
+    val imp = com.linas.zxys.ui.settings.ImportSheetKind.Import
+    val home = com.linas.zxys.ui.settings.ImportSheetKind.Home
+    val hist = com.linas.zxys.ui.settings.ImportSheetKind.History
+    val VOD = com.linas.zxys.ui.settings.ImportMode.VOD
+    val LIVE = com.linas.zxys.ui.settings.ImportMode.LIVE
+    shot("x042_tv_settings", listOf(Route.Settings))
+    shot("x042_phone_settings", listOf(Route.Settings), tv = false, w = 1080, h = 2340, dens = 2.625f)
+    shot("x042_desk_settings", listOf(Route.Settings), tv = false, w = 1280, h = 800, dens = 1f)
+    shot("x042_tv_import", listOf(Route.Settings)) { it.openImport(imp, VOD) }
+    shot("x042_phone_import", listOf(Route.Settings), tv = false, w = 1080, h = 2340, dens = 2.625f) { it.openImport(imp, LIVE) }
+    shot("x042_desk_home_vod", listOf(Route.Settings), tv = false, w = 1280, h = 800, dens = 1f) { it.openImport(home, VOD) }
+    shot("x042_phone_home_live", listOf(Route.Settings), tv = false, w = 1080, h = 2340, dens = 2.625f) { it.openImport(home, LIVE) }
+    shot("x042_tv_history", listOf(Route.Settings)) { it.openImport(hist, VOD) }
+    val chans = listOf(com.linas.zxys.data.LiveChannel("CCTV-1 综合", "http://x/1.m3u8", "央视"), com.linas.zxys.data.LiveChannel("CCTV-2 财经", "http://x/2.m3u8", "央视"))
+    val merged = com.linas.zxys.data.PlaylistParser.mergeForSource(chans, "")
+    shot("x042_desk_live_player", listOf(Route.Player(com.linas.zxys.ui.player.LiveArgs("", merged, 0, chans, emptyList()))), tv = false, w = 1280, h = 800, dens = 1f)
+    shot("x042_iphone_land_player", listOf(Route.Player(VodArgs("云海问剑", "mock://hero", src, "1", listOf(PlayLine("HD中字", eps)), 0, eps, 2, 2_538_000L))), tv = false, w = 2532, h = 1170, dens = 3f)
     server.stop(0)
     kotlin.system.exitProcess(0)
 }
