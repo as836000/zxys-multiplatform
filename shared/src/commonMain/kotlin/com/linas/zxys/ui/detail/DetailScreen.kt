@@ -179,15 +179,19 @@ fun DetailScreen(route: Route.Detail) {
             Box(Modifier.fillMaxWidth().fillMaxHeight(0.42f).background(Brush.verticalGradient(0f to c.bg.copy(alpha = 0.3f), 0.6f to c.bg.copy(alpha = 0.6f), 1f to c.bg)))
         }
 
+        val scroll = rememberScrollState()
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            Modifier.fillMaxSize().gentleWheel(scroll).verticalScroll(scroll, flingBehavior = rememberZxFling())
                 .then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
                 .padding(horizontal = if (tv) 96.dp else 20.dp)
                 .padding(top = if (tv) 44.dp else 8.dp, bottom = if (tv) 60.dp else 40.dp)
         ) {
             // 返回
+            // 0.2.8：返回键做成玻璃胶囊，手机上至少 44dp 高（以前只有一行字那么高，常点不中）
             Row(
-                Modifier.zxFocusable(RoundedCornerShape(50), { app.pop() }, 1.06f, glow = false).padding(vertical = 8.dp, horizontal = 4.dp),
+                Modifier.zxFocusable(RoundedCornerShape(50), { app.pop() }, 1.06f, glow = false)
+                    .liquidGlass(RoundedCornerShape(50), GlassLevel.Clear)
+                    .heightIn(min = 44.dp).padding(vertical = 8.dp, horizontal = if (tv) 22.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Outlined.ArrowBackIosNew, null, tint = c.text2, modifier = Modifier.size(if (tv) 20.dp else 18.dp))
@@ -231,7 +235,8 @@ fun DetailScreen(route: Route.Detail) {
                     if (crew.isNotBlank()) Text(crew, color = c.text3, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).widthIn(max = 820.dp))
                     Spacer(Modifier.height(if (tv) 32.dp else 18.dp))
                     // ---- 主按钮 ----
-                    Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // 0.2.8：手机一行放不下三个按钮（「继续 第12集 · 01:23:45」很长）→ 主按钮占满剩余宽度、去掉还没上线的「投到电视」
+                    Row(Modifier.then(if (tv) Modifier else Modifier.fillMaxWidth()), horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         val line = d?.lines?.getOrNull(lineIdx)
                         val resumeEp = line?.let { SearchFilter.findSameEpisode(it.episodes, wantEp, -1) }?.takeIf { wantEp.isNotBlank() }
                         val label = when {
@@ -241,7 +246,7 @@ fun DetailScreen(route: Route.Detail) {
                             line?.episodes?.isNotEmpty() == true -> "播放 " + line.episodes.first().name
                             else -> "暂无可播放的集"
                         }
-                        ZxButton(label, Icons.Filled.PlayArrow, primary = true, focusRequester = primaryFocus, onClick = {
+                        ZxButton(label, Icons.Filled.PlayArrow, primary = true, focusRequester = primaryFocus, modifier = if (tv) Modifier else Modifier.weight(1f), onClick = {
                             val dd = d ?: return@ZxButton
                             val l = dd.lines.getOrNull(lineIdx) ?: return@ZxButton
                             val ep = resumeEp ?: l.episodes.firstOrNull() ?: return@ZxButton
@@ -251,11 +256,12 @@ fun DetailScreen(route: Route.Detail) {
                             fav = app.stores.toggleFavVod(FavoriteVod(src.api, item.id, d?.name?.ifBlank { null } ?: item.name, pic))
                             app.toast(if (fav) "已收藏" else "已取消收藏")
                         })
-                        ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = { app.toast("投屏（ZXYS Cast）在第四期上线") })
+                        if (tv) ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = { app.toast("投屏（ZXYS Cast）在第四期上线") })
                     }
                 }
             }
-            LaunchedEffect(detail) { if (detail != null) { delay(120); runCatching { primaryFocus.requestFocus() } } }
+            // 0.2.8：只有 TV/大屏版式才自动落焦点（手机上自动聚焦会让主按钮一直是放大+白边的「焦点态」）
+            LaunchedEffect(detail) { if (detail != null && tv) { delay(120); runCatching { primaryFocus.requestFocus() } } }
 
             when {
                 loading -> Loading(Modifier.fillMaxWidth().padding(top = 80.dp), "正在加载详情…")
@@ -335,9 +341,7 @@ private fun EpisodeTile(name: String, frac: Float, current: Boolean, isNew: Bool
         Box(
             Modifier.fillMaxWidth().height(if (tv) 64.dp else 44.dp)
                 .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE)
-                .clip(shape)
-                .background(if (current) c.surface2 else c.surface)
-                .border(1.dp, if (current) c.accent else c.line, shape),
+                .then(if (current) Modifier.clip(shape).background(c.accent.copy(alpha = 0.16f)).border(1.5.dp, c.accent, shape) else Modifier.liquidGlass(shape, GlassLevel.Clear)),
             contentAlignment = Alignment.Center
         ) {
             Text(

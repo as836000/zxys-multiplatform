@@ -100,8 +100,11 @@ fun SourcesScreen() {
     }
 
     val pad = if (tv) 96.dp else 16.dp
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(
-        Modifier.fillMaxSize().background(c.bg).then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier),
+        state = list,
+        flingBehavior = rememberZxFling(),
+        modifier = Modifier.fillMaxSize().background(c.bg).gentleWheel(list).then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier),
         contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 44.dp else 10.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp)
     ) {
@@ -123,8 +126,8 @@ fun SourcesScreen() {
                         text, { text = it },
                         textStyle = TextStyle(color = c.text, fontSize = if (tv) 19.sp else 14.sp, fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily),
                         cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = if (tv) 140.dp else 96.dp).clip(RoundedCornerShape(16.dp)).background(c.surface)
-                            .border(if (focused) 2.dp else 1.dp, if (focused) c.accent else c.line, RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth().heightIn(min = if (tv) 140.dp else 96.dp).liquidGlass(RoundedCornerShape(16.dp), GlassLevel.Regular)
+                            .then(if (focused) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)
                             .onFocusChanged { focused = it.isFocused }.padding(16.dp),
                     )
                     Spacer(Modifier.height(12.dp))
@@ -145,7 +148,7 @@ fun SourcesScreen() {
                 val p = push
                 if (p != null && p.url.isNotBlank()) {
                     Column(
-                        Modifier.width(if (tv) 300.dp else 130.dp).glass(RoundedCornerShape(18.dp)).padding(if (tv) 18.dp else 10.dp),
+                        Modifier.width(if (tv) 300.dp else 130.dp).liquidGlass(RoundedCornerShape(18.dp), GlassLevel.Regular).padding(if (tv) 18.dp else 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val m = remember(p) { p.qrMatrix() }
@@ -270,7 +273,7 @@ private fun RowCard(content: @Composable RowScope.() -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).border(1.dp, c.line, RoundedCornerShape(16.dp))
+        Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(16.dp), GlassLevel.Regular)
             .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 14.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp),
@@ -295,8 +298,9 @@ private fun SmallAction(text: String, highlight: Boolean = false, onClick: () ->
     val shape = RoundedCornerShape(50)
     Text(
         text, color = if (highlight) c.accent else c.text, fontSize = if (tv) 16.sp else 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-        modifier = Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, glow = false).clip(shape).background(c.surface2)
-            .padding(horizontal = if (tv) 18.dp else 10.dp, vertical = if (tv) 9.dp else 6.dp)
+        modifier = Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, glow = false).liquidGlass(shape, GlassLevel.Clear)
+            .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp).wrapContentHeight())
+            .padding(horizontal = if (tv) 18.dp else 12.dp, vertical = if (tv) 9.dp else 6.dp)
     )
 }
 
@@ -306,13 +310,16 @@ private fun ConfirmAction(text: String, onConfirm: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     var armed by remember { mutableStateOf(false) }
+    // 0.2.8：手机触屏没有「焦点离开」，上膛后 3 秒自动复位（以前上膛后隔很久再点一下就直接删了）
+    LaunchedEffect(armed) { if (armed) { kotlinx.coroutines.delay(3000); armed = false } }
     val shape = RoundedCornerShape(50)
     Text(
         if (armed) "确认$text" else text, color = if (armed) Color(0xFFFF8A80) else c.text2, fontSize = if (tv) 16.sp else 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
         modifier = Modifier.onFocusChanged { if (!it.hasFocus) armed = false }
             .zxFocusable(shape, { if (armed) { armed = false; onConfirm() } else armed = true }, BUTTON_FOCUS_SCALE, glow = false)
-            .clip(shape).background(if (armed) Color(0x33FF8A80) else c.surface2)
-            .padding(horizontal = if (tv) 18.dp else 10.dp, vertical = if (tv) 9.dp else 6.dp)
+            .then(if (armed) Modifier.clip(shape).background(Color(0x33FF8A80)) else Modifier.liquidGlass(shape, GlassLevel.Clear))
+            .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp).wrapContentHeight())
+            .padding(horizontal = if (tv) 18.dp else 12.dp, vertical = if (tv) 9.dp else 6.dp)
     )
 }
 

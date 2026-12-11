@@ -20,7 +20,7 @@ data class ZxColors(
     val line: Color = Color.White.copy(alpha = 0.10f),
     val text: Color = Color(0xFFF4F1EA),
     val text2: Color = Color(0xFFF4F1EA).copy(alpha = 0.66f),
-    val text3: Color = Color(0xFFF4F1EA).copy(alpha = 0.42f),
+    val text3: Color = Color(0xFFF4F1EA).copy(alpha = 0.50f), // 0.2.8：0.42 → 0.50，小字对比度不够
     val accent: Color = Color(0xFFE9B872),
     val accent2: Color = Color(0xFFF3D3A1),
     val accentInk: Color = Color(0xFF1A1206),

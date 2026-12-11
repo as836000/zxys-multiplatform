@@ -41,8 +41,9 @@ fun SettingsScreen(standalone: Boolean) {
     val first = remember { FocusRequester() }
     val engineName = remember { runCatching { PlayerEngines.create(false).also { it.release() }.name }.getOrDefault("—") }
     val pad = if (tv) 96.dp else 18.dp
+    val scroll = rememberScrollState()
     Column(
-        Modifier.fillMaxSize().background(if (standalone) c.bg else Color.Transparent).verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().background(if (standalone) c.bg else Color.Transparent).gentleWheel(scroll).verticalScroll(scroll, flingBehavior = rememberZxFling())
             .padding(horizontal = pad)
             .padding(top = if (tv) (if (standalone) 44.dp else 132.dp) else 12.dp, bottom = if (tv) 60.dp else 120.dp)
             .then(if (tv) Modifier.widthIn(max = 1300.dp) else Modifier)
@@ -69,8 +70,8 @@ fun SettingsScreen(standalone: Boolean) {
                 speed = SPEEDS[(if (i < 0) 1 else i + 1) % SPEEDS.size]
                 app.stores.savePlaySpeed(speed)
             }
-            SettingRow("起播判死 / 卡死恢复", "35 秒没起播且 20 秒无动静才算失败；卡 7 秒软恢复、再 8 秒原地重开（fix16 参数）", "固定") {}
-            SettingRow("失败换线", "同地址重试一次 → 同源换下一条线路，不自动换到别的源", "固定") {}
+            SettingRow("起播判死 / 卡死恢复", "35 秒没起播且 20 秒无动静才算失败；卡 7 秒软恢复、再 8 秒原地重开（fix16 参数）", "固定", onClick = null)
+            SettingRow("失败换线", "同地址重试一次 → 同源换下一条线路，不自动换到别的源", "固定", onClick = null)
         }
         Group("界面") {
             SettingRow("焦点细白描边", "关掉就是纯放大 + 柔光", if (app.focusOutline) "已开" else "已关") { app.changeFocusOutline(!app.focusOutline) }
@@ -93,7 +94,7 @@ fun SettingsScreen(standalone: Boolean) {
             InfoLine("说明", "纯外壳：不带内置源、不登录，源和订阅只存本机")
         }
     }
-    if (standalone) LaunchedEffect(Unit) { delay(120); runCatching { first.requestFocus() } }
+    if (standalone && tv) LaunchedEffect(Unit) { delay(120); runCatching { first.requestFocus() } }
 }
 
 @Composable
@@ -105,12 +106,14 @@ fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-fun SettingRow(title: String, sub: String, value: String, fr: FocusRequester? = null, onClick: () -> Unit) {
+fun SettingRow(title: String, sub: String, value: String, fr: FocusRequester? = null, onClick: (() -> Unit)?) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val shape = RoundedCornerShape(if (tv) 18.dp else 14.dp)
     Row(
-        Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.02f, fr, glow = false).clip(shape).background(c.surface).border(1.dp, c.line, shape)
+        // 0.2.8：液态玻璃；只读项（「固定」）不再可点、不抢焦点
+        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.zxFocusable(shape, onClick, 1.02f, fr, glow = false) else Modifier)
+            .liquidGlass(shape, if (onClick != null) GlassLevel.Regular else GlassLevel.Clear)
             .padding(horizontal = if (tv) 28.dp else 16.dp, vertical = if (tv) 20.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -119,7 +122,7 @@ fun SettingRow(title: String, sub: String, value: String, fr: FocusRequester? = 
             if (sub.isNotBlank()) Text(sub, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
         if (value.isNotBlank()) Text(
-            value, color = if (value == "已开") c.accent else c.text2, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold,
+            if (onClick != null && value != "已开" && value != "已关") "$value ›" else value, color = if (value == "已开") c.accent else c.text2, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp)
         )
     }

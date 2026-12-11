@@ -72,6 +72,8 @@ fun BrowseTab() {
                 else -> LazyVerticalGrid(
                     columns = if (tv) GridCells.Fixed(7) else GridCells.Adaptive(104.dp),
                     state = grid,
+                    modifier = Modifier.gentleWheel(grid),
+                    flingBehavior = rememberZxFling(),
                     contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 24.dp else 10.dp, bottom = if (tv) 60.dp else 120.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
                     verticalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 16.dp),
@@ -104,8 +106,12 @@ fun FavoritesTab() {
             EmptyHint("还没有收藏", Modifier.fillMaxSize(), "详情页点「收藏」；直播页台单里选中台按「收藏」")
             return@Column
         }
+        val favGrid = rememberLazyGridState()
         LazyVerticalGrid(
             columns = if (tv) GridCells.Fixed(7) else GridCells.Adaptive(104.dp),
+            state = favGrid,
+            modifier = Modifier.gentleWheel(favGrid),
+            flingBehavior = rememberZxFling(),
             contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 24.dp else 8.dp, bottom = if (tv) 60.dp else 120.dp),
             horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),

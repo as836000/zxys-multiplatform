@@ -136,17 +136,19 @@ fun LiveScreen() {
         // 源
         LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
             itemsIndexed(st.sourceNames) { _, s -> ZxChip(s, s == st.source, { st.selectSource(s) }, check = true) }
-            item { ZxChip("刷新", false, { st.reload() }) }
+            // 0.2.8：刷新时有反馈（以前点了没任何变化，台多时要等好几秒）
+            item { ZxChip(if (st.loading) "刷新中…" else "刷新", false, { if (!st.loading) st.reload() }, dimmed = st.loading) }
         }
         if (tv) {
             Row(Modifier.weight(1f).padding(start = pad, end = pad, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                LazyColumn(Modifier.width(280.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
+                val gl = androidx.compose.foundation.lazy.rememberLazyListState()
+                LazyColumn(Modifier.width(280.dp).gentleWheel(gl), state = gl, flingBehavior = rememberZxFling(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
                     itemsIndexed(groups.keys.toList()) { _, g ->
                         val s = g == curGroup
                         val shape = RoundedCornerShape(14.dp)
                         Row(
                             Modifier.fillMaxWidth().zxFocusable(shape, { st.group = g }, 1.04f, glow = false, onHighlight = { if (it) st.group = g })
-                                .clip(shape).background(if (s) c.text else c.surface).padding(horizontal = 20.dp, vertical = 14.dp),
+                                .then(if (s) Modifier.glassSelected(shape, c.text) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(g, color = if (s) c.bg else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -154,7 +156,8 @@ fun LiveScreen() {
                         }
                     }
                 }
-                LazyVerticalGrid(GridCells.Fixed(3), Modifier.weight(1f), contentPadding = PaddingValues(bottom = 60.dp, top = 4.dp, start = 8.dp, end = 8.dp),
+                val gg = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+                LazyVerticalGrid(GridCells.Fixed(3), Modifier.weight(1f).gentleWheel(gg), state = gg, flingBehavior = rememberZxFling(), contentPadding = PaddingValues(bottom = 60.dp, top = 4.dp, start = 8.dp, end = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                     itemsIndexed(chans, key = { i, ch -> "$i:${ch.name}" }) { _, ch -> ChannelCard(ch, st.epg, tv) { open(ch) } }
                 }
@@ -163,7 +166,8 @@ fun LiveScreen() {
             LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
                 itemsIndexed(groups.keys.toList()) { _, g -> ZxChip(g, g == curGroup, { st.group = g }) }
             }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = pad, end = pad, top = 8.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val pl = androidx.compose.foundation.lazy.rememberLazyListState()
+            LazyColumn(Modifier.weight(1f).gentleWheel(pl), state = pl, flingBehavior = rememberZxFling(), contentPadding = PaddingValues(start = pad, end = pad, top = 8.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 itemsIndexed(chans, key = { i, ch -> "$i:${ch.name}" }) { _, ch -> ChannelCard(ch, st.epg, tv) { open(ch) } }
             }
         }
@@ -178,7 +182,7 @@ private fun ChannelCard(ch: MergedChannel, epg: Map<String, List<EpgProg>>, tv: 
     var lit by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.06f, onHighlight = { lit = it })
-            .clip(shape).background(c.surface).border(1.dp, c.line, shape)
+            .liquidGlass(shape, GlassLevel.Regular)
             .padding(horizontal = if (tv) 24.dp else 16.dp, vertical = if (tv) 20.dp else 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

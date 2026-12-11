@@ -1,0 +1,76 @@
+package com.linas.zxys.ui.kit
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/**
+ * 0.2.8：全局统一的「液态玻璃」（风格 A 夜幕琥珀）。所有卡片 / 导航栏 / 弹窗 / 播放器控制条 / 设置项都走这里，
+ * 改一处全 App 生效。
+ *
+ * 做法（每层都是纯渐变 + 描边，不读背景、不离屏渲染）：
+ *  1. 底：深墨蓝玻璃，上略透下略实（[GlassLevel] 控制厚度）；
+ *  2. 高光：上半部一层白色柔光，像玻璃顶面的反光；
+ *  3. 琥珀回光：右下角一抹暖金，呼应主色；
+ *  4. 边：左上亮、右下带金的渐变细边（「液态」边缘的折光感）。
+ *
+ * 为什么不做真模糊：Compose 多平台没有现成的背景模糊（backdrop blur），安卓 12 以下（含 API 25 的老盒子）
+ * 也没有 RenderEffect；离屏模糊在低端盒子上很吃 GPU。所以统一用「半透明 + 高光 + 渐变描边」这一档，
+ * 四端一致、API 23 起都安全。以后要上真模糊，只改这个文件。
+ */
+enum class GlassLevel(val fill: Float) {
+    /** 轻：角标、未选胶囊、选集格子等小元素 */
+    Clear(0.42f),
+    /** 常规：卡片、设置项、按钮 */
+    Regular(0.62f),
+    /** 厚：导航栏、弹窗、侧面板、提示胶囊（压在画面上，要读得清字） */
+    Thick(0.84f),
+}
+
+private val GlassTop = Color(0xFF1E212B)
+private val GlassBottom = Color(0xFF0D0F15)
+private val Amber = Color(0xFFE9B872)
+
+/** 底色 + 高光 + 琥珀回光（不含描边）。 */
+fun Modifier.glassFill(level: GlassLevel = GlassLevel.Regular, alpha: Float = level.fill): Modifier {
+    val a = alpha.coerceIn(0f, 1f)
+    return this
+        .background(Brush.verticalGradient(listOf(GlassTop.copy(alpha = a * 0.9f), GlassBottom.copy(alpha = (a + 0.08f).coerceAtMost(1f)))))
+        .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.085f), 0.42f to Color.White.copy(alpha = 0.015f), 0.55f to Color.Transparent))
+        .background(Brush.linearGradient(0.55f to Color.Transparent, 1f to Amber.copy(alpha = 0.075f)))
+}
+
+/** 玻璃边：左上亮白、中段淡、右下琥珀。[strong] 用在需要更清楚轮廓的地方（弹窗、导航栏）。 */
+fun Modifier.glassRim(shape: Shape, width: Dp = 1.dp, strong: Boolean = false): Modifier =
+    this.border(
+        width,
+        Brush.linearGradient(
+            0f to Color.White.copy(alpha = if (strong) 0.34f else 0.24f),
+            0.45f to Color.White.copy(alpha = 0.06f),
+            1f to Amber.copy(alpha = if (strong) 0.30f else 0.20f),
+        ),
+        shape
+    )
+
+/** 液态玻璃面：裁形 + 底 + 高光 + 渐变边。 */
+fun Modifier.liquidGlass(
+    shape: Shape = RoundedCornerShape(22.dp),
+    level: GlassLevel = GlassLevel.Regular,
+    alpha: Float = level.fill,
+    rim: Boolean = true,
+): Modifier = this.clip(shape).glassFill(level, alpha).then(if (rim) Modifier.glassRim(shape, strong = level == GlassLevel.Thick) else Modifier)
+
+/** 旧接口（2b 起各处在用）：等同 [liquidGlass]，alpha 按原值。 */
+fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), alpha: Float = 0.72f): Modifier =
+    liquidGlass(shape, if (alpha >= 0.8f) GlassLevel.Thick else GlassLevel.Regular, alpha)
+
+/** 选中态的玻璃：暖白实底（字用深色），和未选的玻璃区分开。 */
+fun Modifier.glassSelected(shape: Shape, color: Color): Modifier =
+    this.clip(shape).background(Brush.verticalGradient(listOf(color, color.copy(alpha = 0.88f)))).glassRim(shape)

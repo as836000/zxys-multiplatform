@@ -200,8 +200,9 @@ fun SearchScreen(route: Route.Search) {
                 Column(Modifier.weight(1f).padding(horizontal = if (tv) 96.dp else 18.dp)) {
                     if (history.isNotEmpty()) {
                         SectionTitle("搜索历史", "", trailing = {
-                            Text("清空", color = c.text3, fontSize = if (tv) 16.sp else 13.sp,
-                                modifier = Modifier.zxFocusable(RoundedCornerShape(8.dp), { app.stores.saveSearchHistory(emptyList()); history = emptyList() }, glow = false))
+                            Text("清空", color = c.text2, fontSize = if (tv) 16.sp else 13.sp,
+                                modifier = Modifier.zxFocusable(RoundedCornerShape(50), { app.stores.saveSearchHistory(emptyList()); history = emptyList() }, glow = false)
+                                    .heightIn(min = 40.dp).wrapContentHeight().padding(horizontal = 12.dp))
                         })
                         Spacer(Modifier.height(12.dp))
                         FlowChips(history) { doSearch(it) }
@@ -238,8 +239,8 @@ private fun SearchField(
     val fr = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     Row(
-        modifier.height(if (tv) 64.dp else 44.dp).clip(shape).background(c.surface2)
-            .border(if (focused) 2.dp else 1.dp, if (focused) c.accent else c.line, shape)
+        modifier.height(if (tv) 64.dp else 44.dp).liquidGlass(shape, GlassLevel.Regular)
+            .then(if (focused) Modifier.border(2.dp, c.accent, shape) else Modifier)
             .then(if (!editable) Modifier.zxFocusable(shape, onClickWhenKeypad, 1.02f, glow = false) else Modifier)
             .padding(horizontal = if (tv) 26.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -293,7 +294,7 @@ private fun TvInputArea(
                     Text(
                         h, color = c.text, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().zxFocusable(shape, { onPick(h) }, 1.04f, glow = false, onLongClick = { onDeleteHistory(h) })
-                            .clip(shape).background(c.surface).padding(horizontal = 18.dp, vertical = 12.dp)
+                            .liquidGlass(shape, GlassLevel.Clear).padding(horizontal = 18.dp, vertical = 12.dp)
                     )
                 }
             }
@@ -325,7 +326,7 @@ private fun TvInputArea(
                     val shape = RoundedCornerShape(12.dp)
                     Text(
                         s, color = c.text, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.zxFocusable(shape, { onPick(s) }, 1.05f, glow = false).clip(shape).background(c.surface).padding(horizontal = 16.dp, vertical = 12.dp)
+                        modifier = Modifier.zxFocusable(shape, { onPick(s) }, 1.05f, glow = false).liquidGlass(shape, GlassLevel.Clear).padding(horizontal = 16.dp, vertical = 12.dp)
                     )
                 }
             }
@@ -339,7 +340,7 @@ private fun KeyCap(label: String, modifier: Modifier, fr: FocusRequester? = null
     val shape = RoundedCornerShape(12.dp)
     Box(
         modifier.height(58.dp).zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, fr).clip(shape)
-            .then(if (gold) Modifier.background(c.accentGradient) else Modifier.background(c.surface).border(1.dp, c.line, shape)),
+            .then(if (gold) Modifier.background(c.accentGradient) else Modifier.liquidGlass(shape, GlassLevel.Clear)),
         contentAlignment = Alignment.Center
     ) {
         Text(label, color = if (gold) c.accentInk else c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -388,7 +389,7 @@ private fun Results(
                         val shape = RoundedCornerShape(14.dp)
                         Row(
                             Modifier.fillMaxWidth().zxFocusable(shape, { picked = n }, 1.04f, glow = false, onHighlight = { if (it) picked = n })
-                                .clip(shape).background(if (s) c.text else c.surface).padding(horizontal = 20.dp, vertical = 14.dp),
+                                .then(if (s) Modifier.glassSelected(shape, c.text) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(label(n), color = if (s) c.bg else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -414,7 +415,7 @@ private fun ResultGrid(
 ) {
     val tv = LocalZxLayout.current.tv
     LazyVerticalGrid(
-        cells, modifier, state = state,
+        cells, modifier.gentleWheel(state), state = state, flingBehavior = rememberZxFling(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 60.dp, start = 6.dp, end = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),

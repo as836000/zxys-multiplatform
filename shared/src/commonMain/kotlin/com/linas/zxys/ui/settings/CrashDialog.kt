@@ -40,13 +40,16 @@ fun CrashDialog(text: String, onClose: () -> Unit) {
     val qr = remember(text, showQr) { if (showQr) CrashLog.qrMatrix?.invoke(qrText(text)) else null }
     ZxBackHandler(enabled = true) { onClose() }
     Box(
+        // 0.2.8：点弹窗外面就关（以前点外面没反应，手机上只能找「关闭」）
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
-            .clickable(remember { MutableInteractionSource() }, null) {},
+            .clickable(remember { MutableInteractionSource() }, null) { onClose() },
         contentAlignment = Alignment.Center
     ) {
         Column(
-            Modifier.fillMaxWidth(if (tv) 0.7f else 0.94f).fillMaxHeight(0.82f).clip(RoundedCornerShape(22.dp))
-                .background(c.surface).padding(if (tv) 32.dp else 18.dp)
+            Modifier.fillMaxWidth(if (tv) 0.7f else 0.94f).fillMaxHeight(0.82f)
+                .liquidGlass(RoundedCornerShape(22.dp), GlassLevel.Thick, 0.94f)
+                .clickable(remember { MutableInteractionSource() }, null) {}
+                .padding(if (tv) 32.dp else 18.dp)
         ) {
             Text("上次闪退日志", color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black)
             Text("复制或扫码发给开发者；日志里的播放地址已隐去，只留域名。", color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 12.dp))
@@ -59,7 +62,9 @@ fun CrashDialog(text: String, onClose: () -> Unit) {
                 if (qr != null) QrCode(qr, Modifier.size(if (tv) 320.dp else 180.dp).align(Alignment.CenterVertically))
             }
             Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            // 0.2.8：按钮多时自动换行（手机上 5 个按钮以前挤出屏幕）
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ZxButton("关闭", primary = true, onClick = onClose, focusRequester = closeFocus)
                 ZxButton("复制", primary = false, onClick = {
                     runCatching { clip.setText(AnnotatedString(text)) }
@@ -73,7 +78,7 @@ fun CrashDialog(text: String, onClose: () -> Unit) {
             }
         }
     }
-    LaunchedEffect(Unit) { delay(150); runCatching { closeFocus.requestFocus() } }
+    LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { closeFocus.requestFocus() } } }
 }
 
 /** 二维码装得下的长度（UTF-8 约 2900 字节，留余量；中文 3 字节）。 */

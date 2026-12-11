@@ -86,9 +86,9 @@ fun main(args: Array<String>) {
     load("mock://hero", "hero.jpg")
     for (i in 1..8) load("mock://p$i", "p$i.jpg")
 
-    fun shot(name: String, stack: List<Route>, frames: Int = 40) {
+    fun shot(name: String, stack: List<Route>, frames: Int = 40, tv: Boolean = true, w: Int = 1920, h: Int = 1080, dens: Float = 1f) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val app = AppModel(isTv = true, scope = scope, toaster = Toaster(scope))
+        val app = AppModel(isTv = tv, scope = scope, toaster = Toaster(scope))
         for ((i, _) in cont) app.rememberPic(api, "$i", "mock://p$i")
         app.rememberPic(api, "1", "mock://hero")
         stack.forEach { app.push(it) }
@@ -96,7 +96,7 @@ fun main(args: Array<String>) {
             override val positionMs: Long get() = 2_538_000L
             override val durationMs: Long get() = 4_325_000L
         }
-        val scene = ImageComposeScene(1920, 1080, Density(1f)) {
+        val scene = ImageComposeScene(w, h, Density(dens)) {
             CompositionLocalProvider(LocalImageOverride provides { url -> painters[url] }, LocalPreviewEngine provides engine) {
                 AppRoot(app)
             }
@@ -122,6 +122,17 @@ fun main(args: Array<String>) {
         "tv_player",
         listOf(Route.Player(VodArgs("云海问剑", "mock://hero", src, "1", listOf(PlayLine("HD中字", eps), PlayLine("备用", eps)), 0, eps, 2, 2_538_000L)))
     )
+    // 0.2.8：手机版式（1080x2340 @2.625 ≈ 411dp 宽）+ 设置页，自查重叠 / 玻璃效果
+    shot("phone_home", emptyList(), tv = false, w = 1080, h = 2340, dens = 2.625f)
+    shot("phone_detail", listOf(Route.Detail(src, VodItem("1", "云海问剑", "mock://hero", "更新至24集", "2026", "奶酪", "武侠", src.id))), tv = false, w = 1080, h = 2340, dens = 2.625f)
+    shot(
+        "phone_player",
+        listOf(Route.Player(VodArgs("云海问剑", "mock://hero", src, "1", listOf(PlayLine("HD中字", eps), PlayLine("备用", eps)), 0, eps, 2, 2_538_000L))),
+        tv = false, w = 2340, h = 1080, dens = 2.625f
+    )
+    shot("tv_settings", listOf(Route.Settings))
+    // 平板 / 蓝叠横屏：TV 版式但只有 ~900 设计高（0.2.7 下方行会盖住大图区按钮）
+    shot("tablet_home_1600x900", emptyList(), tv = false, w = 1600, h = 900, dens = 1f)
     server.stop(0)
     kotlin.system.exitProcess(0)
 }

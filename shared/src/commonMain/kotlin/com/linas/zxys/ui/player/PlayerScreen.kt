@@ -80,6 +80,8 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
     val scope = rememberCoroutineScope()
     val engine = remember { previewEngine ?: PlayerEngines.create(live = args is LiveArgs) }
     val ctl = remember { PlayerController(args, app, engine, scope) }
+    // 0.2.8：遥控长按左右加速快进（10 秒 → 30 秒 → 60 秒），松开再按从 10 秒起
+    val seekStep = remember { SeekAccel() }
 
     var controls by remember { mutableStateOf(true) }
     var tick by remember { mutableIntStateOf(0) }
@@ -151,7 +153,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         if (childFocused || panel != null) { tick++; return false }
         when (k) {
             Key.DirectionLeft, Key.DirectionRight -> {
-                if (ctl.isVod) { ctl.seekBy(if (k == Key.DirectionLeft) -10_000 else 10_000); poke(); return true }
+                if (ctl.isVod) { ctl.seekBy(seekStep.next(k == Key.DirectionLeft)); poke(); return true }
             }
             Key.DirectionUp, Key.DirectionDown, Key.ChannelUp, Key.ChannelDown -> {
                 if (!ctl.isVod) {
@@ -197,11 +199,16 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
 
         AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().onFocusChanged { childFocused = it.hasFocus && !it.isFocused }) {
-                ControlsOverlay(ctl, tv, playFocus, pillFocus, onPanel = { panel = it; tick++ }, onPoke = { tick++ })
+                ControlsOverlay(ctl, tv, playFocus, pillFocus, seekStep, onPanel = { panel = it; tick++ }, onPoke = { tick++ })
             }
         }
         TopPill(ctl.hint, Modifier.align(Alignment.TopCenter).padding(top = if (tv) 56.dp else 20.dp), Icons.Outlined.Shield.takeIf { ctl.hint?.startsWith("已去除") == true })
 
+        // 0.2.8：面板开着时，点面板外任意处关闭（以前点外面只会显隐控制层，面板关不掉只能按返回）
+        if (panel != null) Box(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f))
+                .clickable(remember { MutableInteractionSource() }, null) { panel = null; runCatching { rootFocus.requestFocus() } }
+        )
         // 右侧面板
         AnimatedVisibility(
             panel != null, enter = slideInHorizontally { it } + fadeIn(), exit = slideOutHorizontally { it } + fadeOut(),
@@ -232,6 +239,7 @@ private fun ControlsOverlay(
     tv: Boolean,
     playFocus: FocusRequester,
     pillFocus: FocusRequester,
+    seekStep: SeekAccel,
     onPanel: (Panel) -> Unit,
     onPoke: () -> Unit,
 ) {
@@ -248,11 +256,8 @@ private fun ControlsOverlay(
         // ---- 顶部：片名 + 集名；右上：源 · 线路 ----
         Row(Modifier.fillMaxWidth().padding(start = padH, end = padH, top = if (tv) 56.dp else 16.dp), verticalAlignment = Alignment.Top) {
             if (!tv) {
-                Icon(
-                    Icons.Outlined.ArrowBackIosNew, null, tint = c.text,
-                    modifier = Modifier.padding(end = 12.dp, top = 4.dp).size(22.dp)
-                        .clickable(remember { MutableInteractionSource() }, null) { app.pop() }
-                )
+                // 0.2.8：返回键 22dp → 44dp 玻璃圆钮
+                IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }, Modifier.padding(end = 12.dp), size = 44.dp)
             }
             Column(Modifier.weight(1f)) {
                 Text(ctl.title, color = c.text, fontSize = if (tv) 40.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -270,11 +275,11 @@ private fun ControlsOverlay(
             }
             if (right.isNotBlank()) Text(
                 right, color = c.text2, fontSize = if (tv) 16.sp else 11.sp, maxLines = 1,
-                modifier = Modifier.glass(RoundedCornerShape(50), 0.5f).padding(horizontal = if (tv) 18.dp else 10.dp, vertical = if (tv) 9.dp else 5.dp)
+                modifier = Modifier.liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(horizontal = if (tv) 18.dp else 10.dp, vertical = if (tv) 9.dp else 5.dp)
             )
             if (tv) Text(
                 localTimeLabel().substring(6, 11), color = c.text2, fontSize = 16.sp,
-                modifier = Modifier.padding(start = 12.dp).glass(RoundedCornerShape(50), 0.5f).padding(horizontal = 18.dp, vertical = 9.dp)
+                modifier = Modifier.padding(start = 12.dp).liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(horizontal = 18.dp, vertical = 9.dp)
             )
         }
 
@@ -290,8 +295,12 @@ private fun ControlsOverlay(
                     Icon(if (ctl.userPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, tint = c.accentInk, modifier = Modifier.size(size * 0.45f))
                 }
                 if (ctl.isVod) {
-                    Text(formatTime(ctl.positionMs), color = c.text, fontSize = if (tv) 22.sp else 13.sp, modifier = Modifier.padding(start = if (tv) 26.dp else 12.dp, end = if (tv) 28.dp else 10.dp))
-                    SeekBar(ctl, tv, Modifier.weight(1f), onPoke)
+                    var dragMs by remember { mutableStateOf<Long?>(null) }
+                    Text(
+                        formatTime(dragMs ?: ctl.positionMs), color = if (dragMs != null) c.accent2 else c.text, fontSize = if (tv) 22.sp else 13.sp,
+                        modifier = Modifier.padding(start = if (tv) 26.dp else 12.dp, end = if (tv) 28.dp else 10.dp)
+                    )
+                    SeekBar(ctl, tv, Modifier.weight(1f), seekStep, onPoke) { dragMs = it }
                     Text(formatTime(ctl.durationMs), color = c.text2, fontSize = if (tv) 22.sp else 13.sp, modifier = Modifier.padding(start = if (tv) 28.dp else 10.dp))
                 } else {
                     val (now, next) = ctl.epgNowNext()
@@ -335,21 +344,23 @@ private fun Modifier.horizontalScrollIfPhone(tv: Boolean): Modifier =
 
 /** 金色进度 + 缓冲轨；TV 获得焦点时左右键 ±10 秒；手机可点按/拖动。 */
 @Composable
-private fun SeekBar(ctl: PlayerController, tv: Boolean, modifier: Modifier, onPoke: () -> Unit) {
+private fun SeekBar(ctl: PlayerController, tv: Boolean, modifier: Modifier, seekStep: SeekAccel, onPoke: () -> Unit, onDragMs: (Long?) -> Unit) {
     val c = ZxTheme.colors
     var focused by remember { mutableStateOf(false) }
     var w by remember { mutableStateOf(IntSize.Zero) }
     var dragFrac by remember { mutableStateOf<Float?>(null) }
     val dur = ctl.durationMs
     val frac = dragFrac ?: if (dur > 0) (ctl.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
+    LaunchedEffect(dragFrac) { onDragMs(dragFrac?.let { (it * dur).toLong() }) }
     Box(
         modifier
-            .height(if (tv) 40.dp else 28.dp)
+            // 0.2.8：手机触控高度 28 → 44dp（细条本身不变），拖动时滑块放大、左边时间跟着变
+            .height(if (tv) 40.dp else 44.dp)
             .onSizeChanged { w = it }
             .onFocusChanged { focused = it.isFocused }
             .onKeyEvent {
                 if (it.type == KeyEventType.KeyDown && (it.key == Key.DirectionLeft || it.key == Key.DirectionRight)) {
-                    ctl.seekBy(if (it.key == Key.DirectionLeft) -10_000 else 10_000); onPoke(); true
+                    ctl.seekBy(seekStep.next(it.key == Key.DirectionLeft)); onPoke(); true
                 } else false
             }
             .focusable()
@@ -367,8 +378,8 @@ private fun SeekBar(ctl: PlayerController, tv: Boolean, modifier: Modifier, onPo
     ) {
         // 缓冲轨：当前进度往后一段（读不到真实缓冲量，播放中画 +8%）
         val buf = if (ctl.playing && dur > 0) (frac + 0.08f).coerceAtMost(1f) else frac
-        GoldProgress(frac, Modifier.fillMaxWidth(), buffered = buf, height = if (focused) 8.dp else if (tv) 6.dp else 4.dp)
-        val knob = if (tv) (if (focused) 30.dp else 24.dp) else 14.dp
+        GoldProgress(frac, Modifier.fillMaxWidth(), buffered = buf, height = if (focused || dragFrac != null) 8.dp else if (tv) 6.dp else 4.dp)
+        val knob = if (tv) (if (focused) 30.dp else 24.dp) else if (dragFrac != null) 24.dp else 16.dp
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             Box(
                 Modifier.offset(x = (maxWidth - knob) * frac).size(knob).clip(CircleShape).background(Color.White)
@@ -387,8 +398,9 @@ private fun QuickPill(
     val shape = RoundedCornerShape(50)
     Row(
         Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester)
-            .clip(shape).background(Color(0xFF14161E).copy(alpha = 0.66f)).border(1.dp, c.line, shape)
-            .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 13.dp else 8.dp),
+            .liquidGlass(shape, GlassLevel.Regular)
+            .then(if (tv) Modifier else Modifier.heightIn(min = 40.dp))
+            .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 13.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 6.dp)
     ) {
@@ -408,6 +420,7 @@ private fun GestureLayer(ctl: PlayerController, tv: Boolean, onTap: () -> Unit) 
     var size by remember { mutableStateOf(IntSize.Zero) }
     var mode by remember { mutableStateOf(Drag.None) }
     var seekTarget by remember { mutableLongStateOf(0L) }
+    var seekFrom by remember { mutableLongStateOf(0L) }
     var level by remember { mutableStateOf(0f) }
     var acc by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val canBright = DeviceControls.setBrightness != null
@@ -427,6 +440,7 @@ private fun GestureLayer(ctl: PlayerController, tv: Boolean, onTap: () -> Unit) 
                         acc = androidx.compose.ui.geometry.Offset.Zero
                         mode = Drag.None
                         seekTarget = ctl.positionMs
+                        seekFrom = seekTarget
                         level = if (o.x < size.width / 2) DeviceControls.getBrightness?.invoke() ?: 0.5f else DeviceControls.getVolume?.invoke() ?: 0.5f
                     },
                     onDragEnd = {
@@ -456,14 +470,17 @@ private fun GestureLayer(ctl: PlayerController, tv: Boolean, onTap: () -> Unit) 
     ) {
         if (mode != Drag.None) {
             val text = when (mode) {
-                Drag.Seek -> formatTime(seekTarget) + " / " + formatTime(ctl.durationMs)
+                Drag.Seek -> {
+                    val delta = (seekTarget - seekFrom) / 1000
+                    formatTime(seekTarget) + " / " + formatTime(ctl.durationMs) + "\n" + (if (delta >= 0) "+" else "−") + formatTime(abs(delta) * 1000)
+                }
                 Drag.Bright -> "亮度 ${(level * 100).toInt()}%"
                 Drag.Volume -> "音量 ${(level * 100).toInt()}%"
                 Drag.None -> ""
             }
             Text(
                 text, color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.Center).glass(RoundedCornerShape(18.dp), 0.8f).padding(horizontal = 22.dp, vertical = 14.dp)
+                modifier = Modifier.align(Alignment.Center).liquidGlass(RoundedCornerShape(18.dp), GlassLevel.Thick).padding(horizontal = 22.dp, vertical = 14.dp)
             )
         }
     }
@@ -476,7 +493,9 @@ private fun PanelBox(title: String, sub: String, tv: Boolean, content: @Composab
     val c = ZxTheme.colors
     Column(
         Modifier.fillMaxHeight().width(if (tv) 560.dp else 320.dp)
-            .background(Brush.horizontalGradient(listOf(Color(0xF00E1016), Color(0xFA0A0B0F))))
+            .liquidGlass(RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp), GlassLevel.Thick, 0.9f)
+            // 吃掉面板内空白处的点击（不穿透到外面的「点外面关闭」）
+            .clickable(remember { MutableInteractionSource() }, null) {}
             .padding(horizontal = if (tv) 40.dp else 18.dp, vertical = if (tv) 56.dp else 18.dp)
     ) {
         Text(title, color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black)
@@ -498,7 +517,7 @@ private fun ListPanel(title: String, sub: String, items: List<String>, selected:
                 val shape = RoundedCornerShape(14.dp)
                 Row(
                     Modifier.fillMaxWidth().zxFocusable(shape, { onPick(i) }, 1.04f, if (i == selected.coerceAtLeast(0)) first else null, glow = false)
-                        .clip(shape).background(if (sel) c.text else c.surface).padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 12.dp),
+                        .then(if (sel) Modifier.glassSelected(shape, c.text) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(s, color = if (sel) c.bg else c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -507,7 +526,7 @@ private fun ListPanel(title: String, sub: String, items: List<String>, selected:
             }
         }
     }
-    LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
+    LaunchedEffect(Unit) { if (tv) { delay(80); runCatching { first.requestFocus() } } }
 }
 
 @Composable
@@ -528,8 +547,7 @@ private fun EpisodePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit)
                 Box(
                     Modifier.height(if (tv) 64.dp else 46.dp)
                         .zxFocusable(shape, { ctl.selectEpisode(i); onDone() }, 1.08f, if (cur) first else null, glow = false)
-                        .clip(shape).background(if (cur) c.accent.copy(alpha = 0.18f) else c.surface)
-                        .border(1.dp, if (cur) c.accent else c.line, shape),
+                        .then(if (cur) Modifier.clip(shape).background(c.accent.copy(alpha = 0.18f)).border(1.5.dp, c.accent, shape) else Modifier.liquidGlass(shape, GlassLevel.Clear)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(ep.name, color = if (cur) c.accent2 else c.text, fontSize = if (tv) 18.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
@@ -539,7 +557,7 @@ private fun EpisodePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit)
             }
         }
     }
-    LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
+    LaunchedEffect(Unit) { if (tv) { delay(80); runCatching { first.requestFocus() } } }
 }
 
 /** 直播台单：源 / 分组 / 台（台名 + 当前节目）。 */
@@ -560,7 +578,8 @@ private fun ChannelDrawer(ctl: PlayerController, tv: Boolean, onPick: () -> Unit
     }
     Row(
         Modifier.fillMaxHeight().width(if (tv) 860.dp else 420.dp)
-            .background(Brush.horizontalGradient(listOf(Color(0xFA0A0B0F), Color(0xEE0E1016))))
+            .liquidGlass(RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp), GlassLevel.Thick, 0.92f)
+            .clickable(remember { MutableInteractionSource() }, null) {}
             .padding(vertical = if (tv) 48.dp else 14.dp)
     ) {
         Column(Modifier.width(if (tv) 260.dp else 130.dp).padding(start = if (tv) 40.dp else 12.dp, end = 12.dp)) {
@@ -610,4 +629,21 @@ private fun DrawerItem(text: String, sel: Boolean, tv: Boolean, onClick: () -> U
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).zxFocusable(shape, onClick, 1.04f, glow = false)
             .clip(shape).background(if (sel) c.text else Color.Transparent).padding(horizontal = 14.dp, vertical = if (tv) 11.dp else 8.dp)
     )
+}
+
+/** 0.2.8：遥控左右键连按加速：0.5 秒内连按算一串，前 3 下 10 秒、到第 8 下 30 秒、之后 60 秒。 */
+internal class SeekAccel {
+    private var lastAt = 0L
+    private var streak = 0
+    fun next(back: Boolean): Long {
+        val now = com.linas.zxys.data.nowMs()
+        streak = if (now - lastAt < 500) streak + 1 else 0
+        lastAt = now
+        val step = when {
+            streak < 3 -> 10_000L
+            streak < 8 -> 30_000L
+            else -> 60_000L
+        }
+        return if (back) -step else step
+    }
 }

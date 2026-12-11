@@ -178,93 +178,133 @@ fun TvHome() {
             return@Box
         }
 
-        // ---- 大图区文字 ----
-        Column(Modifier.padding(start = 96.dp, top = 210.dp).width(900.dp)) {
-            Text(hero.kicker, color = c.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 5.sp, maxLines = 1)
-            Spacer(Modifier.height(14.dp))
-            Text(
-                hero.title, color = c.text, fontSize = if (hero.title.length > 8) 68.sp else 92.sp, fontWeight = FontWeight.Black,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = 2.sp
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                val meta = (listOf(d?.year.orEmpty(), d?.area.orEmpty()) + hero.meta).filter { it.isNotBlank() }.distinct().take(4)
-                meta.forEachIndexed { i, m ->
-                    if (i > 0) Text("·", color = c.text3, fontSize = 20.sp)
-                    Text(m, color = c.text2, fontSize = 20.sp, maxLines = 1)
+        // ---- 0.2.8：大图区 + 下方行改成上下排布（以前下方行是贴底的固定 452 高浮层，
+        // 屏幕不是 1080 设计高时——蓝叠 / 平板按 1600 宽缩放后只有 ~900 高——会盖住大图区的「继续播放 / 详情」按钮，点不到）。
+        // 大图区高度固定（片名、简介都占固定行高），鼠标悬停换片时下方行不会跟着上下跳。
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val compact = maxHeight < 1000.dp
+            val heroTop = if (compact) 132.dp else 196.dp
+            val heroH = if (compact) 300.dp else 400.dp
+            Column(Modifier.fillMaxSize()) {
+                Column(Modifier.padding(start = 96.dp, top = heroTop).width(900.dp).height(heroH)) {
+                    Text(hero.kicker, color = c.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 5.sp, maxLines = 1)
+                    Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
+                    val big = if (compact) 64.sp else 92.sp
+                    val small = if (compact) 52.sp else 68.sp
+                    Box(Modifier.height(if (compact) 78.dp else 112.dp), contentAlignment = Alignment.CenterStart) {
+                        Text(
+                            hero.title, color = c.text, fontSize = if (hero.title.length > 8) small else big, fontWeight = FontWeight.Black,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = 2.sp
+                        )
+                    }
+                    Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
+                    Row(Modifier.height(32.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        val meta = (listOf(d?.year.orEmpty(), d?.area.orEmpty()) + hero.meta).filter { it.isNotBlank() }.distinct().take(4)
+                        meta.forEachIndexed { i, m ->
+                            if (i > 0) Text("·", color = c.text3, fontSize = 20.sp)
+                            Text(m, color = c.text2, fontSize = 20.sp, maxLines = 1)
+                        }
+                        if (hero.badge.isNotBlank()) Text(
+                            hero.badge, color = c.text2, fontSize = 14.sp, maxLines = 1,
+                            modifier = Modifier.liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                    val desc = d?.content?.takeIf { it.isNotBlank() } ?: hero.desc
+                    if (desc.isNotBlank()) Text(
+                        desc, color = c.text2, fontSize = 20.sp, lineHeight = 32.sp, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = if (compact) 8.dp else 14.dp).width(660.dp)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        ZxButton(hero.primary, Icons.Filled.PlayArrow, primary = true, onClick = hero.onPrimary, focusRequester = primaryFocus)
+                        hero.onDetail?.let { ZxButton("详情", Icons.Outlined.Info, primary = false, onClick = it) }
+                        ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = { app.toast("投屏（ZXYS Cast）在第四期上线") })
+                    }
                 }
-                if (hero.badge.isNotBlank()) Text(
-                    hero.badge, color = c.text2, fontSize = 14.sp,
-                    modifier = Modifier.border(1.dp, c.line, RoundedCornerShape(50)).background(c.surface, RoundedCornerShape(50))
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                )
-            }
-            val desc = d?.content?.takeIf { it.isNotBlank() } ?: hero.desc
-            if (desc.isNotBlank()) {
-                Spacer(Modifier.height(18.dp))
-                Text(desc, color = c.text2, fontSize = 20.sp, lineHeight = 34.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(660.dp))
-            }
-            Spacer(Modifier.height(34.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                ZxButton(hero.primary, Icons.Filled.PlayArrow, primary = true, onClick = hero.onPrimary, focusRequester = primaryFocus)
-                hero.onDetail?.let { ZxButton("详情", Icons.Outlined.Info, primary = false, onClick = it) }
-                ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = { app.toast("投屏（ZXYS Cast）在第四期上线") })
+                Spacer(Modifier.height(if (compact) 14.dp else 22.dp))
+                TvHomeRows(data, hot, Modifier.weight(1f).fillMaxWidth(), { focusHero = it }, ::heroOfContinue, ::heroOfItem)
             }
         }
         LaunchedEffect(Unit) { delay(150); runCatching { primaryFocus.requestFocus() } }
+    }
+}
 
-        // ---- 下方行：继续观看 / 热门 / 收藏 ----
+/** 0.2.8：TV 首页下方的行（继续观看 / 热门 / 收藏）。纵向一次对齐一整行；横向行看得见就不滚、要滚就留边。 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun TvHomeRows(
+    data: HomeData,
+    hot: List<VodItem>,
+    modifier: Modifier,
+    onHero: (Hero) -> Unit,
+    heroOfContinue: (ContinueEntry) -> Hero,
+    heroOfItem: (VodItem, String) -> Hero,
+) {
+    val app = LocalApp.current
+    val layout = LocalZxLayout.current
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    val rowSpec = rememberZxBringIntoView(120.dp)
+    // 卡片顶端到行顶端 ≈ 标题 32 + 间距 6 + 行内上边距 18；钉在 4dp，行标题始终露出
+    val colSpec = rememberZxBringIntoView(60.dp, pinTop = true)
+    @Composable
+    fun Section(title: String, sub: String = "", content: @Composable () -> Unit) {
+        Column {
+            SectionTitle(title, sub, Modifier.padding(start = 96.dp, bottom = 6.dp))
+            CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides rowSpec) { content() }
+        }
+    }
+    // 行内上下留 18dp：焦点放大 1.12 + 柔光不再被行的边界裁掉
+    val rowPad = PaddingValues(horizontal = 96.dp, vertical = 18.dp)
+    CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides colSpec) {
         LazyColumn(
-            Modifier.fillMaxWidth().align(Alignment.BottomStart).height(452.dp),
+            modifier.gentleWheel(list),
+            state = list,
+            flingBehavior = rememberZxFling(),
             contentPadding = PaddingValues(bottom = 60.dp),
-            verticalArrangement = Arrangement.spacedBy(36.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (data.cont.isNotEmpty()) item("cont") {
-                Column {
-                    SectionTitle("继续观看", modifier = Modifier.padding(start = 96.dp, bottom = 22.dp))
-                    LazyRow(contentPadding = PaddingValues(horizontal = 96.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                Section("继续观看", if (layout.isTvDevice) "" else "长按移除") {
+                    LazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                         itemsIndexed(data.cont, key = { i, e -> "$i:${e.p.key}" }) { _, e ->
                             WideCard(
                                 e.p.title, continueSub(e), e.pic, continueFraction(e), 340.dp,
                                 onClick = { openContinue(app, e, autoPlay = true) },
                                 onLongClick = { data.removeContinue(e) },
-                                onFocus = { focusHero = heroOfContinue(e) },
+                                onFocus = { onHero(heroOfContinue(e)) },
                             )
                         }
                     }
                 }
             }
             if (hot.isNotEmpty()) item("hot") {
-                Column {
-                    SectionTitle(
-                        "热门推荐", listOfNotNull(app.vod.current?.name, "点开聚合搜索").joinToString(" · "),
-                        Modifier.padding(start = 96.dp, bottom = 22.dp)
-                    )
-                    LazyRow(contentPadding = PaddingValues(horizontal = 96.dp), horizontalArrangement = Arrangement.spacedBy(30.dp)) {
+                Section("热门推荐", listOfNotNull(app.vod.current?.name, "点开聚合搜索").joinToString(" · ")) {
+                    LazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(30.dp)) {
                         itemsIndexed(hot, key = { i, it -> "$i:${it.id}" }) { _, it ->
                             PosterCard(
                                 it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
                                 it.pic, it.remarks, 208.dp,
                                 onClick = { openBySearch(app, it) },
-                                onFocus = { focusHero = heroOfItem(it, "焦点所在") },
+                                onFocus = { onHero(heroOfItem(it, "焦点所在")) },
                             )
                         }
                     }
                 }
             }
             if (data.favs.isNotEmpty()) item("fav") {
-                Column {
-                    SectionTitle("我的收藏", modifier = Modifier.padding(start = 96.dp, bottom = 22.dp))
-                    LazyRow(contentPadding = PaddingValues(horizontal = 96.dp), horizontalArrangement = Arrangement.spacedBy(30.dp)) {
+                Section("我的收藏") {
+                    LazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(30.dp)) {
                         itemsIndexed(data.favs, key = { i, f -> "$i:${f.sourceApi}:${f.vodId}" }) { _, f ->
                             PosterCard(
                                 f.title, app.sourceByApi(f.sourceApi)?.name.orEmpty(), f.pic, "", 208.dp,
                                 onClick = { openFavorite(app, f) },
                                 onFocus = {
-                                    focusHero = Hero(
-                                        "f:" + f.sourceApi + f.vodId, f.title, f.pic, "我的收藏", listOfNotNull(app.sourceByApi(f.sourceApi)?.name),
-                                        "", "", "播放", { openFavorite(app, f) }, null,
-                                        app.sourceByApi(f.sourceApi)?.takeIf { it.kind == "api" }?.let { it to f.vodId }
+                                    onHero(
+                                        Hero(
+                                            "f:" + f.sourceApi + f.vodId, f.title, f.pic, "我的收藏", listOfNotNull(app.sourceByApi(f.sourceApi)?.name),
+                                            "", "", "播放", { openFavorite(app, f) }, null,
+                                            app.sourceByApi(f.sourceApi)?.takeIf { it.kind == "api" }?.let { it to f.vodId }
+                                        )
                                     )
                                 },
                             )
@@ -272,8 +312,8 @@ fun TvHome() {
                     }
                 }
             }
-            item("hint") {
-                Row(Modifier.fillMaxWidth().padding(end = 96.dp), horizontalArrangement = Arrangement.End) {
+            if (layout.isTvDevice) item("hint") {
+                Row(Modifier.fillMaxWidth().padding(end = 96.dp, top = 8.dp), horizontalArrangement = Arrangement.End) {
                     Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                         KeyHint("OK", "播放")
                         KeyHint("长按", "移除继续观看")
@@ -301,9 +341,14 @@ fun PhoneHome() {
     val c = ZxTheme.colors
     val data = rememberHomeData()
     val hot = app.vod.homeItems
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-        item { PhoneHeader() }
-        item {
+    // 0.2.8：甩动初速打折封顶 + 滚轮一格一格平滑滚；每个 item 只有一个根（Column），横向行只认横向手势
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(
+        Modifier.fillMaxSize().gentleWheel(list), state = list, flingBehavior = rememberZxFling(),
+        contentPadding = PaddingValues(bottom = 110.dp)
+    ) {
+        item("header") { PhoneHeader() }
+        item("types") {
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 6.dp)) {
                 item { ZxChip("推荐", true, {}) }
                 itemsIndexed(app.vod.types.take(12)) { _, (id, name) ->
@@ -315,7 +360,7 @@ fun PhoneHome() {
         val banners: List<Triple<String, String, () -> Unit>> =
             data.cont.take(2).map { e -> Triple(e.p.title, e.pic, { openContinue(app, e, true) }) } +
                 hot.take(4 - data.cont.take(2).size).map { it -> Triple(it.name, it.pic, { openBySearch(app, it) }) }
-        if (banners.isNotEmpty()) item {
+        if (banners.isNotEmpty()) item("banner") {
             val pager = rememberPagerState { banners.size }
             Column(Modifier.padding(top = 10.dp)) {
                 HorizontalPager(pager, contentPadding = PaddingValues(horizontal = 20.dp), pageSpacing = 12.dp) { page ->
@@ -325,6 +370,7 @@ fun PhoneHome() {
                             .clip(RoundedCornerShape(26.dp)).background(Color(0xFF1A1C22))
                     ) {
                         ZxImage(pic, Modifier.fillMaxSize(), placeholderText = title)
+                        Box(Modifier.matchParentSize().glassRim(RoundedCornerShape(26.dp)))
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))))
                         Text(
                             title, color = c.text, fontSize = 30.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -350,31 +396,48 @@ fun PhoneHome() {
                 }
             }
         }
-        if (data.cont.isNotEmpty()) item {
-            SectionTitle("继续观看", modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 12.dp))
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                itemsIndexed(data.cont) { _, e ->
-                    WideCard(e.p.title, continueSub(e), e.pic, continueFraction(e), 168.dp, onClick = { openContinue(app, e, true) }, onLongClick = { data.removeContinue(e) })
+        if (data.cont.isNotEmpty()) item("cont") {
+            Column {
+                SectionTitle("继续观看", "长按移除", modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 4.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    flingBehavior = rememberZxFling()
+                ) {
+                    itemsIndexed(data.cont, key = { i, e -> "$i:${e.p.key}" }) { _, e ->
+                        WideCard(e.p.title, continueSub(e), e.pic, continueFraction(e), 176.dp, onClick = { openContinue(app, e, true) }, onLongClick = { data.removeContinue(e) })
+                    }
                 }
             }
         }
-        if (data.favs.isNotEmpty()) item {
-            SectionTitle("我的收藏", modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 12.dp))
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                itemsIndexed(data.favs) { _, f ->
-                    PosterCard(f.title, "", f.pic, "", 112.dp, onClick = { openFavorite(app, f) })
+        if (data.favs.isNotEmpty()) item("favs") {
+            Column {
+                SectionTitle("我的收藏", modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    flingBehavior = rememberZxFling()
+                ) {
+                    itemsIndexed(data.favs, key = { i, f -> "$i:${f.sourceApi}:${f.vodId}" }) { _, f ->
+                        PosterCard(f.title, "", f.pic, "", 112.dp, onClick = { openFavorite(app, f) })
+                    }
                 }
             }
         }
         if (hot.isNotEmpty()) {
-            item {
+            item("hotTitle") {
                 SectionTitle(
-                    "热门推荐", app.vod.current?.name.orEmpty(), Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 12.dp),
-                    trailing = { Text("更多", color = c.text3, fontSize = 14.sp, modifier = Modifier.zxFocusable(RoundedCornerShape(8.dp), { app.tab = HomeTab.Vod }, glow = false)) }
+                    "热门推荐", app.vod.current?.name.orEmpty(), Modifier.padding(start = 20.dp, end = 12.dp, top = 20.dp, bottom = 4.dp),
+                    // 0.2.8：「更多」以前只有字那么大（~20dp），加大到 44dp 触控区
+                    trailing = {
+                        Text(
+                            "更多 ›", color = c.text2, fontSize = 14.sp,
+                            modifier = Modifier.zxFocusable(RoundedCornerShape(50), { app.tab = HomeTab.Vod }, glow = false)
+                                .heightIn(min = 44.dp).wrapContentHeight().padding(horizontal = 12.dp)
+                        )
+                    }
                 )
             }
             val rows = hot.chunked(3)
-            items(rows.size) { r ->
+            items(rows.size, key = { "hot$it" }) { r ->
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     rows[r].forEach { it ->
                         PosterCard(
@@ -385,7 +448,7 @@ fun PhoneHome() {
                     repeat(3 - rows[r].size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-        } else if (data.cont.isEmpty()) item {
+        } else if (data.cont.isEmpty()) item("empty") {
             Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (app.vod.homeLoading) Loading(text = "正在加载…") else {
                     EmptyHint("还没有片源", detail = "先导入一份配置（点播源 / 直播订阅）")

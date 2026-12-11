@@ -67,22 +67,27 @@ private fun TvShell() {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Logo(big = true)
-            Spacer(Modifier.width(52.dp))
-            tabs.forEach { t ->
-                val sel = app.tab == t
-                val shape = RoundedCornerShape(50)
-                Text(
-                    t.label,
-                    color = if (sel) c.text else c.text2,
-                    fontSize = 22.sp,
-                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier
-                        .padding(end = 14.dp)
-                        .zxFocusable(shape, { app.tab = t }, BUTTON_FOCUS_SCALE, glow = false)
-                        .clip(shape)
-                        .background(if (sel) c.surface2 else Color.Transparent)
-                        .padding(horizontal = 24.dp, vertical = 10.dp)
-                )
+            Spacer(Modifier.width(44.dp))
+            // 0.2.8：导航放进一条液态玻璃胶囊（压在大图上也读得清）
+            Row(
+                Modifier.liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEach { t ->
+                    val sel = app.tab == t
+                    val shape = RoundedCornerShape(50)
+                    Text(
+                        t.label,
+                        color = if (sel) c.bg else c.text2,
+                        fontSize = 22.sp,
+                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier
+                            .zxFocusable(shape, { app.tab = t }, BUTTON_FOCUS_SCALE, glow = false)
+                            .then(if (sel) Modifier.glassSelected(shape, c.text) else Modifier.clip(shape))
+                            .padding(horizontal = 26.dp, vertical = 10.dp)
+                    )
+                }
             }
             Spacer(Modifier.weight(1f))
             IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
@@ -127,16 +132,19 @@ private fun PhoneBottomBar(modifier: Modifier) {
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .fillMaxWidth()
-            .glass(RoundedCornerShape(32.dp), 0.86f)
-            .padding(vertical = 8.dp),
+            .liquidGlass(RoundedCornerShape(32.dp), GlassLevel.Thick, 0.94f)
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
         items.forEach { (t, icon) ->
             val sel = app.tab == t
             val fg = if (sel) c.accent else c.text2
+            // 0.2.8：整格可点（以前只有图标+字那一小块），最小 52dp 高
             Column(
-                Modifier.weight(1f).clickable(remember { MutableInteractionSource() }, null) { app.tab = t },
-                horizontalAlignment = Alignment.CenterHorizontally
+                Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(24.dp))
+                    .clickable(remember { MutableInteractionSource() }, null) { app.tab = t },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
                 Icon(icon, null, tint = fg, modifier = Modifier.size(24.dp))
                 Text(t.label, color = fg, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))

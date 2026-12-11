@@ -114,6 +114,8 @@ fun PosterCard(
                 .background(Color(0xFF1A1C22)),
         ) {
             ZxImage(pic, Modifier.fillMaxSize(), placeholderText = title, alpha = if (dimmed) 0.45f else 1f)
+            // 0.2.8：卡片统一玻璃边（只画边，不盖图）
+            Box(Modifier.matchParentSize().glassRim(shape))
             if (badge.isNotBlank()) GlassBadge(badge, Modifier.align(Alignment.TopStart).padding(if (tv) 9.dp else 7.dp))
         }
         Spacer(Modifier.height(if (tv) 14.dp else 8.dp))
@@ -163,15 +165,16 @@ fun WideCard(
                 .background(Color(0xFF1A1C22)),
         ) {
             ZxImage(pic, Modifier.fillMaxSize(), placeholderText = title)
+            Box(Modifier.matchParentSize().glassRim(shape))
+            // 0.2.8：进度条压在图底部（以前在片名下面单独一行，卡片偏高、TV 下一行容易被挤出可视区）
+            GoldProgress(progress, Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = if (tv) 12.dp else 8.dp, vertical = if (tv) 10.dp else 7.dp), height = if (tv) 5.dp else 3.dp)
         }
-        Spacer(Modifier.height(if (tv) 16.dp else 10.dp))
+        Spacer(Modifier.height(if (tv) 14.dp else 8.dp))
         Text(
             title, fontSize = if (tv) 19.sp else 15.sp, fontWeight = FontWeight.Bold,
             color = if (lit) c.accent2 else c.text, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
-        Text(subtitle, fontSize = if (tv) 14.sp else 12.sp, color = c.text3, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
-        Spacer(Modifier.height(if (tv) 12.dp else 8.dp))
-        GoldProgress(progress, Modifier.fillMaxWidth())
+        if (subtitle.isNotBlank()) Text(subtitle, fontSize = if (tv) 14.sp else 12.sp, color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -182,9 +185,7 @@ fun GlassBadge(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
         modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.58f))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+            .liquidGlass(RoundedCornerShape(6.dp), GlassLevel.Thick, 0.78f)
             .padding(horizontal = 7.dp, vertical = 2.dp),
         fontSize = if (tv) 12.sp else 10.sp,
         fontWeight = FontWeight.Bold,
@@ -216,15 +217,16 @@ fun ZxButton(
             .clip(shape)
             .then(
                 if (primary) Modifier.background(c.accentGradient)
-                else Modifier.background(c.surface2).border(1.dp, c.line, shape)
+                else Modifier.liquidGlass(shape, GlassLevel.Regular)
             )
-            .padding(horizontal = if (big) 36.dp else 20.dp, vertical = if (big) 17.dp else 10.dp),
+            .then(if (big) Modifier else Modifier.heightIn(min = 44.dp))
+            .padding(horizontal = if (big) 36.dp else 20.dp, vertical = if (big) 17.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (big) 12.dp else 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (big) 12.dp else 8.dp, Alignment.CenterHorizontally),
     ) {
         val fg = if (primary) c.accentInk else c.text
         icon?.let { Icon(it, null, tint = fg, modifier = Modifier.size(if (big) 24.dp else 18.dp)) }
-        Text(text, color = fg, fontSize = if (big) 22.sp else 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(text, color = fg, fontSize = if (big) 22.sp else 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
     }
 }
 
@@ -249,10 +251,11 @@ fun ZxChip(
             .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester, onHighlight = onFocus)
             .clip(shape)
             .then(
-                if (selected) Modifier.background(c.text)
-                else Modifier.background(c.surface).border(1.dp, c.line, shape)
+                if (selected) Modifier.glassSelected(shape, c.text)
+                else Modifier.liquidGlass(shape, GlassLevel.Clear)
             )
-            .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 11.dp else 7.dp),
+            .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp))
+            .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 11.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -279,7 +282,7 @@ fun IconCircle(
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = if (LocalZxLayout.current.tv) 56.dp else 40.dp,
+    size: Dp = if (LocalZxLayout.current.tv) 56.dp else 44.dp,
     focusRequester: FocusRequester? = null,
 ) {
     val c = ZxTheme.colors
@@ -287,9 +290,7 @@ fun IconCircle(
         modifier
             .size(size)
             .zxFocusable(CircleShape, onClick, BUTTON_FOCUS_SCALE, focusRequester)
-            .clip(CircleShape)
-            .background(Color(0xFF14161E).copy(alpha = 0.62f))
-            .border(1.dp, c.line, CircleShape),
+            .liquidGlass(CircleShape, GlassLevel.Regular),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, null, tint = c.text, modifier = Modifier.size(size * 0.42f))
@@ -325,9 +326,6 @@ fun SectionTitle(title: String, sub: String = "", modifier: Modifier = Modifier,
     }
 }
 
-/** 毛玻璃面板（Compose 无真模糊：深色半透 + 细描边）。 */
-fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), alpha: Float = 0.72f): Modifier =
-    this.clip(shape).background(Color(0xFF14161E).copy(alpha = alpha)).border(1.dp, Color.White.copy(alpha = 0.10f), shape)
 
 @Composable
 fun Loading(modifier: Modifier = Modifier, text: String = "") {
@@ -355,7 +353,7 @@ fun TopPill(text: String?, modifier: Modifier = Modifier, icon: ImageVector? = n
     val tv = LocalZxLayout.current.tv
     AnimatedVisibility(text != null, modifier, enter = fadeIn(), exit = fadeOut()) {
         Row(
-            Modifier.glass(RoundedCornerShape(50), 0.82f).padding(horizontal = if (tv) 24.dp else 16.dp, vertical = if (tv) 12.dp else 8.dp),
+            Modifier.liquidGlass(RoundedCornerShape(50), GlassLevel.Thick).padding(horizontal = if (tv) 24.dp else 16.dp, vertical = if (tv) 12.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -371,7 +369,7 @@ fun KeyHint(key: String, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             key, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.surface2).border(1.dp, c.line, RoundedCornerShape(6.dp))
+            modifier = Modifier.liquidGlass(RoundedCornerShape(6.dp), GlassLevel.Clear)
                 .padding(horizontal = 9.dp, vertical = 3.dp)
         )
         Text(label, color = c.text3, fontSize = 15.sp)
