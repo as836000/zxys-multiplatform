@@ -38,10 +38,10 @@ actual fun decodeWithCharset(bytes: ByteArray, charset: String): String? {
     if (bytes.isEmpty()) return ""
     return try {
         val enc = platform.CoreFoundation.CFStringConvertEncodingToNSStringEncoding(cf)
-        val data = bytes.usePinned { pinned ->
-            platform.Foundation.NSData.dataWithBytes(pinned.addressOf(0), bytes.size.toULong())
-        }
-        val ns = NSString.create(data = data, encoding = enc) ?: return null
+        // NSString(bytes:length:encoding:)（create 是 Foundation 分类方法的 Kotlin 写法，import platform.Foundation.create）
+        val ns: NSString = bytes.usePinned { pinned: kotlinx.cinterop.Pinned<ByteArray> ->
+            NSString.create(bytes = pinned.addressOf(0), length = bytes.size.toULong(), encoding = enc)
+        } ?: return null
         ns.toString()
     } catch (_: Throwable) {
         null
