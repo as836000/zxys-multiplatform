@@ -2,18 +2,26 @@ name: iosApp
 options:
   bundleIdPrefix: com.linas.tvplayer
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "16.0"
   createIntermediateGroups: true
+packages:
+  # 3期：iOS 播放内核 = MPVKit（同旧 iOS 项目；CI 先从 R2 镜像预下载 38 个二进制包，见 scripts/spm-artifact-urls.txt）
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit.git
+    version: 1.1.0-n9.0.2
 settings:
   base:
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "11"
 targets:
   iosApp:
     type: application
     platform: iOS
     sources:
       - path: iosApp
+    dependencies:
+      - package: MPVKit
+        product: MPVKit
     info:
       path: iosApp/Info.plist
       properties:

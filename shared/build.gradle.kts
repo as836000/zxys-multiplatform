@@ -79,6 +79,8 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.ktor.client.okhttp)
                 implementation(libs.zxing.core)
+                // 3期：桌面播放内核 vlcj 4.8（配 VLC 3.0.x，运行库随安装包带）
+                implementation(libs.vlcj)
             }
         }
         iosMain.dependencies {

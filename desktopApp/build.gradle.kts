@@ -1,4 +1,5 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
@@ -12,6 +13,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 dependencies {
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
+    implementation(libs.vlcj)
 }
 
 compose.desktop {
@@ -20,8 +22,13 @@ compose.desktop {
         nativeDistributions {
             // Windows：createDistributable 出带 JRE 的文件夹，CI 里压成 zip；macOS：dmg
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
+            // 3期：libVLC 随包带（CI 下载到 resources/windows/vlc、resources/macos/vlc，不进仓库），
+            // 运行时在 compose.application.resources.dir/vlc 下找（VlcjRuntime）
+            appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
+            // jlink 精简 JRE：GBK 解码要 jdk.charsets，HTTPS 的 EC 证书要 jdk.crypto.ec
+            modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec")
             packageName = "ZXYS"
-            packageVersion = "1.0.0" // dmg/msi 要求 MAJOR>0 的三段版本号
+            packageVersion = "1.3.0" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.3.0）
             description = "ZXYS 影视播放器（统一版骨架）"
             vendor = "linas"
             macOS {
@@ -33,6 +40,20 @@ compose.desktop {
             }
         }
     }
+}
+
+// 3期 headless 冒烟：gradle :desktopApp:smoke -PsmokeUrl=<流地址> [-PsmokeLive=true] [-PvlcDir=<libvlc 目录>]
+tasks.register<JavaExec>("smoke") {
+    mainClass.set("com.linas.zxys.desktop.SmokeKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    args(
+        (project.findProperty("smokeUrl") ?: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8").toString(),
+        (project.findProperty("smokeLive") ?: "false").toString(),
+        (project.findProperty("smokeHeaders") ?: "false").toString()
+    )
+    jvmArgs("-Djava.awt.headless=true")
+    project.findProperty("vlcDir")?.let { systemProperty("zxys.vlc.dir", it.toString()); environment("LD_LIBRARY_PATH", it.toString()) }
+    isIgnoreExitValue = true
 }
 
 // headless 截图（沙箱核对用）：gradle :desktopApp:shots -PshotsDir=<输出目录> -PmockImg=<效果图素材目录>
@@ -53,4 +74,58 @@ tasks.register<JavaExec>("repro") {
     args((project.findProperty("reproCfg") ?: "cfg.json").toString(), (project.findProperty("reproOut") ?: "repro").toString())
     jvmArgs("-Djava.awt.headless=true", "-Xmx900m")
     project.findProperty("reproTabs")?.let { systemProperty("repro.tabs", it.toString()) }
+}
+
+// 3期：Windows 绿色版在沙箱（Linux）本地打 → 这里出「Windows x64 uber jar」（skiko 换成 windows-x64 运行库），
+// JRE / VLC / 启动器由 scripts/pack-windows.sh 组装成 ZXYS-Next-<版本>-windows.zip。
+// gradle :desktopApp:winUberJar → desktopApp/build/win/ZXYS.jar
+val winRuntime: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    extendsFrom(configurations.implementation.get(), configurations.runtimeOnly.get())
+    val src = configurations.runtimeClasspath.get().attributes
+    attributes {
+        src.keySet().forEach { k ->
+            @Suppress("UNCHECKED_CAST")
+            attribute(k as Attribute<Any>, src.getAttribute(k)!!)
+        }
+    }
+}
+dependencies {
+    winRuntime(compose.desktop.windows_x64)
+}
+
+tasks.register<Jar>("winUberJar") {
+    group = "distribution"
+    description = "Windows x64 uber jar（JRE/VLC 另外组装）"
+    dependsOn(tasks.named("jar"))
+    archiveFileName.set("ZXYS.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("win"))
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    isZip64 = true
+    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.3.0") }
+    val svcDir = layout.buildDirectory.dir("win-services")
+    // 只要 Windows 的 skiko 原生库（宿主 linux/mac 的那份排除掉）
+    fun keep(f: File) = !(f.name.startsWith("skiko-awt-runtime-") && !f.name.contains("windows"))
+    val jars = winRuntime.incoming.artifactView { }.files
+    inputs.files(jars)
+    from(tasks.named<Jar>("jar").map { zipTree(it.archiveFile) })
+    from(svcDir)
+    from(provider { jars.files.filter { f: File -> keep(f) }.map { f: File -> if (f.isDirectory) f else zipTree(f) } }) {
+        exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/*.EC", "META-INF/INDEX.LIST", "META-INF/services/**", "module-info.class", "META-INF/versions/*/module-info.class")
+    }
+    // META-INF/services 合并（协程 Swing 主调度器、ktor 引擎等靠它；EXCLUDE 会丢条目）
+    doFirst {
+        val out = svcDir.get().asFile.resolve("META-INF/services")
+        out.deleteRecursively(); out.mkdirs()
+        val merged = LinkedHashMap<String, LinkedHashSet<String>>()
+        fun add(name: String, text: String) { merged.getOrPut(name) { LinkedHashSet() }.addAll(text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }) }
+        jars.files.filter { keep(it) && it.isFile && it.name.endsWith(".jar") }.forEach { f ->
+            ZipFile(f).use { z ->
+                z.entries().asSequence().filter { !it.isDirectory && it.name.startsWith("META-INF/services/") && it.name.count { c -> c == '/' } == 2 }
+                    .forEach { e -> add(e.name.removePrefix("META-INF/services/"), z.getInputStream(e).readBytes().decodeToString()) }
+            }
+        }
+        merged.forEach { (k, v) -> out.resolve(k).writeText(v.joinToString("\n", postfix = "\n")) }
+    }
 }

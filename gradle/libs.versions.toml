@@ -13,6 +13,7 @@ libvlc = "3.6.0"
 okhttp = "4.12.0"
 chaquopy = "15.0.1"
 coil = "3.0.4"
+vlcj = "4.8.3"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
@@ -42,6 +43,7 @@ sardine-android = { module = "com.github.thegrizzlylabs:Sardine-Android", versio
 
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-network-ktor3 = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
+vlcj = { module = "uk.co.caprica:vlcj", version.ref = "vlcj" }
 zxing-core = { module = "com.google.zxing:core", version = "3.5.3" }
 
 [plugins]

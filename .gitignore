@@ -16,3 +16,6 @@ keystore.properties
 *.keypass
 signing/
 secrets.properties
+
+# 3期：CI 下载的 libVLC 运行库（随安装包带，不进仓库）
+desktopApp/resources/*/vlc/

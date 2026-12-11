@@ -1,7 +1,38 @@
 package com.linas.zxys
 
 import androidx.compose.ui.window.ComposeUIViewController
+import com.linas.zxys.platform.AppLifecycle
+import com.linas.zxys.platform.DeviceControls
+import com.linas.zxys.platform.IosPlayers
+import com.linas.zxys.platform.NativeVideoPlayerFactory
+import com.linas.zxys.platform.PlayerEngines
+import com.linas.zxys.platform.createIosEngine
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
+import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
+import platform.UIKit.UIApplicationWillEnterForegroundNotification
+import platform.UIKit.UIScreen
 import platform.UIKit.UIViewController
 
-/** Swift 侧调用：MainViewControllerKt.MainViewController() */
-fun MainViewController(): UIViewController = ComposeUIViewController { App(isTv = false) }
+private var lifecycleHooked = false
+
+/**
+ * Swift 侧调用：`MainViewControllerKt.MainViewController(factory: MPVPlayerFactory())`。
+ * 3期：注入 MPV 播放器工厂、前后台（进后台 → 播放页存断点并停流，回前台从原进度重起）、常亮、亮度。
+ */
+fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
+    IosPlayers.nativeFactory = factory
+    PlayerEngines.factory = { live -> createIosEngine(live) }
+    DeviceControls.keepScreenOn = { on -> UIApplication.sharedApplication.idleTimerDisabled = on }
+    DeviceControls.getBrightness = { UIScreen.mainScreen.brightness.toFloat() }
+    DeviceControls.setBrightness = { v -> UIScreen.mainScreen.brightness = v.coerceIn(0f, 1f).toDouble() }
+    if (!lifecycleHooked) {
+        lifecycleHooked = true
+        val nc = NSNotificationCenter.defaultCenter
+        val q = NSOperationQueue.mainQueue
+        nc.addObserverForName(UIApplicationDidEnterBackgroundNotification, null, q) { _ -> AppLifecycle.foreground.value = false }
+        nc.addObserverForName(UIApplicationWillEnterForegroundNotification, null, q) { _ -> AppLifecycle.foreground.value = true }
+    }
+    return ComposeUIViewController { App(isTv = false) }
+}

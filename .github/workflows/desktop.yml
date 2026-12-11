@@ -1,45 +1,15 @@
 name: desktop
 
-# 额度紧：只手动触发；可只选 Windows 或只选 macOS
+# 额度紧：只手动触发。3期起只打 macOS（Intel dmg）；Windows 绿色版在沙箱本地用 scripts/pack-windows.sh 打。
 on:
   workflow_dispatch:
     inputs:
-      target:
-        description: "打哪个平台"
-        type: choice
-        default: both
-        options: [both, windows, macos]
+      vlc_version:
+        description: "随包带的 VLC 版本（3.0.x）"
+        default: "3.0.24"
 
 jobs:
-  windows:
-    if: ${{ inputs.target == 'both' || inputs.target == 'windows' }}
-    runs-on: windows-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: createDistributable（带 JRE 的绿色版文件夹）
-        run: ./gradlew :desktopApp:createDistributable --no-daemon --console=plain
-      - name: Zip
-        shell: pwsh
-        run: |
-          $src = "desktopApp/build/compose/binaries/main/app/ZXYS"
-          Compress-Archive -Path $src -DestinationPath "ZXYS-windows-x64.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zxys-windows-x64
-          path: ZXYS-windows-x64.zip
-          retention-days: 14
-
   macos-intel:
-    if: ${{ inputs.target == 'both' || inputs.target == 'macos' }}
     # 方案原定 macos-13；GitHub 已下线 macos-13 镜像，改用 Intel 的 macos-15-intel。
     # 如需换回/换别的，在仓库 Variables 里设置 MAC_INTEL_RUNNER。
     runs-on: ${{ vars.MAC_INTEL_RUNNER || 'macos-15-intel' }}
@@ -53,6 +23,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Check arch
         run: uname -m
+      - name: 带上 libVLC（官方 VLC Intel dmg → resources/macos/vlc/{lib,plugins}）
+        env:
+          VLC_VER: ${{ inputs.vlc_version || '3.0.24' }}
+        run: |
+          set -e
+          curl -fL --retry 3 --retry-all-errors -o vlc.dmg "https://download.videolan.org/pub/videolan/vlc/$VLC_VER/macosx/vlc-$VLC_VER-intel64.dmg"
+          MNT=$(hdiutil attach -nobrowse -readonly vlc.dmg | grep -o '/Volumes/.*' | head -1)
+          SRC="$MNT/VLC.app/Contents/MacOS"
+          DST=desktopApp/resources/macos/vlc
+          mkdir -p "$DST/lib"
+          cp -a "$SRC/lib/libvlc.dylib" "$SRC/lib/libvlccore.dylib" "$DST/lib/" || cp -a "$SRC"/lib/libvlc*.dylib "$DST/lib/"
+          cp -a "$SRC/plugins" "$DST/plugins"
+          hdiutil detach "$MNT" || true
+          P=$DST/plugins
+          # 瘦身（同 Windows 裁剪表的思路）：界面/转码输出/可视化等用不上
+          rm -rf "$P"/libmacosx_plugin.dylib "$P"/libstream_out_* "$P"/libmux_* "$P"/libgoom_plugin.dylib "$P"/libprojectm_plugin.dylib "$P"/libglspectrum_plugin.dylib "$P"/libvisual_plugin.dylib "$P"/liblua_plugin.dylib
+          rm -f "$P/plugins.dat"
+          ls "$DST/lib"; du -sh "$DST"
+          test -f "$P/libvmem_plugin.dylib" || { echo "缺 libvmem（vlcj 回调画面要它）"; exit 1; }
       - name: packageDmg（未签名，x86_64）
         run: |
           chmod +x gradlew

@@ -5,8 +5,14 @@ import platform.UIKit.UIDevice
 
 actual fun platformName(): String = "iOS ${UIDevice.currentDevice.systemVersion}"
 
-/** TODO(第三期)：MPVKit，由 Swift 包一层注入。 */
-actual fun createPlayerEngine(): PlayerEngine = StubPlayerEngine("MPVKit（iOS，待接入）")
+/** 3期：MPVKit，由 Swift 包一层注入（IosPlayers.nativeFactory）；没注入 / MPV 起不来时占位。 */
+actual fun createPlayerEngine(): PlayerEngine = createIosEngine(live = false)
+
+fun createIosEngine(live: Boolean): PlayerEngine {
+    val native = try { IosPlayers.nativeFactory?.create(live) } catch (_: Throwable) { null }
+        ?: return StubPlayerEngine("MPV 不可用")
+    return com.linas.zxys.engine.MpvPlayerEngine(native, live)
+}
 
 /** jar/py 源：2a 返回「仅安卓可用」（第四期接电视当引擎 / SpiderBridgeClient）。 */
 actual fun createSpiderEngine(): SpiderEngine = UnsupportedSpiderEngine("仅安卓可用")

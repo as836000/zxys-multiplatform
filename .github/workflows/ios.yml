@@ -25,6 +25,44 @@ jobs:
       - name: Generate Xcode project
         working-directory: iosApp
         run: xcodegen generate
+      - name: Pre-download MPVKit binary artifacts（R2 镜像，同旧 iOS 项目）
+        # 旧 iOS 项目 2026-11-08/09 实证：runner 上 SwiftPM 直接从 GitHub release 下 MPVKit 的 38 个 xcframework 会断/504，
+        # 预先从 R2 镜像下好、按 GitHub 原地址派生的文件名放进 SwiftPM artifacts 缓存，SPM 校验 checksum 后直接命中。
+        run: |
+          mkdir -p ~/Library/Caches/org.swift.swiftpm/artifacts
+          python3 - <<'EOF'
+          import os, re, subprocess, sys
+          from concurrent.futures import ThreadPoolExecutor
+          cache = os.path.expanduser("~/Library/Caches/org.swift.swiftpm/artifacts")
+          pairs = [l.split() for l in open("scripts/spm-artifact-urls.txt") if l.strip() and not l.startswith("#")]
+          def fetch(pair):
+              dl_url, gh_url = pair
+              dest = os.path.join(cache, re.sub(r"[^A-Za-z0-9]", "_", gh_url))
+              if os.path.exists(dest):
+                  os.remove(dest)
+              r = subprocess.run(["curl", "-sL", "--retry", "3", "--retry-all-errors", "--retry-delay", "3",
+                                  "--fail", "--max-time", "240", dl_url, "-o", dest])
+              ok = r.returncode == 0 and os.path.exists(dest) and os.path.getsize(dest) > 0
+              print(("ok " if ok else "FAILED ") + dl_url)
+              return ok
+          with ThreadPoolExecutor(max_workers=8) as ex:
+              res = list(ex.map(fetch, pairs))
+          bad = res.count(False)
+          print(f"{len(pairs) - bad}/{len(pairs)} artifacts ready")
+          sys.exit(1 if bad else 0)
+          EOF
+      - name: Resolve Swift packages（失败只清本次新写的半截文件再试，最多 3 次）
+        working-directory: iosApp
+        run: |
+          for i in 1 2 3; do
+            touch /tmp/resolve_marker
+            if xcodebuild -project iosApp.xcodeproj -scheme iosApp -destination 'generic/platform=iOS' -resolvePackageDependencies; then
+              echo "resolved on attempt $i"; exit 0
+            fi
+            find ~/Library/Caches/org.swift.swiftpm/artifacts -type f -newer /tmp/resolve_marker -delete
+            sleep 10
+          done
+          exit 1
       - name: Prebuild Kotlin framework（提前编好，xcodebuild 阶段走缓存）
         run: |
           chmod +x gradlew

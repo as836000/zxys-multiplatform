@@ -6,11 +6,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /**
  * 2b：平台在启动时注入的小能力（不走 expect/actual，iOS 侧不用跟着改；没注入时界面自动降级）。
  * - 安卓：ZxysAndroid.init 注入播放器工厂 / 扫码推送；MainActivity 注入亮度、音量、常亮、前后台。
- * - 桌面：desktopApp Main 注入扫码推送；其余为空。
+ * - 桌面：ZxysDesktop.init 注入 vlcj 播放器工厂 / 扫码推送 / 音量；desktopApp Main 注入全屏。
+ * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.2.8"
-    const val VERSION_CODE = 10
+    const val VERSION_NAME = "0.3.0"
+    const val VERSION_CODE = 11
 }
 
 /** 播放器工厂：live=true 用直播档（安卓 VlcProfile.LIVE）。没注入就用 [createPlayerEngine]。 */
@@ -28,6 +29,8 @@ object DeviceControls {
     var keepScreenOn: ((Boolean) -> Unit)? = null
     /** 播放页全屏：手机横屏 + 隐藏系统栏；退出播放页恢复。 */
     var fullscreen: ((Boolean) -> Unit)? = null
+    /** 3期：桌面播放页 F / F11 / 「全屏」胶囊切换窗口全屏（安卓/iOS 不注入，胶囊不显示）。 */
+    var toggleFullscreen: (() -> Unit)? = null
 }
 
 /** 前后台（安卓 onStart/onStop 写）：播放页进后台存断点+停流，回前台从原进度重起（旧版审查第 1 条）。 */

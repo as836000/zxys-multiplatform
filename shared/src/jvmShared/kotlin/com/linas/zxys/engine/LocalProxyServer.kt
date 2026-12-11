@@ -1,6 +1,6 @@
 package com.linas.zxys.engine
 
-import android.util.Log
+
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -16,6 +16,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
+ * 3期：从 androidMain 挪到 jvmShared（安卓 jar 代理 + 桌面请求头代理共用；日志走 jvmLog）。
  * fix11：TVBox / OK影视（FongMi）宿主同款的本地代理服务（127.0.0.1:9978 起）。
  *
  * 根因：fty.json 的 csp_T4Guard 等 Guard 爬虫 playerContent 回的是
@@ -85,13 +86,13 @@ object LocalProxyServer {
                 server = ss
                 port = p
                 Thread({ acceptLoop(ss) }, "local-proxy-accept").apply { isDaemon = true }.start()
-                Log.i(TAG, "本地代理已启动：http://127.0.0.1:$p")
+                jvmLog(TAG, "本地代理已启动：http://127.0.0.1:$p")
                 return p
             } catch (e: Exception) {
                 // 端口被占（比如装了 OK影视且它正在跑）：换下一个。
             }
         }
-        Log.w(TAG, "本地代理起不来：$FIRST_PORT..$LAST_PORT 都被占用")
+        jvmLog(TAG, "本地代理起不来：$FIRST_PORT..$LAST_PORT 都被占用")
         port = -1
         return -1
     }
@@ -196,7 +197,7 @@ object LocalProxyServer {
                         f.get(HANDLER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     } catch (e: java.util.concurrent.TimeoutException) {
                         f.cancel(true)
-                        Log.w(TAG, "proxy 调用超时")
+                        jvmLog(TAG, "proxy 调用超时")
                         ProxyHttp.writeSimple(out, 504, "text/plain; charset=utf-8", "proxy timeout", isHead)
                         return
                     } catch (e: java.util.concurrent.ExecutionException) {
@@ -204,7 +205,7 @@ object LocalProxyServer {
                     }
                 }
             } catch (e: Throwable) {
-                Log.w(TAG, "proxy 调用失败：$e")
+                jvmLog(TAG, "proxy 调用失败：$e")
                 ProxyHttp.writeSimple(out, 500, "text/plain; charset=utf-8", "proxy error: ${e.javaClass.simpleName}", isHead)
                 return
             }
@@ -215,7 +216,7 @@ object LocalProxyServer {
             val watch = ProxyHttp.Watch()
             val task = watchdog.scheduleWithFixedDelay({
                 if (watch.isStuck(UPSTREAM_IDLE_MS)) {
-                    Log.w(TAG, "上游 ${UPSTREAM_IDLE_MS / 1000} 秒没数据，断开让播放器重连")
+                    jvmLog(TAG, "上游 ${UPSTREAM_IDLE_MS / 1000} 秒没数据，断开让播放器重连")
                     watch.abort()
                     closeQuietly(socket)
                 }

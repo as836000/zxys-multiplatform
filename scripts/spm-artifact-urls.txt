@@ -1,0 +1,46 @@
+# SwiftPM 二进制包直链清单（MPVKit 1.1.0-n9.0.2 及其依赖的 38 个 xcframework）
+# 每行两列：R2 下载地址 + GitHub 原地址。
+# 2026-11-09 实证：runner 上 SwiftPM 下载这些包会断、重试撞半截文件而失败；
+# GitHub release 下载服务对 runner 阵发性 504，38 个包已镜像到主号 R2（mpvkit-mirror，r2.dev 公开域名），构建改从镜像下。
+# 关键：SPM 的 artifacts 缓存按各包 manifest 里的 GitHub 原地址派生文件名（非字母数字全换下划线），
+# 预下载必须按原地址命名落盘，SPM 才能命中缓存、完全不走 GitHub；按 R2 地址命名则命中不了，
+# 等于没镜像（2026-11-09 run 42566265352 就是这么栽在第 8 步的）。
+# 升 MPVKit 版本时，从失败日志里 grep -o 出新清单同步更新这里，并同步更新 R2 镜像里的包。
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavcodec-GPL.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavcodec-GPL.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavcodec.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavcodec.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavdevice-GPL.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavdevice-GPL.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavdevice.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavdevice.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavfilter-GPL.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavfilter-GPL.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavfilter.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavfilter.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavformat-GPL.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavformat-GPL.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavformat.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavformat.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavutil-GPL.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavutil-GPL.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libavutil.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavutil.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libmpv-GPL.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libmpv-GPL.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libmpv.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libmpv.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libswresample-GPL.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libswresample-GPL.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libswresample.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libswresample.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libswscale-GPL.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libswscale-GPL.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libswscale.xcframework.zip https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libswscale.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/gmp.xcframework.zip https://github.com/mpvkit/gnutls-build/releases/download/3.8.11/gmp.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/gnutls.xcframework.zip https://github.com/mpvkit/gnutls-build/releases/download/3.8.11/gnutls.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/hogweed.xcframework.zip https://github.com/mpvkit/gnutls-build/releases/download/3.8.11/hogweed.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/nettle.xcframework.zip https://github.com/mpvkit/gnutls-build/releases/download/3.8.11/nettle.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/lcms2.xcframework.zip https://github.com/mpvkit/lcms2-build/releases/download/2.17.0/lcms2.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libass.xcframework.zip https://github.com/mpvkit/libass-build/releases/download/0.17.5/Libass.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libfreetype.xcframework.zip https://github.com/mpvkit/libass-build/releases/download/0.17.5/Libfreetype.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libfribidi.xcframework.zip https://github.com/mpvkit/libass-build/releases/download/0.17.5/Libfribidi.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libharfbuzz.xcframework.zip https://github.com/mpvkit/libass-build/releases/download/0.17.5/Libharfbuzz.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libunibreak.xcframework.zip https://github.com/mpvkit/libass-build/releases/download/0.17.5/Libunibreak.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libbluray.xcframework.zip https://github.com/mpvkit/libbluray-build/releases/download/1.4.0/Libbluray.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libdav1d.xcframework.zip https://github.com/mpvkit/libdav1d-build/releases/download/1.5.3/Libdav1d.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libdovi.xcframework.zip https://github.com/mpvkit/libdovi-build/releases/download/3.3.2/Libdovi.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libluajit.xcframework.zip https://github.com/mpvkit/libluajit-build/releases/download/2.1.0-fix/Libluajit.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libplacebo.xcframework.zip https://github.com/mpvkit/libplacebo-build/releases/download/7.360.1/Libplacebo.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libshaderc_combined.xcframework.zip https://github.com/mpvkit/libshaderc-build/releases/download/2025.5.0/Libshaderc_combined.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libsmbclient.xcframework.zip https://github.com/mpvkit/libsmbclient-build/releases/download/4.15.13-2512/Libsmbclient.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libuavs3d.xcframework.zip https://github.com/mpvkit/libuavs3d-build/releases/download/1.2.1-fix/Libuavs3d.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libuchardet.xcframework.zip https://github.com/mpvkit/libuchardet-build/releases/download/0.0.8/Libuchardet.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/MoltenVK.xcframework.zip https://github.com/mpvkit/moltenvk-build/releases/download/1.4.2/MoltenVK.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libcrypto.xcframework.zip https://github.com/mpvkit/openssl-build/releases/download/3.3.5/Libcrypto.xcframework.zip
+https://pub-ef748f44e98d4dc7a41a4af646dfac0f.r2.dev/Libssl.xcframework.zip https://github.com/mpvkit/openssl-build/releases/download/3.3.5/Libssl.xcframework.zip

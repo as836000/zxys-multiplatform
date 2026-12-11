@@ -150,6 +150,15 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
                 return true
             }
         }
+        // 3期（桌面）：空格暂停、F / F11 全屏、+/- 音量（只在注入了对应能力的平台生效）
+        if (k == Key.Spacebar && panel == null) { ctl.togglePause(); poke(); return true }
+        if ((k == Key.F || k == Key.F11) && DeviceControls.toggleFullscreen != null) { DeviceControls.toggleFullscreen?.invoke(); return true }
+        if (panel == null && DeviceControls.setVolume != null && DeviceControls.toggleFullscreen != null &&
+            (k == Key.Plus || k == Key.Equals || k == Key.NumPadAdd || k == Key.Minus || k == Key.NumPadSubtract)
+        ) {
+            nudgeVolume(ctl, if (k == Key.Minus || k == Key.NumPadSubtract) -0.05f else 0.05f)
+            return true
+        }
         if (childFocused || panel != null) { tick++; return false }
         when (k) {
             Key.DirectionLeft, Key.DirectionRight -> {
@@ -180,6 +189,20 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
             .onPreviewKeyEvent { onRootKey(it) }
             .focusRequester(rootFocus)
             .focusable()
+            .then(
+                // 3期（桌面）：滚轮调音量
+                if (DeviceControls.toggleFullscreen != null && DeviceControls.setVolume != null) Modifier.pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Scroll && panel == null && e.changes.none { it.isConsumed }) {
+                                val dy = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                if (dy != 0f) nudgeVolume(ctl, if (dy < 0f) 0.05f else -0.05f)
+                            }
+                        }
+                    }
+                } else Modifier
+            )
     ) {
         if (previewEngine == null) PlayerSurface(engine, Modifier.fillMaxSize())
         else ZxImage((args as? VodArgs)?.pic.orEmpty(), Modifier.fillMaxSize())
@@ -333,6 +356,7 @@ private fun ControlsOverlay(
                     }
                 }
                 QuickPill(Icons.Outlined.Cast, "投屏", "", tv) { app.toast("投屏（ZXYS Cast）在第四期上线") }
+                DeviceControls.toggleFullscreen?.let { toggle -> QuickPill(Icons.Outlined.Fullscreen, "全屏", "F", tv) { toggle() } }
             }
         }
     }
@@ -408,6 +432,14 @@ private fun QuickPill(
         Text(label, color = if (highlight) c.accent else c.text2, fontSize = if (tv) 18.sp else 13.sp)
         if (value.isNotBlank()) Text(value, color = if (highlight) c.accent2 else c.text, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
+}
+
+/** 3期（桌面）：+/- 键、滚轮调播放器音量，顶部小胶囊提示。 */
+private fun nudgeVolume(ctl: PlayerController, delta: Float) {
+    val set = DeviceControls.setVolume ?: return
+    val v = ((DeviceControls.getVolume?.invoke() ?: 1f) + delta).coerceIn(0f, 1f)
+    set(v)
+    ctl.showHint("音量 ${(v * 100).toInt()}%", 1200)
 }
 
 /* =============================== 手势 =============================== */
