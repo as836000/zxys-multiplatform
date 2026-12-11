@@ -26,7 +26,7 @@ class LiveRepository(val stores: Stores = Stores()) {
     suspend fun loadAll(): LoadResult = coroutineScope {
         val subs = stores.loadLiveSubs()
         val custom = stores.loadLiveCustom()
-        val results = subs.map { sub -> sub to async { kotlinx.coroutines.withTimeoutOrNull(30_000) { Http.fetchBytesResult(sub.url, sub.ua, maxBytes = LIVE_SUB_MAX_BYTES) } ?: Result.failure(FetchException(FetchError.Network, "连接超时")) } }
+        val results = subs.map { sub -> sub to async { kotlinx.coroutines.withTimeoutOrNull(PlatformProfile.liveFetchTimeoutMs + 5_000) { Http.fetchBytesResult(sub.url, sub.ua, maxBytes = LIVE_SUB_MAX_BYTES, timeoutMs = PlatformProfile.liveFetchTimeoutMs) } ?: Result.failure(FetchException(FetchError.Network, "连接超时")) } }
             .map { (sub, d) -> sub to d.await() }
         val failed = mutableListOf<Pair<String, String>>()
         val emptyFetched = mutableListOf<String>()

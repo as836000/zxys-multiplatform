@@ -60,3 +60,12 @@ private fun certCauseSuffix(e: Throwable): String {
     val text = (if (msg.isEmpty()) name else "$name：$msg").take(80)
     return "；$text"
 }
+
+actual fun maybeGunzip(bytes: ByteArray): ByteArray {
+    if (bytes.size < 3 || bytes[0] != 0x1f.toByte() || bytes[1] != 0x8b.toByte()) return bytes
+    return try {
+        java.util.zip.GZIPInputStream(bytes.inputStream()).use { it.readBytes() }
+    } catch (_: Exception) {
+        bytes
+    }
+}

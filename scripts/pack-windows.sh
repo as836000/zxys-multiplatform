@@ -87,7 +87,7 @@ ZXYS Next $VER（Windows x64 绿色版）
 
 自带：Java 17 运行时（jre\）、VLC $VLC_VER 播放组件（vlc\，已瘦身），不用另外安装。
 数据目录：%APPDATA%\ZXYS\files（导入的源、收藏、断点都在这里）。
-jar / py 爬虫源在电脑上灰显「仅安卓可用」（第四期接「电视当引擎」）。
+照旧 Windows 版：支持采集接口（type 0 XML / type 1 JSON）、直播 m3u/txt；jar / py / js 爬虫源导入时跳过（只有安卓版能跑，可投屏到安卓电视看）。
 TXT
 
 mkdir -p "$(dirname "$OUT")"

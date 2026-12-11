@@ -1,5 +1,7 @@
 package com.linas.zxys.ui.search
 
+import com.linas.zxys.data.forThisPlatform
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -79,7 +81,7 @@ fun SearchScreen(route: Route.Search) {
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var hint by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
-    val sources = remember { app.stores.loadVodSources().filter { it.enabled } }
+    val sources = remember { app.stores.loadVodSources().forThisPlatform().filter { it.enabled } }
 
     fun stopSearch() {
         job?.cancel()

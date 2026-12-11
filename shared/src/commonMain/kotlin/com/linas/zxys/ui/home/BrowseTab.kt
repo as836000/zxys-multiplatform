@@ -48,7 +48,7 @@ fun BrowseTab() {
                 val runnable = app.repo.isRunnable(s)
                 ZxChip(
                     s.name, s.id == vod.current?.id, { vod.selectSource(s) },
-                    tail = if (!runnable) "仅安卓可用" else if (s.isEngineKind) s.kind.uppercase() else "",
+                    tail = if (!runnable) "不可用" else if (s.isEngineKind) s.kind.uppercase() else "",
                     check = true, dimmed = !runnable
                 )
             }

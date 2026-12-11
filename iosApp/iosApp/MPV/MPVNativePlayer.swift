@@ -58,12 +58,15 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
             c.setOption("opengl-es", "yes")
             // 旧项目实机：hwdec=auto 在部分片源绿屏/黑屏，软解最稳
             c.setOption("hwdec", "no")
+            // 0.4.1：照旧 iOS MPVLiveView/MPVFileView——demuxer=lavf 是关键：mpv 原生 HLS 解析会卡在咪咕这类列表上一直打不开，
+            // 走 ffmpeg 的解析（和 SenPlayer 同一套路）。
+            c.setOption("demuxer", "lavf")
             c.setOption("idle", "yes")
             c.setOption("keep-open", "no")
             c.setOption("cache", "yes")
             // 点播 300 秒缓存（网一抖就不卡）；直播 60 秒，怕离直播点太远
             c.setOption("cache-secs", live ? "60" : "300")
-            c.setOption("demuxer-max-bytes", live ? "157286400" : "524288000")
+            c.setOption("demuxer-max-bytes", "524288000")
             c.setOption("demuxer-readahead-secs", live ? "20" : "60")
             // 去广告后播的是本地 m3u8（分片还在网上）：放行 http 等协议
             c.setOption("demuxer-lavf-o", "protocol_whitelist=[file,http,https,tcp,tls,crypto,data,httpproxy]")

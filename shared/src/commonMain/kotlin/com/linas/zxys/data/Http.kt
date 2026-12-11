@@ -41,8 +41,8 @@ class NeedsSniffingException(val pageUrl: String = "") : Exception()
 class JarUnavailableException(override val message: String) : Exception(message)
 
 object Http {
-    const val UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    /** 0.4.1：默认 UA 按端走旧版（安卓 fix16 / 旧 iOS·Mac Safari / 旧 WPF Chrome 126），见 [PlatformProfile]。 */
+    val UA: String get() = PlatformProfile.userAgent
 
     /** 文本响应上限（CMS 列表 / 配置 JSON / 台单）。 */
     const val MAX_TEXT_BYTES = 32 * 1024 * 1024
@@ -87,6 +87,7 @@ object Http {
                 requestTimeoutMillis = timeoutMs * 2
             }
             if (headers.keys.none { it.equals(HttpHeaders.UserAgent, true) }) header(HttpHeaders.UserAgent, UA)
+            if (headers.keys.none { it.equals(HttpHeaders.Accept, true) }) header(HttpHeaders.Accept, "*/*")
             headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
         }.execute { resp ->
             val code = resp.status.value
@@ -107,8 +108,11 @@ object Http {
         val r = rawGet(url, timeoutMs, MAX_TEXT_BYTES, if (ua.isNotBlank()) mapOf(HttpHeaders.UserAgent to ua) else emptyMap())
         if (r.code !in 200..299) Result.failure(FetchException(FetchError.Http, "服务器回了 HTTP ${r.code}"))
         else {
-            val text = charsetOf(r.contentType)?.let { decodeWithCharset(r.bytes, it) } ?: r.bytes.decodeToString()
-            if (text.isBlank()) Result.failure(FetchException(FetchError.Empty)) else Result.success(text)
+            // 0.4.1：没标 charset 时先严格 UTF-8，解不出按 GBK/GB18030（旧 iOS LivePlaylistFetcher.decode 同款）；
+            // 没标 Content-Encoding 的 gzip 文件自己解（旧 WPF MaybeGunzip 同款，只认魔数）。
+            val bytes = maybeGunzip(r.bytes)
+            val text = charsetOf(r.contentType)?.let { decodeWithCharset(bytes, it) } ?: decodeText(bytes)
+            if (text.isBlank()) Result.failure(FetchException(FetchError.Empty, "服务器回了空内容（HTTP ${r.code}）")) else Result.success(text)
         }
     } catch (e: CancellationException) {
         if (isTimeout(e)) Result.failure(FetchException(FetchError.Network, "连接超时")) else throw e
@@ -125,8 +129,8 @@ object Http {
     suspend fun fetchBytesResult(url: String, ua: String = "", maxBytes: Int = DEFAULT_MAX_BYTES, timeoutMs: Long = 30_000): Result<ByteArray> = try {
         val r = rawGet(url, timeoutMs, maxBytes, if (ua.isNotBlank()) mapOf(HttpHeaders.UserAgent to ua) else emptyMap())
         if (r.code !in 200..299) Result.failure(FetchException(FetchError.Http, "服务器回了 HTTP ${r.code}"))
-        else if (r.bytes.isEmpty()) Result.failure(FetchException(FetchError.Empty))
-        else Result.success(r.bytes)
+        else if (r.bytes.isEmpty()) Result.failure(FetchException(FetchError.Empty, "服务器回了空内容"))
+        else Result.success(maybeGunzip(r.bytes))
     } catch (e: CancellationException) {
         if (isTimeout(e)) Result.failure(FetchException(FetchError.Network, "连接超时")) else throw e
     } catch (e: FetchException) {

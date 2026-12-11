@@ -149,7 +149,7 @@ fun CastSheet(req: CastRequest, onClose: () -> Unit) {
                                 d.host + if (d.port != com.linas.zxys.cast.CAST_PORT) ":${d.port}" else "",
                                 if (d.online) "在线" else "离线/未确认",
                                 if (d.paired) "已配对" else "首次需在电视上确认",
-                                if (d.engine) "可借电视跑 jar/py" else null,
+                                if (d.engine && com.linas.zxys.data.PlatformProfile.showsEngineSources) "可借电视跑 jar/py" else null,
                             ).joinToString(" · "),
                             action = if (cur) "已连接 ›" else "连接",
                             fr = if (i == 0) firstFocus else null,

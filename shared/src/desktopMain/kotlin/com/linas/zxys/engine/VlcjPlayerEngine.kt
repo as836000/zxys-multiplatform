@@ -60,6 +60,8 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     @Volatile private var pendingSeekMs = 0L
     @Volatile private var playStartMs = 0L
     private var lastPlayUrl = ""
+    /** 用户那个原始地址（央视 Referer 按它判断；实际播的可能是去广告后的本地列表）。 */
+    @Volatile private var originalUrl = ""
     /** 实际交给 VLC 的地址（诊断/冒烟：看是否走了本地代理或去广告后的本地 m3u8）。 */
     fun currentPlayUrl(): String = lastPlayUrl
     private var lastUa = ""
@@ -119,6 +121,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
             } catch (_: Throwable) {
                 request.url
             }
+            originalUrl = request.url
             openPlayer(playUrl, ua, ref, request.headers, request.startMs, request.speed)
         }
     }
@@ -169,6 +172,8 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         val opts = ArrayList<String>()
         if (ua.isNotBlank()) opts += ":http-user-agent=$ua"
         if (referer.isNotBlank()) opts += ":http-referrer=$referer"
+        else if (VlcjRuntime.isCctvOrigin(originalUrl)) opts += ":http-referrer=https://tv.cctv.com/"
+        opts += ":adaptive-logic=highest"
         if (startMs > 0) opts += ":start-time=${startMs / 1000.0}"
         val mrl = toMrl(embedBasicAuth(playUrl, headers))
         val ok = try { p.media().play(mrl, *opts.toTypedArray()) } catch (_: Throwable) { false }

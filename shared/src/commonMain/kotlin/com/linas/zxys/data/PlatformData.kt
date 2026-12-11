@@ -38,3 +38,6 @@ expect fun hasArmAbi(): Boolean
 
 /** IO 调度器（JVM / iOS 都是 Dispatchers.IO；commonMain 里不直接引用以免元数据编译不认）。 */
 expect val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher
+
+/** 服务器没标 Content-Encoding 却直接给 gzip（EPG / 台单常见）：按魔数 1f8b 自己解；不是 gzip 原样返回。iOS 原样返回（旧 iOS 也不解）。 */
+expect fun maybeGunzip(bytes: ByteArray): ByteArray

@@ -152,6 +152,11 @@ class Stores(
                     val idx = cur.indexOfFirst { dedupKey(it) == key }
                     if (idx >= 0 && cur[idx].searchable != s.searchable) cur[idx] = cur[idx].copy(searchable = s.searchable)
                 }
+                // 0.4.1（旧 WPF Apply）：重导时配置写明是采集接口（type 0/1）的，把老的「网站」源纠正过来
+                if (s.kind == "api" && s.cmsType >= 0) {
+                    val idx = cur.indexOfFirst { dedupKey(it) == key }
+                    if (idx >= 0 && (cur[idx].kind != "api" || cur[idx].cmsType != s.cmsType)) cur[idx] = cur[idx].copy(kind = "api", cmsType = s.cmsType)
+                }
                 if (s.kind == "spider" && s.ext.isNotBlank()) {
                     val idx = cur.indexOfFirst { dedupKey(it) == key }
                     if (idx >= 0 && cur[idx].kind == "spider" && cur[idx].ext.isBlank()) cur[idx] = cur[idx].copy(ext = s.ext)

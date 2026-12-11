@@ -26,12 +26,50 @@ object VodClient {
         }
     }
 
-    /** 统一拼 API 地址：`.php` 结尾 / 含 `/provide/vod` 的直接用，其他补 `api.php/provide/vod/`；params 的值调用方先编码好。 */
+    /**
+     * 统一拼 API 地址；params 的值调用方先编码好。
+     * - 安卓（fix16）：`.php` 结尾 / 含 `/provide/vod` 的直接用，其他补 `api.php/provide/vod/`；
+     * - 苹果 / Windows（0.4.1，照旧 iOS VodDirect.url(for:) 与 WPF VodClient.BuildUrl）：地址原样，
+     *   带 ? 的接 &（以 ?/& 结尾直接接），`.php/.asp/.aspx/.jsp` 结尾接 ?，以 / 结尾接 ?，其余接 /?。
+     *   只有裸域名（没路径）才补 `api.php/provide/vod/`。
+     */
     fun buildApiUrl(api: String, params: Map<String, String>): String {
+        val q = params.entries.joinToString("&") { "${it.key}=${it.value}" }
+        if (!PlatformProfile.isAndroid) return buildDirectUrl(api, q)
         val base = baseUrl(api)
         if (params.isEmpty()) return base
         val sep = if (base.contains("?")) "&" else "?"
-        return base + sep + params.entries.joinToString("&") { "${it.key}=${it.value}" }
+        return base + sep + q
+    }
+
+    /** 旧 iOS / WPF 的拼法（见 [buildApiUrl]）。 */
+    internal fun buildDirectUrl(api: String, query: String): String {
+        var b = api.trim()
+        val schemeEnd = b.indexOf("://")
+        val path = if (schemeEnd > 0) b.substring(schemeEnd + 3).substringBefore('?').substringAfter('/', "") else ""
+        if (schemeEnd > 0 && path.isEmpty() && !b.contains('?')) b = b.trimEnd('/') + "/api.php/provide/vod/"
+        if (query.isEmpty()) return b
+        val sep = when {
+            b.contains('?') -> if (b.endsWith('?') || b.endsWith('&')) "" else "&"
+            Regex("\\.(php|asp|aspx|jsp)$", RegexOption.IGNORE_CASE).containsMatchIn(b) -> "?"
+            b.endsWith('/') -> "?"
+            else -> "/?"
+        }
+        return b + sep + query
+    }
+
+    /**
+     * 采集接口 JSON：少数站返回 JSONP / 前面带 BOM 或垃圾字符——截到第一个 { 再解（旧 WPF FetchJsonAsync 同款）。
+     */
+    internal fun cmsJsonObject(text: String): JsonObject? {
+        parseJsonObjectOrNull(text)?.let { return it }
+        val i = text.indexOf('{')
+        if (i <= 0) return null
+        var t = text.substring(i).trim()
+        // JSONP：callback({...}); → 去掉结尾的 ); 
+        val j = t.lastIndexOf('}')
+        if (j > 0 && j < t.length - 1) t = t.substring(0, j + 1)
+        return parseJsonObjectOrNull(t)
     }
 
     /** 按错误类型给 UI 文案。 */
@@ -62,7 +100,7 @@ object VodClient {
     /** JSON 列表解析：空正文 → Empty，JSON 异常 → Parse，合法空列表照常成功。 */
     internal fun parseList(json: String, sourceName: String, sourceId: String = ""): Result<List<VodItem>> {
         if (json.isBlank()) return Result.failure(FetchException(FetchError.Empty))
-        val root = parseJsonObjectOrNull(json) ?: return Result.failure(FetchException(FetchError.Parse))
+        val root = cmsJsonObject(json) ?: return Result.failure(FetchException(FetchError.Parse, parseFailDetail(json)))
         val list = root.optJSONArray("list") ?: return Result.success(emptyList())
         return Result.success(list.mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
@@ -79,8 +117,22 @@ object VodClient {
         }.filterNot { isBlockedType(it.typeName) })
     }
 
-    /** 是不是 XML 采集站（xml.php）。 */
-    fun isXML(api: String): Boolean = api.lowercase().contains("xml.php")
+    /** 是不是 XML 采集站（xml.php；0.4.1 加 MacCMS 的 …/at/xml 写法——旧 WPF ConfigImporter 同款）。 */
+    fun isXML(api: String): Boolean {
+        val a = api.lowercase().substringBefore("?")
+        return a.contains("xml.php") || a.contains("/at/xml")
+    }
+
+    /** 解析失败时给用户看的一句（看返回的开头像什么）。 */
+    internal fun parseFailDetail(body: String): String {
+        val t = body.trimStart().take(200).lowercase()
+        return when {
+            t.startsWith("<!doctype") || t.startsWith("<html") || t.contains("<head") -> "返回的是网页，不是采集接口数据（地址不对，或被防火墙/验证页拦了）"
+            t.startsWith("<?xml") || t.startsWith("<rss") -> "返回的是 XML，但不是采集站格式"
+            t.isEmpty() -> "返回的内容是空的"
+            else -> "返回的内容不是采集接口的 JSON（开头：${body.trim().take(40).replace(Regex("\\s+"), " ")}）"
+        }
+    }
 
     /**
      * 选集解析（和 iOS parseEpisodes 一致）：按 # 分段；有 $ 的是“名字$地址”（名字空补默认名）；
@@ -88,6 +140,8 @@ object VodClient {
      */
     fun parseEpisodes(s: String): List<Episode> {
         val parts = s.split("#")
+        // 0.4.1（旧 iOS）：默认名的总数只数非空段——单条直链带尾随 # 时仍叫“正片”。
+        val total = parts.count { it.isNotBlank() }
         val eps = mutableListOf<Episode>()
         for (raw in parts) {
             val chunk = raw.trim()
@@ -95,14 +149,36 @@ object VodClient {
             val dollar = chunk.indexOf('$')
             if (dollar >= 0) {
                 val name = chunk.substring(0, dollar).trim()
-                val epURL = chunk.substring(dollar + 1).trim()
+                var epURL = chunk.substring(dollar + 1).trim()
+                // 0.4.1（旧 WPF）：个别站是“名$地址$flag”三段，只要中间那段。
+                val d2 = epURL.indexOf('$')
+                if (d2 > 0 && epURL.substring(0, d2).contains("://")) epURL = epURL.substring(0, d2).trim()
                 if (epURL.isEmpty()) continue
-                eps += Episode(if (name.isEmpty()) defaultEpName(eps.size, parts.size) else name, epURL)
+                eps += Episode(if (name.isEmpty()) defaultEpName(eps.size, total) else name, epURL)
             } else if (chunk.contains("://")) {
-                eps += Episode(defaultEpName(eps.size, parts.size), chunk)
+                eps += Episode(defaultEpName(eps.size, total), chunk)
             }
         }
         return eps
+    }
+
+    /** 能直接交给播放器的地址（旧 WPF IsDirectPlayable）。 */
+    fun isDirectPlayable(url: String): Boolean {
+        val l = url.lowercase()
+        return l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") || l.contains(".mkv") ||
+            l.contains(".ts?") || l.endsWith(".ts") || l.startsWith("rtmp") || l.startsWith("rtsp")
+    }
+
+    /**
+     * 线路排序/筛选，按端照旧版：
+     * - 苹果（旧 iOS parsePlayUrl）：只留含 .m3u8/.mp4 直链的线路，全是网页线路时原样兜底；
+     * - Windows（旧 WPF SortLines）：直链线路排前、网页线路排后；
+     * - 安卓：不动（fix16）。
+     */
+    fun arrangeLines(all: List<PlayLine>): List<PlayLine> = when (PlatformProfile.flavor) {
+        Flavor.Android -> all
+        Flavor.Apple -> all.filter { l -> l.episodes.any { it.url.contains(".m3u8") || it.url.contains(".mp4") } }.ifEmpty { all }
+        Flavor.Windows -> all.sortedBy { l -> if (l.episodes.any { isDirectPlayable(it.url) }) 0 else 1 }
     }
 
     private fun defaultEpName(count: Int, total: Int): String =
@@ -185,30 +261,33 @@ object VodClient {
             if (page > pagecount) emptyList() else videos.map { it.toItem(sourceName, sourceId) }
         }
 
-    suspend fun browse(api: String, sourceName: String, typeId: String = "", page: Int = 1, sourceId: String = ""): Result<List<VodItem>> {
-        if (isXML(api)) {
+    suspend fun browse(api: String, sourceName: String, typeId: String = "", page: Int = 1, sourceId: String = "", xml: Boolean = isXML(api)): Result<List<VodItem>> {
+        if (xml) {
             // XML 站没有分类列表，不按关键词过滤，直接取一页。
-            return Http.getTextResult(buildApiUrl(api, mapOf("ac" to "videolist", "pg" to page.toString())))
+            val p = linkedMapOf("ac" to "videolist")
+            if (typeId.isNotEmpty() && !PlatformProfile.isAndroid) p["t"] = urlEncode(typeId)
+            p["pg"] = page.toString()
+            return Http.getTextResult(buildApiUrl(api, p), PlatformProfile.cmsTimeoutMs)
                 .fold(onSuccess = { parseXmlBrowse(it, sourceName, page, sourceId) }, onFailure = { Result.failure(it) })
         }
         val params = linkedMapOf("ac" to "videolist")
         if (typeId.isNotEmpty()) params["t"] = urlEncode(typeId)
         params["pg"] = page.toString()
-        return Http.getTextResult(buildApiUrl(api, params)).fold(
+        return Http.getTextResult(buildApiUrl(api, params), PlatformProfile.cmsTimeoutMs).fold(
             onSuccess = { parseList(it, sourceName, sourceId) },
             onFailure = { Result.failure(it) }
         )
     }
 
-    suspend fun search(api: String, sourceName: String, wd: String, sourceId: String = ""): Result<List<VodItem>> {
+    suspend fun search(api: String, sourceName: String, wd: String, sourceId: String = "", xml: Boolean = isXML(api)): Result<List<VodItem>> {
         val url = buildApiUrl(api, mapOf("ac" to "videolist", "wd" to urlEncode(wd)))
-        if (isXML(api)) {
-            return Http.getTextResult(url).fold(
+        if (xml) {
+            return Http.getTextResult(url, PlatformProfile.cmsTimeoutMs).fold(
                 onSuccess = { xml -> parseXML(xml).map { (videos, _) -> videos.map { it.toItem(sourceName, sourceId) } } },
                 onFailure = { Result.failure(it) }
             )
         }
-        return Http.getTextResult(url).fold(
+        return Http.getTextResult(url, PlatformProfile.cmsTimeoutMs).fold(
             onSuccess = { parseList(it, sourceName, sourceId) },
             onFailure = { Result.failure(it) }
         )
@@ -226,22 +305,22 @@ object VodClient {
                 val eps = parseEpisodes(v.playFrom)
                 if (eps.isNotEmpty()) lines += PlayLine("线路1", eps)
             }
-            Result.success(VodDetail(id = v.id, name = v.name, pic = v.pic, year = v.year, content = cleanDesc(v.desc), lines = lines))
+            Result.success(VodDetail(id = v.id, name = v.name, pic = v.pic, year = v.year, content = cleanDesc(v.desc), lines = arrangeLines(lines)))
         },
         onFailure = { Result.failure(it) }
     )
 
     /** JSON 详情列表（{"list":[{…}]}）→ 第一条的 VodDetail。 */
     internal fun parseDetailListJson(json: String): Result<VodDetail> {
-        val root = parseJsonObjectOrNull(json) ?: return Result.failure(FetchException(FetchError.Parse))
-        val o = root.optJSONArray("list")?.optJSONObject(0) ?: return Result.failure(FetchException(FetchError.Empty))
+        val root = cmsJsonObject(json) ?: return Result.failure(FetchException(FetchError.Parse, parseFailDetail(json)))
+        val o = root.optJSONArray("list")?.optJSONObject(0) ?: return Result.failure(FetchException(FetchError.Empty, "接口没返回这部片（可能已下架）"))
         return parseDetailObject(o)
     }
 
-    suspend fun detail(api: String, id: String): Result<VodDetail> {
+    suspend fun detail(api: String, id: String, xml: Boolean = isXML(api)): Result<VodDetail> {
         val url = buildApiUrl(api, mapOf("ac" to "detail", "ids" to urlEncode(id)))
-        return Http.getTextResult(url).fold(
-            onSuccess = { if (isXML(api)) parseXmlDetail(it) else parseDetailListJson(it) },
+        return Http.getTextResult(url, PlatformProfile.cmsTimeoutMs).fold(
+            onSuccess = { if (xml) parseXmlDetail(it) else parseDetailListJson(it) },
             onFailure = { Result.failure(it) }
         )
     }
@@ -258,7 +337,7 @@ object VodClient {
         val lines = froms.mapIndexed { idx, from ->
             val group = urls.getOrNull(idx) ?: ""
             PlayLine(if (from.isBlank()) "线路${idx + 1}" else from, parseEpisodes(group))
-        }.filter { it.episodes.isNotEmpty() }
+        }.filter { it.episodes.isNotEmpty() }.let { arrangeLines(it) }
         return Result.success(
             VodDetail(
                 id = o.optString("vod_id"),
@@ -278,14 +357,42 @@ object VodClient {
      * CMS 分类（ac=list 的 class 数组）→ (type_id, type_name)，过滤成人分类；XML 站直接空。
      * 来源 VodScreens.kt VodViewModel.fetchTypes 的 CMS 分支。
      */
-    suspend fun fetchTypes(api: String): List<Pair<String, String>> {
-        if (isXML(api)) return emptyList()
-        val json = Http.getTextResult(buildApiUrl(api, mapOf("ac" to "list"))).getOrNull() ?: return emptyList()
+    suspend fun fetchTypes(api: String, xml: Boolean = isXML(api)): List<Pair<String, String>> {
+        if (xml) {
+            // 0.4.1（旧 WPF CategoriesAsync）：XML 站的分类在 <class><ty id="…">名</ty>；安卓 fix16 不取。
+            if (PlatformProfile.isAndroid) return emptyList()
+            val text = Http.getTextResult(buildApiUrl(api, mapOf("ac" to "list")), PlatformProfile.cmsTimeoutMs).getOrNull() ?: return emptyList()
+            return parseXmlTypes(text)
+        }
+        val json = Http.getTextResult(buildApiUrl(api, mapOf("ac" to "list")), PlatformProfile.cmsTimeoutMs).getOrNull() ?: return emptyList()
         return parseTypes(json)
     }
 
+    internal fun parseXmlTypes(xml: String): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        try {
+            var id: String? = null
+            val text = StringBuilder()
+            XmlLite.parse(xml, object : XmlHandler {
+                override fun start(name: String, attrs: Map<String, String>) {
+                    if (name == "ty") { id = attrs["id"]?.trim(); text.clear() }
+                }
+                override fun text(text0: String) { if (id != null) text.append(text0) }
+                override fun end(name: String) {
+                    if (name == "ty") {
+                        val i = id; val n = text.toString().trim()
+                        if (!i.isNullOrBlank() && n.isNotBlank() && !isBlockedType(n)) out += i to n
+                        id = null
+                    }
+                }
+            })
+        } catch (_: Exception) {
+        }
+        return out.distinctBy { it.first }
+    }
+
     internal fun parseTypes(json: String): List<Pair<String, String>> {
-        val arr = parseJsonObjectOrNull(json)?.optJSONArray("class") ?: return emptyList()
+        val arr = cmsJsonObject(json)?.optJSONArray("class") ?: return emptyList()
         return arr.mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
             o.optString("type_id") to o.optString("type_name")
@@ -307,57 +414,104 @@ object VodClient {
      * 审查第 12 条：baseUrl 非空时相对路径的 .py api 拼成绝对地址；py 站的 ext 也存。
      * 12.2：type 3 的 .py → spider；其余 type 3（csp_*）→ jar，jarUrl = 配置的 spider 字段。
      */
-    fun parseImportedSources(text: String, jarUrl: String = "", baseUrl: String = ""): List<VodSource> {
+    fun parseImportedSources(text: String, jarUrl: String = "", baseUrl: String = ""): List<VodSource> =
+        parseImportedConfig(text, jarUrl, baseUrl).sources
+
+    /** 0.4.1：配置解析结果 + 跳过计数（导入提示要说清楚跳了什么、为什么）。 */
+    data class ConfigParse(
+        val sources: List<VodSource>,
+        /** type 3 爬虫源（csp_ jar / drpy js / py）本端不支持而跳过的条数（非安卓）。 */
+        val skippedSpider: Int = 0,
+        /** type 4 等其他不支持的类型（非安卓）。 */
+        val skippedOther: Int = 0,
+        /** 缺名字 / 缺 api / api 不是 http(s) 的条数。 */
+        val invalid: Int = 0,
+        /** 不是 JSON（或解不出）时为 true。 */
+        val notJson: Boolean = false
+    )
+
+    private fun siteType(o: JsonObject): Int {
+        val v = o["type"] as? JsonPrimitive ?: return -1
+        return v.content.trim().toIntOrNull() ?: v.content.trim().toDoubleOrNull()?.toInt() ?: -1
+    }
+
+    private fun isSpiderApi(api: String): Boolean {
+        val a = api.trim().lowercase().substringBefore("?").substringBefore(";")
+        return api.trim().startsWith("csp_") || a.endsWith(".js") || a.endsWith(".py") || a.endsWith(".jar")
+    }
+
+    /**
+     * 批量导入 JSON：sites / 字典 / 数组三种写法 → 源列表。
+     * 审查第 12 条：baseUrl 非空时相对路径的 .py api 拼成绝对地址；py 站的 ext 也存。
+     * 12.2：type 3 的 .py → spider；其余 type 3（csp_*）→ jar，jarUrl = 配置的 spider 字段。
+     * 0.4.1：type 0/1 一律当采集接口（不看地址长什么样，旧 WPF ConfigImporter 同款），记下 type；
+     *        非安卓（旧 iOS / 旧 WPF）：type 3 爬虫源和 type 4 远程接口跳过并计数，api 不是 http(s) 的算格式不对；
+     *        配置先解包（Base64 / “图片**Base64” / 前面混了别的字符）。
+     */
+    fun parseImportedConfig(text: String, jarUrl: String = "", baseUrl: String = ""): ConfigParse {
         val out = mutableListOf<VodSource>()
-        val parsed = parseJsonOrNull(text) ?: return out
+        var skippedSpider = 0
+        var skippedOther = 0
+        var invalid = 0
+        val android = PlatformProfile.isAndroid
+        val parsed = parseJsonOrNull(text) ?: parseJsonOrNull(ConfigText.unwrap(text))
+            ?: return ConfigParse(out, notJson = true)
+
+        fun addSite(o: JsonObject, hasType: Boolean) {
+            val type = siteType(o)
+            val name = o.optString("name").trim().ifBlank { o.optString("key").trim() }
+            val rawApi = o.optString("api").trim()
+            if (hasType && type == 3) {
+                if (!android) { skippedSpider++; return }
+                val a = rawApi.substringBefore("?").lowercase()
+                out += if (a.endsWith(".py")) VodSource(
+                    id = "", name = o.optString("name"),
+                    api = resolveRelativeApi(rawApi, baseUrl), kind = "spider",
+                    ext = extText(o), searchable = searchableOf(o), searchableSet = o.has("searchable")
+                ) else VodSource(
+                    id = "", name = o.optString("name"),
+                    api = o.optString("api"), kind = "jar", jarUrl = jarUrl, ext = extText(o),
+                    searchable = searchableOf(o), searchableSet = o.has("searchable")
+                )
+                return
+            }
+            if (!android && isSpiderApi(rawApi)) { skippedSpider++; return }
+            if (!android && type != -1 && type != 0 && type != 1) { skippedOther++; return }
+            val api = if (android) o.optString("api") else resolveRelativeApi(rawApi, baseUrl)
+            val lower = api.trim().lowercase()
+            val http = lower.startsWith("http://") || lower.startsWith("https://")
+            if (!android && (name.isEmpty() || !http)) { invalid++; return }
+            val kind = if ((type == 0 || type == 1) && http) "api" else VodSource.classify(api)
+            out += VodSource(
+                id = "", name = if (android) o.optString("name") else name, api = api, kind = kind,
+                searchable = searchableOf(o), searchableSet = o.has("searchable"),
+                cmsType = if (kind == "api") (if (type == 0 || type == 1) type else if (isXML(api)) 0 else 1) else -1
+            )
+        }
+
         if (parsed is JsonObject) {
             val root = parsed
             if (root.has("sites")) {
-                val arr = root.optJSONArray("sites") ?: return out
+                val arr = root.optJSONArray("sites") ?: return ConfigParse(out)
                 for (e in arr) {
-                    val o = e as? JsonObject ?: continue
-                    val api = o.optString("api")
-                    if (o.optInt("type", -1) == 3) {
-                        val a = api.substringBefore("?").lowercase()
-                        out += if (a.endsWith(".py")) VodSource(
-                            id = "", name = o.optString("name"),
-                            api = resolveRelativeApi(api, baseUrl), kind = "spider",
-                            ext = extText(o), searchable = searchableOf(o), searchableSet = o.has("searchable")
-                        ) else VodSource(
-                            id = "", name = o.optString("name"),
-                            api = api, kind = "jar", jarUrl = jarUrl, ext = extText(o),
-                            searchable = searchableOf(o), searchableSet = o.has("searchable")
-                        )
-                        continue
-                    }
-                    out += VodSource(
-                        id = "", name = o.optString("name"), api = api, kind = VodSource.classify(api),
-                        searchable = searchableOf(o), searchableSet = o.has("searchable")
-                    )
+                    val o = e as? JsonObject
+                    if (o == null) { invalid++; continue }
+                    addSite(o, hasType = true)
                 }
-            } else {
-                // api_1 字典：值是对象，按键里的数字排序
+            } else if (!root.has("lives")) {
+                // api_1 字典：值是对象，按键自然排序（api_7 在 api_10 前面）
                 val tmp = root.entries.mapNotNull { (k, v) -> (v as? JsonObject)?.let { k to it } }
-                tmp.sortedBy { it.first.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE }
-                    .forEach { (_, o) ->
-                        out += VodSource(
-                            id = "", name = o.optString("name"), api = o.optString("api"),
-                            kind = VodSource.classify(o.optString("api")),
-                            searchable = searchableOf(o), searchableSet = o.has("searchable")
-                        )
-                    }
+                tmp.sortedWith(compareBy<Pair<String, JsonObject>> { it.first.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE }.thenBy { it.first })
+                    .forEach { (_, o) -> addSite(o, hasType = o.has("type")) }
             }
         } else if (parsed is JsonArray) {
             for (e in parsed) {
-                val o = e as? JsonObject ?: continue
-                out += VodSource(
-                    id = "", name = o.optString("name"), api = o.optString("api"),
-                    kind = VodSource.classify(o.optString("api")),
-                    searchable = searchableOf(o), searchableSet = o.has("searchable")
-                )
+                val o = e as? JsonObject
+                if (o == null) { invalid++; continue }
+                addSite(o, hasType = o.has("type"))
             }
         }
-        return out
+        return ConfigParse(out, skippedSpider, skippedOther, invalid)
     }
 
     /** 相对地址按 baseUrl 拼成绝对；;md5; 后缀原样接回。 */
@@ -387,15 +541,39 @@ object VodClient {
         }
     }
 
-    /** 12.2：lives 数组 → 直播订阅（url 非空才收；name 空用 host；ua 原样）。 */
-    fun parseLiveSubs(text: String): List<LiveSubscription> {
-        val arr = parseJsonObjectOrNull(text)?.optJSONArray("lives") ?: return emptyList()
-        return arr.mapNotNull { e ->
-            val o = e as? JsonObject ?: return@mapNotNull null
-            val url = o.optString("url").trim()
-            if (url.isEmpty()) return@mapNotNull null
-            LiveSubscription(id = "", name = o.optString("name").trim().ifBlank { ImportStore.hostOf(url) }, url = url, ua = o.optString("ua", ""))
+    /**
+     * 12.2：lives 数组 → 直播订阅（url 非空才收；name 空用 host；ua 原样）。
+     * 0.4.1（旧 WPF ParseLives）：相对地址按配置地址拼；老写法 {group, channels:[{name, urls:["proxy://…&ext=Base64(地址)"]}]} 也认。
+     */
+    fun parseLiveSubs(text: String, baseUrl: String = ""): List<LiveSubscription> {
+        val root = parseJsonObjectOrNull(text) ?: parseJsonObjectOrNull(ConfigText.unwrap(text)) ?: return emptyList()
+        val arr = root.optJSONArray("lives") ?: return emptyList()
+        val out = mutableListOf<LiveSubscription>()
+        for (e in arr) {
+            val o = e as? JsonObject ?: continue
+            var url = o.optString("url").trim()
+            if (url.isNotEmpty() && !url.contains("://") && baseUrl.isNotBlank()) url = resolveRelativeApi(url, baseUrl)
+            if (url.isNotEmpty()) {
+                out += LiveSubscription(id = "", name = o.optString("name").trim().ifBlank { ImportStore.hostOf(url) }, url = url, ua = o.optString("ua", ""))
+                continue
+            }
+            val chs = o.optJSONArray("channels") ?: continue
+            for (ch in chs) {
+                val c = ch as? JsonObject ?: continue
+                val urls = c.optJSONArray("urls") ?: continue
+                for (u in urls) {
+                    val str = (u as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                    val m = Regex("ext=([^&]+)").find(str) ?: continue
+                    val raw = urlDecode(m.groupValues[1])
+                    val dec = (ConfigText.tryBase64(raw) ?: raw).trim()
+                    if (dec.startsWith("http", ignoreCase = true)) {
+                        val nm = c.optString("name").trim().ifBlank { o.optString("group").trim() }.ifBlank { ImportStore.hostOf(dec) }
+                        out += LiveSubscription(id = "", name = nm, url = dec)
+                    }
+                }
+            }
         }
+        return out
     }
 
     suspend fun fetchTextResult(url: String): Result<String> = Http.getTextResult(url, 30_000)

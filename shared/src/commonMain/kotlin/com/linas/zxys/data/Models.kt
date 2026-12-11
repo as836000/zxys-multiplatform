@@ -23,8 +23,13 @@ data class VodSource(
     // 12.24：接口 JSON 的 searchable（0 = 不参与搜索）；缺字段默认可搜（OK 的 Site.getSearchable）。
     val searchable: Boolean = true,
     // 12.24：内存标记，不进 toJson——导入时这条是否明确写了 searchable（重导同步用）。
-    val searchableSet: Boolean = false
+    val searchableSet: Boolean = false,
+    // 0.4.1：配置里的 type（0 = XML 采集，1 = JSON 采集，3 = 爬虫；-1 = 没写）。旧 WPF VodSource.Type 同款。
+    val cmsType: Int = -1
 ) {
+    /** XML 采集站（type 0，或地址是 xml.php / …/at/xml）。 */
+    val isXmlCms: Boolean get() = cmsType == 0 || (cmsType != 1 && VodClient.isXML(api))
+
     /** jar/py 引擎源（只有安卓本地能跑；其他端灰显「仅安卓可用」）。 */
     val isEngineKind: Boolean get() = kind == "spider" || kind == "jar"
 
@@ -33,6 +38,7 @@ data class VodSource(
         put("kind", kind); put("enabled", enabled)
         put("jarUrl", jarUrl); put("ext", ext)
         put("searchable", searchable)
+        if (cmsType >= 0) put("type", cmsType)
     }
 
     companion object {
@@ -44,7 +50,8 @@ data class VodSource(
             enabled = o.optBoolean("enabled", true),
             jarUrl = o.optString("jarUrl", ""),
             ext = o.optString("ext", ""),
-            searchable = o.optBoolean("searchable", true)
+            searchable = o.optBoolean("searchable", true),
+            cmsType = o.optInt("type", -1)
         )
 
         fun classify(api: String): String {
@@ -54,6 +61,8 @@ data class VodSource(
                 api.startsWith("pasted:") -> "spider"
                 a.endsWith(".py") -> "spider"
                 api.contains("api.php") || api.contains("xml.php") || api.contains("/provide/") -> "api"
+                // 0.4.1：MacCMS 的 …/at/json、…/at/xml 写法也是采集接口
+                a.contains("/at/json") || a.contains("/at/xml") -> "api"
                 else -> "website"
             }
         }

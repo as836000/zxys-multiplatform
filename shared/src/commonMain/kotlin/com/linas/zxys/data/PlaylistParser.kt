@@ -5,42 +5,108 @@ package com.linas.zxys.data
  * 另加 [dedupe] / [mergeForSource] / [groupMerged]（原在 LiveScreen.kt）。
  */
 object PlaylistParser {
-    fun parse(text: String, source: String): List<LiveChannel> {
+    /**
+     * 0.4.1：照旧 WPF / 旧 iOS 的解析补全（三端同一份，安卓 fix16 认的写法全都还认）：
+     * - m3u（有 #EXTM3U 头，或者干脆没头但有 #EXTINF）：#EXTINF 之后不要求地址紧挨着下一行——
+     *   中间的 #EXTVLCOPT:http-user-agent= / http-referrer=、#EXTGRP:、空行都跳过（以前紧跟着才认，带 EXTVLCOPT 的台全丢）；
+     *   台名取最后一个属性引号后的逗号之后（属性值里有逗号也不截错），没有就用 tvg-name；
+     *   地址认 http(s)/rtmp/rtsp/rtp/udp/mms… 等带 :// 的。
+     * - txt：“台名,地址”（全角逗号也认）、“分组,#genre#”与老写法“#genre#分组”；一行多个地址用 # 分隔拆成多条线路，
+     *   地址后的“$线路名”去掉；// 与 # 开头的行是注释。
+     */
+    fun parse(text0: String, source: String): List<LiveChannel> {
+        val text = text0.removePrefix("\uFEFF")
+        val head = text.trimStart()
+        return if (head.startsWith("#EXTM3U", true) || head.contains("#EXTINF", true)) parseM3u(text, source) else parseTxt(text, source)
+    }
+
+    private val ATTR_RE = Regex("([\\w-]+)=\"([^\"]*)\"")
+
+    internal fun isStreamUrl(s: String): Boolean {
+        val i = s.indexOf("://")
+        return i in 2..9 && !s.contains(' ')
+    }
+
+    private fun parseM3u(text: String, source: String): List<LiveChannel> {
         val out = mutableListOf<LiveChannel>()
-        val lines = text.lines()
+        var extGrp: String? = null
+        var name: String? = null
         var group = ""
-        var i = 0
-        while (i < lines.size) {
-            val line = lines[i].trim()
+        var logo = ""; var catchup = ""; var catchupDays = 0; var ua = ""; var referer = ""
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
             when {
-                // 审查第 11 条：TVBox txt 标准写法“分组名,#genre#”；旧的“#genre#分组名”也认。
-                line.endsWith(",#genre#") -> group = line.substringBeforeLast(",#genre#").trim()
-                line.startsWith("#genre#") -> group = line.removePrefix("#genre#").trim()
-                line.startsWith("#EXTINF") -> {
-                    // 没逗号时不拿整行当台名：先取空名，再走 tvg-name 回退。
-                    val name = (if (line.contains(",")) line.substringAfterLast(",") else "").trim()
-                        .ifBlank { line.substringAfter("tvg-name=\"").substringBefore("\"") }
-                    val g = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.getOrNull(1) ?: group
-                    val logo = Regex("tvg-logo=\"([^\"]*)\"").find(line)?.groupValues?.getOrNull(1).orEmpty()
-                    val catchup = Regex("catchup-source=\"([^\"]*)\"").find(line)?.groupValues?.getOrNull(1).orEmpty()
-                    val catchupDays = Regex("catchup-days=\"(\\d+)\"").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                    // 12.5：台单要求的请求头（Kimentanm 全站 http-user-agent="AptvPlayer-UA"）。
-                    val ua = Regex("http-user-agent=\"([^\"]*)\"").find(line)?.groupValues?.getOrNull(1).orEmpty()
-                    val referer = Regex("http-referer=\"([^\"]*)\"").find(line)?.groupValues?.getOrNull(1).orEmpty()
-                    val url = lines.getOrNull(i + 1)?.trim().orEmpty()
-                    if (name.isNotBlank() && (url.startsWith("http") || url.startsWith("rtmp"))) {
-                        out += LiveChannel(name, url, g, source, logo, catchup, catchupDays, ua, referer)
-                    }
-                    i++
+                line.startsWith("#EXTM3U", true) -> {}
+                line.startsWith("#EXTINF", true) -> {
+                    val attrs = HashMap<String, String>()
+                    for (m in ATTR_RE.findAll(line)) attrs[m.groupValues[1].lowercase()] = m.groupValues[2].trim()
+                    val lastQuote = line.lastIndexOf('"')
+                    var comma = line.indexOf(',', maxOf(0, lastQuote))
+                    if (comma < 0) comma = line.lastIndexOf(',')
+                    var n = if (comma >= 0) line.substring(comma + 1).trim() else ""
+                    if (n.isEmpty()) n = attrs["tvg-name"].orEmpty()
+                    name = n
+                    group = attrs["group-title"]?.takeIf { it.isNotEmpty() } ?: extGrp ?: ""
+                    logo = attrs["tvg-logo"].orEmpty()
+                    catchup = attrs["catchup-source"].orEmpty()
+                    catchupDays = attrs["catchup-days"]?.toIntOrNull() ?: 0
+                    ua = attrs["http-user-agent"].orEmpty()
+                    referer = attrs["http-referer"] ?: attrs["http-referrer"].orEmpty()
                 }
-                line.contains(",http") || line.contains(",rtmp") -> {
-                    val idx = line.indexOf(",http").takeIf { it >= 0 } ?: line.indexOf(",rtmp")
-                    val name = line.substring(0, idx).trim()
-                    val url = line.substring(idx + 1).trim()
-                    if (name.isNotBlank() && url.isNotBlank()) out += LiveChannel(name, url, group, source)
+                line.startsWith("#EXTGRP:", true) -> {
+                    extGrp = line.substring(8).trim()
+                    if (name != null && group.isEmpty() && !extGrp.isNullOrEmpty()) group = extGrp!!
+                }
+                line.startsWith("#EXTVLCOPT:", true) -> {
+                    if (name == null) continue
+                    val opt = line.substring(11).trim()
+                    val eq = opt.indexOf('=')
+                    if (eq <= 0) continue
+                    val k = opt.substring(0, eq).trim().lowercase()
+                    val v = opt.substring(eq + 1).trim()
+                    if (k == "http-user-agent") ua = v
+                    else if (k == "http-referrer" || k == "http-referer") referer = v
+                }
+                line.startsWith("#") -> {}
+                isStreamUrl(line) -> {
+                    val n = name
+                    if (!n.isNullOrBlank()) out += LiveChannel(n, line, group, source, logo, catchup, catchupDays, ua, referer)
+                    name = null
                 }
             }
-            i++
+        }
+        return out
+    }
+
+    private fun parseTxt(text: String, source: String): List<LiveChannel> {
+        val out = mutableListOf<LiveChannel>()
+        var group = ""
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#genre#", true)) {
+                val g = line.substring(7).trim().trimStart(',').trim()
+                if (g.isNotEmpty()) group = g
+                continue
+            }
+            if (line.startsWith("//") || line.startsWith("#")) continue
+            var comma = line.indexOf(',')
+            if (comma <= 0) comma = line.indexOf('，')
+            if (comma <= 0) continue
+            val name = line.substring(0, comma).trim()
+            val value = line.substring(comma + 1).trim()
+            if (value.equals("#genre#", true)) {
+                if (name.isNotEmpty()) group = name
+                continue
+            }
+            if (name.isEmpty()) continue
+            for (part in value.split('#')) {
+                var u = part.trim()
+                val d = u.indexOf('$')
+                if (d > 0) u = u.substring(0, d).trim()
+                if (isStreamUrl(u)) out += LiveChannel(name, u, group, source)
+            }
         }
         return out
     }

@@ -29,3 +29,6 @@ actual fun hasArmAbi(): Boolean {
     val abis = Build.SUPPORTED_ABIS
     return "arm64-v8a" in abis || "armeabi-v7a" in abis
 }
+
+actual fun defaultFlavor(): Flavor = Flavor.Android
+actual fun platformIsIos(): Boolean = false

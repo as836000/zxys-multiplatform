@@ -1,5 +1,7 @@
 package com.linas.zxys.ui.settings
 
+import com.linas.zxys.data.forThisPlatform
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,7 +60,7 @@ fun SourcesScreen() {
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     var history by remember { mutableStateOf(app.stores.loadImportHistory()) }
-    var sources by remember { mutableStateOf(app.stores.loadVodSources()) }
+    var sources by remember { mutableStateOf(app.stores.loadVodSources().forThisPlatform()) }
     var subs by remember { mutableStateOf(app.stores.loadLiveSubs()) }
     val vodTest = remember { mutableStateMapOf<String, SourceTestState>() }
     val liveTest = remember { mutableStateMapOf<String, SourceTestState>() }
@@ -68,7 +70,7 @@ fun SourcesScreen() {
 
     fun refresh() {
         history = app.stores.loadImportHistory()
-        sources = app.stores.loadVodSources()
+        sources = app.stores.loadVodSources().forThisPlatform()
         subs = app.stores.loadLiveSubs()
         app.vod.refreshSources()
     }
@@ -227,6 +229,7 @@ private fun VodSourceRow(s: VodSource, test: SourceTestState?, onChanged: () -> 
                 Text(s.name, color = if (runnable && s.enabled) c.text else c.text3, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 Tag(when (s.kind) { "jar" -> "JAR"; "spider" -> "PY"; "website" -> "网站"; else -> "接口" })
                 if (!runnable) Tag(app.repo.spider.unavailableReason, gold = true)
+                if (s.kind == "api" && s.isXmlCms) Tag("XML")
                 if (!s.searchable) Tag("不参与搜索")
             }
             val line = test?.statusText()?.replace("✗", "×") ?: s.api.removePrefix("pasted:").take(80)

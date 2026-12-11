@@ -145,7 +145,7 @@ fun TvHome() {
         if (detailCache.containsKey(h.key)) return@LaunchedEffect
         delay(500)
         try {
-            VodClient.detail(src.api, id).getOrNull()?.let { detailCache[h.key] = it }
+            VodClient.detail(src.api, id, src.isXmlCms).getOrNull()?.let { detailCache[h.key] = it }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {

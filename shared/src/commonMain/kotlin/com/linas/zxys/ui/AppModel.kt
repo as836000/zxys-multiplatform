@@ -138,7 +138,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         if (backgroundStarted) return
         backgroundStarted = true
         runCatching { com.linas.zxys.ui.cast.CastReceiver.ensure(this) }
-        if (repo.spider is com.linas.zxys.cast.TvBackedSpiderEngine) {
+        // 0.4.1：非安卓端不显示 jar/py 源（照旧版），「电视当引擎」保活也不用开
+        if (repo.spider is com.linas.zxys.cast.TvBackedSpiderEngine && com.linas.zxys.data.PlatformProfile.showsEngineSources) {
             runCatching { com.linas.zxys.cast.Cast.startEngineKeeper() }
             scope.launch {
                 var last = com.linas.zxys.cast.Cast.engineAvailable.value

@@ -108,25 +108,35 @@ object VlcjRuntime {
         return ok
     }
 
+    /**
+     * 0.4.1：照旧 WPF App.CreateLibVLC + PlayerView.CreateMediaAndPlay：软解、--adaptive-logic=highest（HLS 主列表锁最高清）、
+     * 浏览器 UA（WPF 用 Chrome/120 那条）、网络缓存 5 秒（WPF 点播直播都是 5000：“30 秒等太久，5 秒实测又顺又不卡”）。
+     * 画面走 vlcj 回调自己画（Compose），所以没有 WPF 的 --vout 选择。
+     */
     fun options(profile: VlcjProfile): List<String> {
         val base = arrayListOf(
             "--no-video-title-show",
             "--no-snapshot-preview",
             "--no-osd",
             "--http-reconnect",
-            // 旧 Windows 版 11-05 实测：那台机器 GPU 硬解绿屏 → 软解；画面本来就走 CPU 回调，硬解也省不了拷贝。
             "--avcodec-hw=none",
+            "--adaptive-logic=highest",
             "--drop-late-frames",
             "--skip-frames",
             "--http-user-agent=$BROWSER_UA",
             "--quiet"
         )
         base += when (profile) {
-            VlcjProfile.LIVE -> listOf("--network-caching=1000", "--live-caching=300", "--file-caching=300")
-            // fix13/15：去广告后是本地 m3u8（file），分片仍走网络缓存
+            VlcjProfile.LIVE -> listOf("--network-caching=5000", "--live-caching=300", "--file-caching=300")
             VlcjProfile.VOD -> listOf("--network-caching=5000", "--live-caching=300", "--file-caching=3000")
         }
         return base
+    }
+
+    /** 旧 WPF IsCctvOrigin：央视来源（host 含 cctv / kcdnvip）的流按媒体带 Referer https://tv.cctv.com/。 */
+    fun isCctvOrigin(url: String): Boolean {
+        val host = url.substringAfter("://", "").substringBefore('/').substringBefore('?').lowercase()
+        return host.contains("cctv") || host.contains("kcdnvip")
     }
 
     /** 每个档一个 libVLC 实例（进程内复用，不释放；播放器每一路新建、后台释放）。失败返回 null，原因在 [lastError]。 */

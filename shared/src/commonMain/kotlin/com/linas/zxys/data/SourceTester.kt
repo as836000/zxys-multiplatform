@@ -55,7 +55,7 @@ class SourceTester(private val spider: SpiderEngine = createSpiderEngine()) {
     private suspend fun testVodSourceInner(source: VodSource): SourceTestState { return try {
         when (source.kind) {
             "api" -> {
-                val r = withHardTimeout { VodClient.browse(source.api, source.name, "", 1) }
+                val r = withHardTimeout { VodClient.browse(source.api, source.name, "", 1, xml = source.isXmlCms) }
                     ?: return SourceTestState(SourceTestStatus.FAILED, "连接超时")
                 r.fold({ SourceTestState(SourceTestStatus.OK) }, { SourceTestState(SourceTestStatus.FAILED, VodClient.describeFailure(it)) })
             }

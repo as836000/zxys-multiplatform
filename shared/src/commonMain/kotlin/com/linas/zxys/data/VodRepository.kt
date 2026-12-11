@@ -24,12 +24,12 @@ class VodRepository(
 
     /** 浏览可用的源（启用 + api/引擎源）。来源 VodViewModel.loadApiSources。 */
     fun browsableSources(): List<VodSource> =
-        stores.loadVodSources().filter { it.enabled && (it.kind == "api" || it.isEngineKind) }
+        stores.loadVodSources().forThisPlatform().filter { it.enabled && (it.kind == "api" || it.isEngineKind) }
 
     suspend fun types(src: VodSource): List<Pair<String, String>> {
         val engine = engineFor(src)
         if (engine != null) return engine.home(src).getOrElse { return emptyList() }
-        return VodClient.fetchTypes(src.api)
+        return VodClient.fetchTypes(src.api, src.isXmlCms)
     }
 
     /** Task 8：引擎源空分类时取第一个分类的列表当推荐页。 */
@@ -39,18 +39,18 @@ class VodRepository(
             var t = type
             if (t.isEmpty()) t = engine.home(src).getOrNull()?.firstOrNull()?.first ?: ""
             engine.browse(src, t, page).map { (items, _) -> items.map { it.copy(sourceId = src.id) } }
-        } else VodClient.browse(src.api, src.name, type, page, src.id)
+        } else VodClient.browse(src.api, src.name, type, page, src.id, src.isXmlCms)
     }
 
     suspend fun detail(src: VodSource, vodId: String): Result<VodDetail> {
         val engine = engineFor(src)
-        return engine?.detail(src, vodId) ?: VodClient.detail(src.api, vodId)
+        return engine?.detail(src, vodId) ?: VodClient.detail(src.api, vodId, src.isXmlCms)
     }
 
     /** 单源搜索（结果带 sourceId）。 */
     suspend fun searchOne(src: VodSource, wd: String): Result<List<VodItem>> = try {
         val engine = engineFor(src)
-        val r = engine?.search(src, wd) ?: VodClient.search(src.api, src.name, wd, src.id)
+        val r = engine?.search(src, wd) ?: VodClient.search(src.api, src.name, wd, src.id, src.isXmlCms)
         r.map { list -> list.map { it.copy(sourceId = src.id) } }
     } catch (e: CancellationException) {
         throw e
@@ -99,7 +99,7 @@ class VodRepository(
     suspend fun resolveAltSourceLineEpisodes(source: VodSource, vodId: String, epName: String, fallbackIndex: Int = -1): List<AltSourceEp> =
         withTimeoutOrNull(PlayerConfig.resolveTimeoutMs) {
             val engine = engineFor(source)
-            val d = (engine?.detail(source, vodId) ?: VodClient.detail(source.api, vodId)).getOrNull()
+            val d = (engine?.detail(source, vodId) ?: VodClient.detail(source.api, vodId, source.isXmlCms)).getOrNull()
                 ?: return@withTimeoutOrNull emptyList()
             val out = mutableListOf<AltSourceEp>()
             for (line in d.lines) {

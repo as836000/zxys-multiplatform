@@ -192,7 +192,7 @@ private fun CastSettings() {
         }
     }
     SettingRow("投到电视 / 遥控", "找同一 WiFi 下装了 ZXYS 的电视", "打开") { app.openCast() }
-    if (app.repo.spider is com.linas.zxys.cast.TvBackedSpiderEngine) {
+    if (app.repo.spider is com.linas.zxys.cast.TvBackedSpiderEngine && com.linas.zxys.data.PlatformProfile.showsEngineSources) {
         var useTv by remember { mutableStateOf(com.linas.zxys.cast.Cast.store.load().useTvEngine) }
         val avail by com.linas.zxys.cast.Cast.engineAvailable.collectAsState()
         SettingRow(
