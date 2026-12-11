@@ -59,19 +59,36 @@ jobs:
           Get-Content "$app/app/ZXYS.cfg" | Select-Object -First 20
           if (Test-Path "$app/runtime/bin/java.exe") { & "$app/runtime/bin/java.exe" -version } else { Write-Host "runtime 里没有 java.exe（jlink strip-native-commands），以下用 ZXYS.exe 冒烟" }
 
-      - name: 冒烟：ZXYS.exe 在 ASCII 路径 / 中文+空格路径启动
+      - name: 诊断旧绿色版（沙箱 Linux 拼的 jre + .bat）：ASCII / 中文路径 / chcp 65001 下 java -version
+        if: ${{ inputs.diag_tag != '' }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Write-Host "ANSI codepage: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').ACP)  OEM: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP)"
+          gh release download "${{ inputs.diag_tag }}" --repo "$env:GITHUB_REPOSITORY" --pattern "*windows.zip" --dir old
+          $zip = (Get-ChildItem old/*.zip | Select-Object -First 1).FullName
+          foreach ($root in @("C:\zd\ascii", "C:\zd\中文 路径")) {
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            7z x -y "-o$root" $zip | Out-Null
+            $d = (Get-ChildItem $root -Directory | Select-Object -First 1).FullName
+            Write-Host "===== $d"
+            Write-Host "modules: $((Get-Item "$d\jre\lib\modules").Length) bytes  sha256 $((Get-FileHash "$d\jre\lib\modules").Hash)"
+            & "$d\jre\bin\java.exe" -version 2>&1 | ForEach-Object { "  java -version: $_" }
+            Write-Host "  exit=$LASTEXITCODE"
+            cmd /c "chcp 65001 >nul & ""$d\jre\bin\java.exe"" -version" 2>&1 | ForEach-Object { "  chcp65001: $_" }
+            Write-Host "  exit(chcp65001)=$LASTEXITCODE"
+          }
+
+      - name: 冒烟：ZXYS.exe 在 ASCII 路径（必须过）/ 中文+空格路径（直接启动、经 8.3 短路径启动，只报告）
         shell: pwsh
         run: |
           $src = (Resolve-Path "desktopApp/build/compose/binaries/main-release/app/ZXYS").Path
-          $dirs = @("C:\zs\ascii\ZXYS", "C:\zs\中文 路径\ZXYS")
-          $bad = 0
-          foreach ($d in $dirs) {
-            New-Item -ItemType Directory -Force -Path (Split-Path $d) | Out-Null
-            Copy-Item -Recurse -Force $src $d
+          function Run-Smoke([string]$exe, [string]$label) {
             $log = Join-Path $env:RUNNER_TEMP ("smoke-" + [guid]::NewGuid().ToString() + ".txt")
+            $err = "$log.stderr"
             $env:ZXYS_SMOKE_FILE = $log
             $env:ZXYS_SMOKE_EXIT = "1"
-            $p = Start-Process -FilePath (Join-Path $d "ZXYS.exe") -WorkingDirectory $d -PassThru
+            $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru -RedirectStandardError $err
             $ok = $false
             for ($i = 0; $i -lt 90; $i++) {
               Start-Sleep -Seconds 1
@@ -79,15 +96,28 @@ jobs:
               if ($p.HasExited) { break }
             }
             Start-Sleep -Seconds 4
-            Write-Host "== $d  exited=$($p.HasExited) exit=$(if ($p.HasExited) { $p.ExitCode } else { 'running' })"
-            if (Test-Path $log) { Get-Content $log } else { Write-Host "没有冒烟日志（JVM 没起来）" }
+            Write-Host "== [$label] $exe  exited=$($p.HasExited) exit=$(if ($p.HasExited) { $p.ExitCode } else { 'running' })"
+            if (Test-Path $log) { Get-Content $log } else { Write-Host "  没有冒烟日志（JVM 没起来）" }
+            if ((Test-Path $err) -and (Get-Item $err).Length -gt 0) { Get-Content $err | Select-Object -First 15 | ForEach-Object { "  stderr: $_" } }
             if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
             Get-Process -Name ZXYS -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            if (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern "JVM_OK" -Quiet))) { Write-Host "SMOKE_FAIL JVM $d"; $bad++ }
-            elseif (-not $ok) { Write-Host "SMOKE_WARN 窗口没确认画出 $d" }
-            else { Write-Host "SMOKE_OK $d" }
+            Start-Sleep -Seconds 2
+            $jvm = (Test-Path $log) -and (Select-String -Path $log -Pattern "JVM_OK" -Quiet)
+            Write-Host ("  RESULT [$label] " + $(if ($jvm -and $ok) { "SMOKE_OK" } elseif ($jvm) { "JVM_OK_NO_WINDOW" } else { "SMOKE_FAIL" }))
+            return $jvm
           }
-          if ($bad -gt 0) { exit 1 }
+          Write-Host "ANSI codepage: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').ACP)"
+          New-Item -ItemType Directory -Force -Path "C:\zs\ascii" | Out-Null
+          Copy-Item -Recurse -Force $src "C:\zs\ascii\ZXYS"
+          $asciiOk = Run-Smoke "C:\zs\ascii\ZXYS\ZXYS.exe" "ascii"
+          $cn = "C:\zs\中文 路径"
+          New-Item -ItemType Directory -Force -Path $cn | Out-Null
+          Copy-Item -Recurse -Force $src "$cn\ZXYS"
+          $null = Run-Smoke "$cn\ZXYS\ZXYS.exe" "中文路径-直接"
+          $short = (New-Object -ComObject Scripting.FileSystemObject).GetFile("$cn\ZXYS\ZXYS.exe").ShortPath
+          Write-Host "8.3 短路径：$short"
+          $null = Run-Smoke $short "中文路径-短路径"
+          if (-not $asciiOk) { Write-Error "ASCII 路径冒烟失败"; exit 1 }
 
       - name: 打 zip（ZXYS-Next-<版本>-windows/ZXYS.exe …）
         shell: pwsh
@@ -104,6 +134,8 @@ jobs:
           启动：双击 ZXYS.exe。
           画面黑屏 / 花屏 / 很卡：双击「ZXYS-软件渲染.bat」。
           解压后整个文件夹一起放（ZXYS.exe 依赖同目录的 app\ 和 runtime\），可以给 ZXYS.exe 建桌面快捷方式。
+          请解压到只含英文、数字的路径（如 D:\ZXYS）。路径里有中文等字符、而 Windows 的「非 Unicode 程序的语言」不是中文时，
+          Java 会报 “Failed setting boot class path” 打不开。msi 安装包装在 %LOCALAPPDATA%\ZXYS，没有这个问题。
           也可以用 msi 安装包（装到当前用户，不需要管理员，自动建开始菜单和桌面快捷方式）。
 
           自带 Java 17 运行时（runtime\）和 VLC 播放组件（app\resources\vlc\），不用另外安装。
@@ -134,22 +166,3 @@ jobs:
           path: desktopApp/build/compose/binaries/main-release/msi/*.msi
           retention-days: 14
 
-      - name: 诊断旧绿色版（沙箱 Linux 拼的 jre + .bat）：ASCII / 中文路径 / chcp 65001 下 java -version
-        if: ${{ inputs.diag_tag != '' }}
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          Write-Host "ANSI codepage: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').ACP)  OEM: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP)"
-          gh release download "${{ inputs.diag_tag }}" --repo "$env:GITHUB_REPOSITORY" --pattern "*windows.zip" --dir old
-          $zip = (Get-ChildItem old/*.zip | Select-Object -First 1).FullName
-          foreach ($root in @("C:\zd\ascii", "C:\zd\中文 路径")) {
-            New-Item -ItemType Directory -Force -Path $root | Out-Null
-            7z x -y "-o$root" $zip | Out-Null
-            $d = (Get-ChildItem $root -Directory | Select-Object -First 1).FullName
-            Write-Host "===== $d"
-            Write-Host "modules: $((Get-Item "$d\jre\lib\modules").Length) bytes  sha256 $((Get-FileHash "$d\jre\lib\modules").Hash)"
-            & "$d\jre\bin\java.exe" -version 2>&1 | ForEach-Object { "  java -version: $_" }
-            Write-Host "  exit=$LASTEXITCODE"
-            cmd /c "chcp 65001 >nul & ""$d\jre\bin\java.exe"" -version" 2>&1 | ForEach-Object { "  chcp65001: $_" }
-            Write-Host "  exit(chcp65001)=$LASTEXITCODE"
-          }

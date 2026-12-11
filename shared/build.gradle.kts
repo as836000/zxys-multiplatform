@@ -8,6 +8,20 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+
+// 0.4.3：生成 TEST_RES_DIR 常量（commonTest/resources 的绝对路径），各端测试共用
+val genTestResDir = tasks.register("genTestResDir") {
+    val out = layout.buildDirectory.dir("generated/testResDir/kotlin")
+    val abs = file("src/commonTest/resources").absolutePath.replace("\\", "/")
+    inputs.property("dir", abs)
+    outputs.dir(out)
+    doLast {
+        val f = out.get().file("com/linas/zxys/data/TestResDir.kt").asFile
+        f.parentFile.mkdirs()
+        f.writeText("package com.linas.zxys.data\n\ninternal const val TEST_RES_DIR = \"" + abs + "\"\n")
+    }
+}
+
 kotlin {
     androidTarget {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
@@ -47,6 +61,10 @@ kotlin {
             api(libs.multiplatform.settings)
             implementation(libs.kotlinx.datetime)
             implementation(libs.atomicfu)
+        }
+        commonTest {
+            // 0.4.3：测试夹具（fty.json）用绝对路径读——iOS 模拟器跑测试时工作目录不是模块目录，相对路径读不到
+            kotlin.srcDir(genTestResDir)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

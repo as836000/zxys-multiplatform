@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
  */
 class AppleChain042Test {
     private val fty: String by lazy {
-        platformFileSystem().read("src/commonTest/resources/fty.json".toPath()) { readUtf8() }
+        platformFileSystem().read("$TEST_RES_DIR/fty.json".toPath()) { readUtf8() }
     }
 
     private fun newStores() = Stores(("/t/" + randomId()).toPath(), FakeFileSystem())

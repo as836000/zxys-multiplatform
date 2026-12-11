@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 /** 导入解析。fty.json 是 https://qist.wyfc.qzz.io/fty.json 的副本（旧项目 out/fty.json）。期望值按旧版 ImportStore/VodClient 的真实行为。 */
 class ImportStoreTest {
     private val fty: String by lazy {
-        platformFileSystem().read("src/commonTest/resources/fty.json".toPath()) { readUtf8() }
+        platformFileSystem().read("$TEST_RES_DIR/fty.json".toPath()) { readUtf8() }
     }
 
     private fun newStores() = Stores(("/t/" + randomId()).toPath(), FakeFileSystem())
