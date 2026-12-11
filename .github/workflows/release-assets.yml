@@ -61,6 +61,15 @@ jobs:
           f=$(ls dl/zxys-windows-x64/*.zip 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-windows.zip"
           f=$(ls dl/zxys-macos-x86_64-dmg/*.dmg 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-mac-intel.dmg"
           if [ -d extra ]; then find extra -maxdepth 1 -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.dmg' \) -exec cp {} up/ \; ; fi
+          # 超过 100MB 的包（Git 单文件上限）在分支里切成 <名>.part-aa/ab/…，这里拼回原文件；有 <名>.sha256 就校验
+          if [ -d extra ]; then
+            for first in extra/*.part-aa; do
+              [ -e "$first" ] || continue
+              base=${first%.part-aa}; name=$(basename "$base")
+              cat "$base".part-* > "up/$name"
+              if [ -f "$base.sha256" ]; then (cd up && echo "$(cut -d' ' -f1 "../$base.sha256")  $name" | sha256sum -c -); fi
+            done
+          fi
           ls -la up
           [ -n "$(ls up)" ] || { echo "nothing to upload"; exit 1; }
           gh release upload "$TAG" up/* --clobber --repo "$GITHUB_REPOSITORY"
