@@ -24,6 +24,9 @@ data class ZxLayout(val tv: Boolean, val isTvDevice: Boolean)
 
 val LocalZxLayout = staticCompositionLocalOf { ZxLayout(tv = false, isTvDevice = false) }
 
+/** 0.4.6：AppRoot 的整屏缩放系数（宽屏按 1600 设计宽缩，手机横屏常是 0.62）。触摸目标要按真实尺寸算时除以它。 */
+val LocalUiScale = staticCompositionLocalOf { 1f }
+
 /** 截图测试用：按地址直接给画（不走网络）。正式运行为 null。 */
 val LocalImageOverride = staticCompositionLocalOf<((String) -> Painter?)?> { null }
 

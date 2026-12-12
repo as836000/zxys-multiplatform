@@ -281,13 +281,27 @@ private fun ControlsOverlay(
             Modifier.fillMaxWidth().fillMaxHeight(0.42f).align(Alignment.BottomCenter)
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
         )
+        // 0.4.6：触屏（手机 / 平板）左上角整块透明返回热区：从屏幕角（含刘海 / 状态栏区域）到返回钮外侧 12dp 都能点返回。
+        // 放在顶栏下面：顶栏里的返回钮照常收点击，其余空白处的点击落到这里。
+        val touch = !LocalZxLayout.current.isTvDevice && DeviceControls.toggleFullscreen == null
+        val scale = LocalUiScale.current.coerceAtLeast(0.3f)
+        val backSize = if (touch) maxOf(if (tv) 60.dp else 44.dp, 48.dp / scale) else if (tv) 60.dp else 44.dp
+        val topPad = if (tv) 56.dp else 16.dp
+        if (touch) Box(
+            Modifier.align(Alignment.TopStart)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { app.pop() }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Top))
+                .size(width = padH + backSize + 12.dp / scale, height = topPad + backSize + 12.dp / scale)
+        )
         // ---- 顶部：片名 + 集名；右上：源 · 线路 ----
-        Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(start = padH, end = padH, top = if (tv) 56.dp else 16.dp), verticalAlignment = Alignment.Top) {
+        Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(start = padH, end = padH, top = topPad), verticalAlignment = Alignment.Top) {
             // 0.4.2：返回钮只在真电视上不显示（遥控有返回键）；以前按「宽屏布局」判断，
             // Windows / Mac 窗口和 iPhone、安卓手机横屏播放都是宽屏 → 没有返回钮
             if (!LocalZxLayout.current.isTvDevice) {
                 // 0.2.8：返回键 22dp → 44dp 玻璃圆钮
-                IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }, Modifier.padding(end = if (tv) 20.dp else 12.dp), size = if (tv) 60.dp else 44.dp)
+                // 0.4.6：手机横屏是「宽屏布局」，整屏按 1600 设计宽缩放（≈0.62×），60dp 的钮实际只有 ~37pt → 难点。
+                // 触屏端按真实尺寸保证：圆钮 ≥ 48（≈iOS 44pt / 安卓 48dp），左上角整块还有透明返回热区（见下）
+                IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }, Modifier.padding(end = if (tv) 20.dp else 12.dp), size = backSize)
             }
             Column(Modifier.weight(1f)) {
                 Text(ctl.title, color = c.text, fontSize = if (tv) 40.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)

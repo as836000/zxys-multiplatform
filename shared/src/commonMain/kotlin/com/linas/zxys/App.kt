@@ -88,6 +88,7 @@ fun AppRoot(app: AppModel) {
                 CompositionLocalProvider(
                     LocalDensity provides density,
                     LocalZxLayout provides ZxLayout(tv = tvLayout, isTvDevice = app.isTv),
+                    LocalUiScale provides factor,
                     // 0.2.8：焦点滚动统一手感（安卓 TV 默认的「钉 30% + 125ms 猛跳」换成「看得见不动、要动留边距、300ms 缓动」）
                     androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides rememberZxBringIntoView(if (tvLayout) 48.dp else 24.dp),
                 ) {
