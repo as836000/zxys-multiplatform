@@ -63,10 +63,23 @@ actual fun PlayerSurface(engine: PlayerEngine, modifier: Modifier) {
 
 /** 0.4.5：缓冲宽高 → 去掉对齐填充后的可见宽高（visW/visH 是轨道信息里的片源尺寸，0 = 不知道 → 不裁）。 */
 internal fun cropToVisible(bufW: Int, bufH: Int, visW: Int, visH: Int): Pair<Int, Int> {
-    if (visW <= 0 || visH <= 0 || bufW <= 0 || bufH <= 0) return bufW to bufH
+    if (bufW <= 0 || bufH <= 0) return bufW to bufH
+    if (visW <= 0 || visH <= 0) return guessPadding(bufW, bufH)
     val k = if (visW > bufW + 16) bufW.toFloat() / visW else 1f // 4K 被缩小过
     val w = minOf(bufW, kotlin.math.round(visW * k).toInt()).coerceAtLeast(1)
     val h = minOf(bufH, kotlin.math.round(visH * k).toInt()).coerceAtLeast(1)
     // 只裁「填充」量级的差（≤ 8%）；差得多说明轨道信息是别的清晰度的，不信它
     return if (bufW - w <= bufW * 0.08f && bufH - h <= bufH * 0.08f) w to h else bufW to bufH
+}
+
+/**
+ * 0.4.5：读不到轨道尺寸时（CI Windows runner 上直播 HLS 实测 SAR / 轨道信息一直是空的）按常见规格猜填充：
+ * 缓冲高比标准高（1080/720/540/480/360）多出 1～16 行、且宽正好是该标准高的 16:9 宽 → 裁到标准高。
+ */
+internal fun guessPadding(bufW: Int, bufH: Int): Pair<Int, Int> {
+    for (h in intArrayOf(1080, 720, 540, 480, 360)) {
+        val extra = bufH - h
+        if (extra in 1..16 && kotlin.math.abs(bufW - h * 16 / 9) <= 2) return bufW to h
+    }
+    return bufW to bufH
 }

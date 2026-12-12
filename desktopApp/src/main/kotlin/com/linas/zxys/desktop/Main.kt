@@ -118,7 +118,7 @@ private suspend fun smokePlay(log: (String) -> Unit) {
             kotlinx.coroutines.delay(500)
             if (firstAt < 0 && eng.hasStarted && eng.frames.frameCount > 0) firstAt = i
             if (firstAt >= 0) { ticks++; if (eng.isBuffering) bufAfter++ }
-            if (i % 6 == 0) log("PLAY[$tag] t=${i / 2}s state=${eng.state.value} pos=${eng.positionMs} frames=${eng.frames.frameCount} isBuffering=${eng.isBuffering} img=${eng.frames.image?.width}x${eng.frames.image?.height} sar=${eng.frames.sampleAspect}")
+            if (i % 6 == 0) log("PLAY[$tag] t=${i / 2}s state=${eng.state.value} pos=${eng.positionMs} frames=${eng.frames.frameCount} isBuffering=${eng.isBuffering} img=${eng.frames.image?.width}x${eng.frames.image?.height} sar=${eng.frames.sampleAspect} vis=${eng.frames.visibleW}x${eng.frames.visibleH} aspect=${eng.frames.displayAspect}")
         }
         log("PLAY_RESULT[$tag] firstFrameAt=${if (firstAt < 0) "none" else "${firstAt / 2}s"} frames=${eng.frames.frameCount} bufferingAfterFirstFrame=$bufAfter/$ticks")
         eng.frames.image?.let { img ->

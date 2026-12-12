@@ -244,7 +244,14 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     /** 像素宽高比（广电 720×576 16:9 这类变形片要靠它才不扁）。 */
     private fun readAspect(p: EmbeddedMediaPlayer) {
         try {
-            val v = p.media().info().videoTracks().firstOrNull() ?: return
+            val v = p.media().info().videoTracks().firstOrNull()
+            if (v == null) {
+                // 0.4.5：轨道信息没有（Windows 上直播 HLS 实测）→ 退一步读视频尺寸（libvlc_video_get_size），至少知道可见宽高
+                val d = p.video().videoDimension() ?: return
+                if (d.width <= 0 || d.height <= 0) return
+                scope.launch { if (mp === p) { frames.visibleW = d.width; frames.visibleH = d.height } }
+                return
+            }
             val w = v.width(); val h = v.height()
             if (w <= 0 || h <= 0) return
             val num = v.sampleAspectRatio(); val den = v.sampleAspectRatioBase()
