@@ -72,8 +72,67 @@ class ZxysApp : Application() {
  */
 private fun readCrashLogcat(ctx: android.content.Context): String? {
     return try {
-        val proc = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "3000")
-            .redirectErrorStream(true).start()
+        // 0.4.6：显式读 crash 缓冲区（原生崩溃的 backtrace / AndroidRuntime 堆栈在这里；部分 ROM / 蓝叠默认不带它），
+        // 读不了就退回默认缓冲区
+        val snapshot = runLogcat(listOf("logcat", "-d", "-v", "threadtime", "-b", "main", "-b", "system", "-b", "crash", "-t", "3000"))
+            .takeIf { it.isNotEmpty() && !(it.size < 3 && it.any { l -> l.contains("Unable to open log device") || l.contains("Permission denied") }) }
+            ?: runLogcat(listOf("logcat", "-d", "-v", "threadtime", "-t", "3000"))
+        val exitInfo = lastExitReason(ctx)
+        if (snapshot.isEmpty()) return exitInfo
+        val keys = listOf(
+            "Fatal signal", " F libc", " F DEBUG", "backtrace", "Abort message", "SIGSEGV", "SIGABRT",
+            "SIGILL", "SIGBUS", "houdini", "Houdini", "AndroidRuntime", "FATAL", "native crash",
+            "lowmemorykiller", "Process com.linas", "OutOfMemory", "Out of memory"
+        )
+        val hit = snapshot.filter { l -> keys.any { l.contains(it) } || Regex(" F [A-Za-z]").containsMatchIn(l) }
+        val out = (hit.takeLast(120) + listOf("—— 最后 20 行 ——") + snapshot.takeLast(20))
+        val culprit = com.linas.zxys.data.NativeLibPolicy.findCulprit(snapshot)
+        val head = if (culprit != null) {
+            com.linas.zxys.engine.NativeLibGuard.addLearned(culprit)
+            "已隔离 jar 自带的原生库：${culprit.substringAfterLast('/')}（崩溃前一刻刚加载它；对应源的弹幕等附加功能可能不可用，其他照常）\n"
+        } else ""
+        (exitInfo?.let { it + "\n" } ?: "") + head + out.joinToString("\n")
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+/** 0.4.6：系统记下的上一次进程退出原因（安卓 11+：被内存不足杀 / 原生崩溃 / 信号 / ANR，带当时内存占用）。
+ * 蓝叠等环境里崩溃那一刻的 logcat 常常已经读不到，这条至少说明是怎么没的。 */
+private fun lastExitReason(ctx: android.content.Context): String? {
+    if (android.os.Build.VERSION.SDK_INT < 30) return null
+    return try {
+        val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val list = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 3)
+        val e = list.firstOrNull() ?: return null
+        val reason = when (e.reason) {
+            android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "内存不足被系统杀掉"
+            android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "原生崩溃（native）"
+            android.app.ApplicationExitInfo.REASON_CRASH -> "Java 崩溃"
+            android.app.ApplicationExitInfo.REASON_SIGNALED -> "被信号杀掉（signal ${e.status}）"
+            android.app.ApplicationExitInfo.REASON_ANR -> "无响应（ANR）"
+            android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "资源占用过高被杀"
+            android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "自己退出（status ${e.status}）"
+            android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "用户 / 系统强行停止"
+            android.app.ApplicationExitInfo.REASON_OTHER -> "其他"
+            else -> "原因码 ${e.reason}"
+        }
+        val t = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(e.timestamp))
+        val trace = try {
+            if (e.reason == android.app.ApplicationExitInfo.REASON_ANR)
+                e.traceInputStream?.bufferedReader()?.useLines { it.take(40).joinToString("\n") }
+            else null
+        } catch (_: Throwable) { null }
+        "上次退出（系统记录）：$t · $reason · pss ${e.pss / 1024}MB rss ${e.rss / 1024}MB · ${e.description ?: ""}" +
+            (trace?.let { "\n$it" } ?: "")
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+private fun runLogcat(cmd: List<String>): List<String> {
+    return try {
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
         val lines: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
         val reader = Thread {
             try {
@@ -84,22 +143,8 @@ private fun readCrashLogcat(ctx: android.content.Context): String? {
         reader.start()
         reader.join(3000)
         try { proc.destroy() } catch (_: Throwable) { }
-        val snapshot = synchronized(lines) { ArrayList(lines) }
-        if (snapshot.isEmpty()) return null
-        val keys = listOf(
-            "Fatal signal", " F libc", " F DEBUG", "backtrace", "Abort message", "SIGSEGV", "SIGABRT",
-            "SIGILL", "SIGBUS", "houdini", "Houdini", "AndroidRuntime", "FATAL", "native crash",
-            "lowmemorykiller", "Process com.linas"
-        )
-        val hit = snapshot.filter { l -> keys.any { l.contains(it) } || Regex(" F [A-Za-z]").containsMatchIn(l) }
-        val out = (hit.takeLast(120) + listOf("—— 最后 20 行 ——") + snapshot.takeLast(20))
-        val culprit = com.linas.zxys.data.NativeLibPolicy.findCulprit(snapshot)
-        val head = if (culprit != null) {
-            com.linas.zxys.engine.NativeLibGuard.addLearned(culprit)
-            "已隔离 jar 自带的原生库：${culprit.substringAfterLast('/')}（崩溃前一刻刚加载它；对应源的弹幕等附加功能可能不可用，其他照常）\n"
-        } else ""
-        head + out.joinToString("\n")
+        synchronized(lines) { ArrayList(lines) }
     } catch (_: Throwable) {
-        null
+        emptyList()
     }
 }

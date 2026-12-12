@@ -25,6 +25,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
+        // 0.4.6：刘海 / 打孔屏横屏全屏播放时画面铺进刘海一侧（同 fix16 Immersive：SHORT_EDGES；安卓 11+ 用 ALWAYS），
+        // 不然系统把刘海那条让出来 → 横屏左边一块黑、画面不居中
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            try {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = if (android.os.Build.VERSION.SDK_INT >= 30)
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            } catch (_: Throwable) { }
+        }
         super.onCreate(savedInstanceState)
         isTv = isTelevision()
         installDeviceControls()

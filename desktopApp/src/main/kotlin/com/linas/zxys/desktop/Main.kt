@@ -109,10 +109,16 @@ private suspend fun smokePlay(log: (String) -> Unit) {
         log("VOD 首页 ${items.size} 条，详情「${items.first().name}」线路 ${d.lines.map { it.name + "·" + it.episodes.size }}")
         d.lines.firstOrNull()?.episodes?.firstOrNull()?.url
     }.getOrElse { log("VOD 失败 $it"); null } else null
-    val targets = listOfNotNull(live.channels.firstOrNull()?.let { Triple("live", it.url, false) }, vodUrl?.let { Triple("vod", it, true) })
+    // 0.4.6：点播再测一遍不去广告（区分「去广告本地列表」与「流本身 / 网络」）；每路都记音频状态，最后测一次原地重开后是否仍有声（以前重开会把整个进程的音频会话静音）
+    val targets = listOfNotNull(
+        live.channels.firstOrNull()?.let { Triple("live", it.url, false) },
+        vodUrl?.let { Triple("vod", it, true) },
+        vodUrl?.let { Triple("vod-noad", it, true) }
+    )
+    vodUrl?.let { log("VOD url host=${it.substringAfter("://").substringBefore('/')} ext=${it.substringBefore('?').substringAfterLast('.')}") }
     for ((tag, url, isVod) in targets) {
         val eng = com.linas.zxys.engine.VlcjPlayerEngine(if (isVod) com.linas.zxys.engine.VlcjProfile.VOD else com.linas.zxys.engine.VlcjProfile.LIVE)
-        eng.play(com.linas.zxys.platform.PlayRequest(url = url, vod = isVod, adFilter = isVod))
+        eng.play(com.linas.zxys.platform.PlayRequest(url = url, vod = isVod, adFilter = tag == "vod"))
         var bufAfter = 0; var ticks = 0; var firstAt = -1
         for (i in 0 until 40) {
             kotlinx.coroutines.delay(500)
@@ -121,6 +127,13 @@ private suspend fun smokePlay(log: (String) -> Unit) {
             if (i % 6 == 0) log("PLAY[$tag] t=${i / 2}s state=${eng.state.value} pos=${eng.positionMs} frames=${eng.frames.frameCount} isBuffering=${eng.isBuffering} img=${eng.frames.image?.width}x${eng.frames.image?.height} sar=${eng.frames.sampleAspect} vis=${eng.frames.visibleW}x${eng.frames.visibleH} aspect=${eng.frames.displayAspect}")
         }
         log("PLAY_RESULT[$tag] firstFrameAt=${if (firstAt < 0) "none" else "${firstAt / 2}s"} frames=${eng.frames.frameCount} bufferingAfterFirstFrame=$bufAfter/$ticks")
+        log("AUDIO[$tag] ${eng.audioDiag()}")
+        if (firstAt >= 0) {
+            // 换集 / 起播重试走的就是这条路（stopCurrent → 新播放器）
+            val reopened = eng.reopenAtCurrent(true)
+            kotlinx.coroutines.delay(6000)
+            log("AUDIO_AFTER_REOPEN[$tag] reopened=$reopened state=${eng.state.value} ${eng.audioDiag()}")
+        }
         eng.frames.image?.let { img ->
             runCatching {
                 val out = java.io.File(smokeFile!!.parentFile, "frame-$tag.png")

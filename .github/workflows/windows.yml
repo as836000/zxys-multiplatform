@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: "文件名里的版本号"
-        default: "0.4.5"
+        default: "0.4.6"
       vlc_version:
         description: "随包带的 VLC 版本（3.0.x）"
         default: "3.0.24"
@@ -56,6 +56,14 @@ jobs:
           foreach ($f in @("ZXYS.exe", "runtime/lib/modules", "runtime/bin/server/jvm.dll", "app/ZXYS.cfg", "app/resources/vlc/libvlc.dll", "app/resources/vlc/plugins/video_output/libvmem_plugin.dll")) {
             if (-not (Test-Path "$app/$f")) { Write-Error "缺 $f"; exit 1 } else { Write-Host "ok $f" }
           }
+          # 0.4.6：音频链路必须在（音频输出 mmdevice/directsound、解码 avcodec、TS/HLS 解复用、采样格式转换）
+          $pl = "$app/app/resources/vlc/plugins"
+          foreach ($f in @("audio_output/libmmdevice_plugin.dll", "audio_output/libdirectsound_plugin.dll", "codec/libavcodec_plugin.dll", "demux/libts_plugin.dll", "demux/libadaptive_plugin.dll", "audio_filter/libaudio_format_plugin.dll")) {
+            if (-not (Test-Path "$pl/$f")) { Write-Error "缺音频相关插件 $f"; exit 1 } else { Write-Host "ok $f" }
+          }
+          Write-Host "audio_output:"; Get-ChildItem "$pl/audio_output" | ForEach-Object { Write-Host "  $($_.Name)" }
+          Write-Host "audio_filter:"; Get-ChildItem "$pl/audio_filter" | ForEach-Object { Write-Host "  $($_.Name)" }
+          Write-Host "audio_mixer:"; Get-ChildItem "$pl/audio_mixer" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.Name)" }
           Get-Content "$app/app/ZXYS.cfg" | Select-Object -First 20
           if (Test-Path "$app/runtime/bin/java.exe") { & "$app/runtime/bin/java.exe" -version } else { Write-Host "runtime 里没有 java.exe（jlink strip-native-commands），以下用 ZXYS.exe 冒烟" }
 
@@ -119,7 +127,7 @@ jobs:
           $null = Run-Smoke $short "中文路径-短路径"
           if (-not $asciiOk) { Write-Error "ASCII 路径冒烟失败"; exit 1 }
 
-      - name: 冒烟（0.4.5，只报告）：真导入直播台单 + 采集接口，用包里的 VLC 播 12 秒，存画面
+      - name: 冒烟（0.4.5/0.4.6，只报告）：真导入直播台单 + 采集接口，用包里的 VLC 播 20 秒，存画面；记音频（音轨/静音/音量/解码块数，重开后是否仍不静音）
         shell: pwsh
         continue-on-error: true
         run: |
@@ -130,7 +138,7 @@ jobs:
           $env:ZXYS_SMOKE_EXIT = "1"
           $env:ZXYS_SMOKE_PLAY = "1"
           $p = Start-Process -FilePath "C:\zs\ascii\ZXYS\ZXYS.exe" -WorkingDirectory "C:\zs\ascii\ZXYS" -PassThru -RedirectStandardError (Join-Path $dir "stderr.txt")
-          for ($i = 0; $i -lt 240; $i++) { Start-Sleep -Seconds 1; if ($p.HasExited) { break } }
+          for ($i = 0; $i -lt 300; $i++) { Start-Sleep -Seconds 1; if ($p.HasExited) { break } }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (Test-Path $log) { Get-Content $log } else { Write-Host "没有冒烟日志" }
           Get-ChildItem $dir | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }

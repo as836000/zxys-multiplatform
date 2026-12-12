@@ -15,6 +15,8 @@ struct ContentView: View {
     var body: some View {
         ComposeView()
             .background(Color(red: 0x0A / 255, green: 0x0B / 255, blue: 0x0F / 255))
-            .ignoresSafeArea(.keyboard)
+            // 0.4.6：整屏铺满（以前只忽略键盘 → Compose 被关在安全区里，横屏播放刘海那侧空一条黑、画面不居中）。
+            // 安全区改由 Compose 处理：非播放页按 WindowInsets.safeDrawing 留边，播放页画面全屏居中、控制层避开刘海。
+            .ignoresSafeArea()
     }
 }

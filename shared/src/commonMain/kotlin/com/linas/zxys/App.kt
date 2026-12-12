@@ -59,6 +59,7 @@ fun App(isTv: Boolean = false) {
 @Composable
 fun AppRoot(app: AppModel) {
     val back = remember { BackDispatcher() }
+    val iosShell = remember { com.linas.zxys.data.platformIsIos() }
     ZxysTheme(ZxUiPrefs(focusOutline = app.focusOutline, backdrop = app.backdropLevel)) {
         CompositionLocalProvider(LocalApp provides app, LocalBack provides back, LocalToaster provides app.toaster) {
             PlatformBackHandler(enabled = back.active) { back.dispatch() }
@@ -94,7 +95,16 @@ fun AppRoot(app: AppModel) {
                     Box(Modifier.fillMaxSize()) {
                         // 0.3.1：全局科幻背景图 + 渐变暗罩（设置 → 界面 → 背景图）；播放页自己铺黑底盖住
                         AppBackdrop(app.backdropLevel)
-                        when (val top = app.stack.last()) {
+                        // 0.4.6：iOS 外壳改为铺满整屏（忽略安全区，播放页横屏画面不再让出刘海那一条 → 左边一块黑）；
+                        // 非播放页仍按安全区排版（等同以前 SwiftUI 外壳只在安全区内显示 Compose），播放页全屏、控制层自己避开刘海
+                        val top0 = app.stack.last()
+                        Box(
+                            Modifier.fillMaxSize().then(
+                                if (iosShell && top0 !is Route.Player) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))
+                                else Modifier
+                            )
+                        ) {
+                        when (val top = top0) {
                             Route.Main -> MainScreen()
                             is Route.Search -> key(top) { SearchScreen(top) }
                             is Route.Detail -> key(top) { DetailScreen(top) }
@@ -107,6 +117,7 @@ fun AppRoot(app: AppModel) {
                         app.castPair?.let { p -> com.linas.zxys.ui.cast.PairDialog(p) }
                         app.importSheet?.let { r -> key(r) { com.linas.zxys.ui.settings.ImportSheetHost(r) { app.importSheet = null } } }
                         app.crashText?.let { t -> com.linas.zxys.ui.settings.CrashDialog(t) { app.crashText = null } }
+                        }
                         TopPill(
                             app.toaster.message,
                             Modifier.align(Alignment.TopCenter).padding(top = if (tvLayout) 40.dp else 56.dp)

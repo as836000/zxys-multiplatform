@@ -167,7 +167,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         p.videoSurface().set(factory.videoSurfaces().newVideoSurface(frames.formatCallback(), frames.renderCallback(gen), true))
         p.events().addMediaPlayerEventListener(Listener(p))
         mp = p
-        try { p.audio().setVolume((volume * 100).toInt().coerceIn(0, 200)) } catch (_: Throwable) { }
+        applyAudio(p)
         playStartMs = System.currentTimeMillis()
         val opts = ArrayList<String>()
         if (ua.isNotBlank()) opts += ":http-user-agent=$ua"
@@ -209,6 +209,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
                     try { if (p.status().time() < seek - 3_000) p.controls().setTime(seek) } catch (_: Throwable) { }
                 }
                 try { p.controls().setRate(lastRate) } catch (_: Throwable) { }
+                applyAudio(p)
                 readAspect(p)
             }
             everPlayed = true
@@ -338,7 +339,10 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         val old = mp
         mp = null
         if (old != null) {
-            try { old.audio().setMute(true) } catch (_: Throwable) { }
+            // 0.4.6：不再 setMute(true)。Windows 的 mmdevice（WASAPI）静音 / 音量作用在整个进程共用的音频会话上，
+            // 静音旧播放器 = 新播放器也被静音 → 换集 / 重开 / 起播重试之后（点播几乎必经）一直没声音。
+            // 旧 WPF 版从不调 Mute（静音键是把音量拖到 0）。这里改成先暂停，后台再 stop/release。
+            try { old.controls().setPause(true) } catch (_: Throwable) { }
             releaseExecutor.execute {
                 try { old.controls().stop() } catch (_: Throwable) { }
                 try { old.release() } catch (_: Throwable) { }
@@ -358,6 +362,23 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         stop()
         if (current === this) current = null
         scope.cancel()
+    }
+
+    /** 0.4.6：新播放器显式取消静音 + 设音量（会话可能被别的播放器 / 以前的版本静音过）。 */
+    private fun applyAudio(p: MediaPlayer) {
+        try { if (p.audio().isMute) p.audio().setMute(false) } catch (_: Throwable) { }
+        try { p.audio().setVolume((volume * 100).toInt().coerceIn(0, 200)) } catch (_: Throwable) { }
+    }
+
+    /** 冒烟诊断：音轨数 / 当前音轨 / 静音 / 音量 / 已解码音频块数。 */
+    fun audioDiag(): String {
+        val p = mp ?: return "audio=noplayer"
+        return try {
+            val st = try { p.media().info()?.statistics() } catch (_: Throwable) { null }
+            val devs = try { p.audio().outputDevices()?.size } catch (_: Throwable) { null }
+            "audioTracks=${p.audio().trackCount()} track=${p.audio().track()} mute=${p.audio().isMute} vol=${p.audio().volume()} " +
+                "decodedAudio=${st?.decodedAudio()} buffersPlayed=${st?.audioBuffersPlayed()} buffersLost=${st?.audioBuffersLost()} aoutDevices=$devs"
+        } catch (t: Throwable) { "audio=err ${t.javaClass.simpleName}" }
     }
 
     fun applyVolume() {

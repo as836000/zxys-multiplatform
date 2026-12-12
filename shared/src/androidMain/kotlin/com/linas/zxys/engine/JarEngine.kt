@@ -90,6 +90,11 @@ object JarEngine : SpiderEngineApi {
 
     /** (jarUrl|api|ext) → 已 init 好的 Spider 实例。 */
     private val spiderCache = ConcurrentHashMap<String, Spider>()
+    /** 0.4.6：加载失败的 (jarUrl|api|ext) → (时间, 错误)。冷却期内直接抛同一个错，不再重新建 ClassLoader / 跑 Init.init。
+     * 蓝叠（houdini 转译）上一个 jar 起不来时，首页 / 搜索 / 分类每次调用都会重来一遍（日志里几秒一次「加载 jar 爬虫」），
+     * 反复加载 dex + 原生库最终把进程拖死。 */
+    private val spiderFailures = ConcurrentHashMap<String, Pair<Long, Throwable>>()
+    private const val LOAD_FAIL_COOLDOWN_MS = 10 * 60 * 1000L
 
     /** 12.9：宿主 API 单例——建出爬虫后调 spider.initApi(spiderApi) 接线（XBPQ 的 I 字段就此接上）。 */
     private val spiderApi = SpiderApi()
@@ -633,6 +638,7 @@ object JarEngine : SpiderEngineApi {
                 initializedJars.remove(file.absolutePath)
                 // 审查第 21 条：removeIf 要 API 24（minSdk 21，API 21–23 上 NoSuchMethodError 闪退）。
                 spiderCache.keys.filter { it.startsWith("$jarUrl|") }.forEach { spiderCache.remove(it) }
+                spiderFailures.keys.filter { it.startsWith("$jarUrl|") }.forEach { spiderFailures.remove(it) }
             }
             file.delete()
         } catch (_: Exception) {
@@ -659,15 +665,35 @@ object JarEngine : SpiderEngineApi {
             siteSpiders[source.id] = it
             return it
         }
+        recentFailure(cacheKey)?.let { throw it }
         // 审查第 8 条：同一个源并发首调时只建一个实例、只 init 一次（之前先查后放，会重复 init）。
         val createLock = spiderCreateLocks.getOrPut(cacheKey) { Mutex() }
         return createLock.withLock {
             spiderCache[cacheKey] ?: run {
+                // 0.4.6：排队等锁的调用在前一个失败后不再重来
+                recentFailure(cacheKey)?.let { throw it }
                 // 0.2.1：原生崩溃哨兵——加载 jar（DexClassLoader + Guard .so + Init.init）期间进程死掉，下次启动能认出来
                 com.linas.zxys.data.CrashLog.beginRisky("jar:" + source.jarUrl, "加载 jar 爬虫「${source.name}」")
-                try { loadSpiderLocked(source, cacheKey) } finally { com.linas.zxys.data.CrashLog.endRisky("jar:" + source.jarUrl) }
+                try {
+                    loadSpiderLocked(source, cacheKey)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // 网络（jar 没下下来）不进冷却，下次照常重试
+                    if (!(e is FetchException && e.error == FetchError.Network)) {
+                        spiderFailures[cacheKey] = System.currentTimeMillis() to e
+                        com.linas.zxys.data.CrashLog.trail("jar 爬虫「${source.name}」加载失败，${LOAD_FAIL_COOLDOWN_MS / 60000} 分钟内不再重试：${e.javaClass.simpleName} ${e.message ?: ""}".take(200))
+                    }
+                    throw e
+                } finally { com.linas.zxys.data.CrashLog.endRisky("jar:" + source.jarUrl) }
             }
         }
+    }
+
+    private fun recentFailure(cacheKey: String): Throwable? {
+        val f = spiderFailures[cacheKey] ?: return null
+        if (System.currentTimeMillis() - f.first > LOAD_FAIL_COOLDOWN_MS) { spiderFailures.remove(cacheKey); return null }
+        return f.second
     }
 
     private suspend fun loadSpiderLocked(source: VodSource, cacheKey: String): Spider {

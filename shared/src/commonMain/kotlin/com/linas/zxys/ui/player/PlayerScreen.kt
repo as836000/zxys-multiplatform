@@ -282,7 +282,7 @@ private fun ControlsOverlay(
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
         )
         // ---- 顶部：片名 + 集名；右上：源 · 线路 ----
-        Row(Modifier.fillMaxWidth().padding(start = padH, end = padH, top = if (tv) 56.dp else 16.dp), verticalAlignment = Alignment.Top) {
+        Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(start = padH, end = padH, top = if (tv) 56.dp else 16.dp), verticalAlignment = Alignment.Top) {
             // 0.4.2：返回钮只在真电视上不显示（遥控有返回键）；以前按「宽屏布局」判断，
             // Windows / Mac 窗口和 iPhone、安卓手机横屏播放都是宽屏 → 没有返回钮
             if (!LocalZxLayout.current.isTvDevice) {
@@ -314,7 +314,7 @@ private fun ControlsOverlay(
         }
 
         // ---- 底部：播放键 + 时间 + 进度；胶囊行 ----
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = padH, end = padH, bottom = if (tv) 56.dp else 18.dp)) {
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).padding(start = padH, end = padH, bottom = if (tv) 56.dp else 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val size = if (tv) 96.dp else 52.dp
                 Box(
