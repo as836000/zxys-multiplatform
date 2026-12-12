@@ -140,23 +140,26 @@ object ImportStore {
         if (ok) recordMapping(stores, historyText, parsed, liveSubs.map { it.url })
         // 0.4.2：记下本端跳过了多少个爬虫源（首页 / 搜索在零点播源时据此说清原因）
         if (cfg.skippedSpider > 0) markEngineSkipped(stores, cfg.skippedSpider)
-        var m = "点播源：导入 $a 个，跳过 $s 个重复，$b 条格式不对"
-        // 0.4.1：非安卓端跳过的爬虫源 / 远程接口要说出来（旧 WPF 同款提示），不然像是“导不进去”
-        if (cfg.skippedSpider > 0) m += "；跳过 ${cfg.skippedSpider} 个爬虫源（jar/py/js，只有安卓版能跑${if (PlatformProfile.flavor == Flavor.Apple) "" else "，可投屏到安卓电视看"}）"
-        if (cfg.skippedOther > 0) m += "；跳过 ${cfg.skippedOther} 个不支持的类型（type 4 远程接口等）"
+        val android = PlatformProfile.isAndroid
+        var m = if (android) "点播源：导入 $a 个，跳过 $s 个重复，$b 条格式不对"
+        // 0.4.4：非安卓端（iOS / Windows / Mac）本端跑不了的爬虫源、远程接口静默跳过，不再提示；只报可用的
+        else when {
+            s > 0 -> "点播源：导入 $a 个，跳过 $s 个重复"
+            a > 0 || l == 0 -> "点播源：导入 $a 个"
+            else -> ""
+        }
         if (!ok && a == 0 && l == 0 && parsed.isEmpty() && liveSubs.isEmpty()) {
             m = when {
-                cfg.skippedSpider > 0 && cfg.skippedOther == 0 && cfg.invalid == 0 ->
-                    "这个配置里全是爬虫源（${cfg.skippedSpider} 个 jar/py/js），本端只支持采集接口（type 0/1）和直播；可在安卓版或安卓电视上用"
                 root != null && !root.has("sites") && !root.has("lives") && parsed.isEmpty() ->
                     "没认出源：JSON 里没有 sites / lives，也不是 {\"name\",\"api\"} 列表"
+                !android -> if (cfg.invalid > 0 && cfg.skippedSpider == 0 && cfg.skippedOther == 0) "没有可导入的源（$b 条格式不对）" else "没有可导入的点播源或直播订阅"
                 else -> m + "；没有可导入的采集源或直播订阅"
             }
         }
         // 12.51：jarUrl 为空的 jar 源导入时就明说。
         val noSpider = parsed.count { it.kind == "jar" && it.jarUrl.isBlank() }
         if (noSpider > 0) m += "；其中 $noSpider 个 jar 源没有 spider 地址，不可用"
-        if (l > 0) m += "；直播订阅：导入 $l 个"
+        if (l > 0) m += (if (m.isBlank()) "" else "；") + "直播订阅：导入 $l 个"
         return if (ok) ImportOutcome.Ok(m) else ImportOutcome.Fail(m)
     }
 
@@ -278,7 +281,7 @@ object ImportStore {
             if (u.startsWith("http") && u != text) return importSourceTextOnIo(stores, u)
         }
         if (!PlatformProfile.showsEngineSources && text.contains("def homeContent(") && text.contains("def playerContent(")) {
-            return ImportOutcome.Fail("这是 py 爬虫脚本，只有安卓版能跑；本端只支持采集接口（type 0/1）和直播台单")
+            return ImportOutcome.Fail("没认出可导入的源（支持点播配置 JSON、采集接口、直播订阅）")
         }
         if (text.contains("def homeContent(") && text.contains("def playerContent(")) {
             // D：直接粘贴的 .py 脚本文本；超 5MB 不写盘。
@@ -341,7 +344,7 @@ object ImportStore {
                 }
                 !PlatformProfile.showsEngineSources && (text.substringBefore("?").lowercase().endsWith(".py") ||
                     (body.contains("def homeContent(") && body.contains("def playerContent("))) ->
-                    return ImportOutcome.Fail("这是 py 爬虫源，只有安卓版能跑；本端只支持采集接口（type 0/1）和直播台单")
+                    return ImportOutcome.Fail("没认出可导入的源（支持点播配置 JSON、采集接口、直播订阅）")
                 text.substringBefore("?").lowercase().endsWith(".py") -> {
                     val name = spiderNameOf(text)
                     return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = "spider"), name)

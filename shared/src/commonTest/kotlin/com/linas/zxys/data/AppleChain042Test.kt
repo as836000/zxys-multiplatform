@@ -154,22 +154,25 @@ class AppleChain042Test {
         val repo = VodRepository(stores, NoSpider)
         assertTrue(repo.browsableSources().isEmpty())
         val hint = noVodSourceHint(stores.loadVodSources(), stores.loadImportHistory().isNotEmpty(), ImportStore.engineSkippedCount(stores))
-        assertTrue(hint.contains("全是 jar/py 爬虫源"), hint)
-        assertTrue(hint.contains("请导入采集接口"), hint)
-        assertTrue(hint.startsWith("当前配置没有") && hint.contains("可用的点播源"), hint)
+        // 0.4.4：不再提爬虫源 / 采集接口，按普通「还没有点播源」说
+        assertFalse(hint.contains("爬虫"), hint)
+        assertFalse(hint.contains("采集接口"), hint)
+        assertTrue(hint.contains("还没有点播源"), hint)
     }
 
     @Test
     fun hintWordingPerSide() {
         PlatformProfile.flavor = Flavor.Windows
-        assertTrue(noVodSourceHint(emptyList(), true, 3).contains("电脑端"))
-        assertTrue(noVodSourceHint(emptyList(), true, 0).contains("只有直播订阅"))
+        assertFalse(noVodSourceHint(emptyList(), true, 3).contains("电脑端"))
+        assertFalse(noVodSourceHint(listOf(VodSource(id = "j", name = "J", api = "csp_X", kind = "jar")), true, 3).contains("爬虫"))
+        assertTrue(noVodSourceHint(emptyList(), true, 0).contains("还没有点播源"))
         assertTrue(noVodSourceHint(emptyList(), false, 0).contains("还没有点播源"))
         val off = VodSource(id = "a", name = "A", api = API, kind = "api", enabled = false)
         assertTrue(noVodSourceHint(listOf(off), true, 0).contains("停用"))
-        // 安卓不隐藏爬虫源，不会说「全是爬虫源」
+        // 安卓照旧
         PlatformProfile.flavor = Flavor.Android
         assertFalse(noVodSourceHint(emptyList(), true, 50).contains("爬虫"))
+        assertTrue(noVodSourceHint(emptyList(), true, 0).contains("只有直播订阅"))
     }
 
     @Test

@@ -14,6 +14,9 @@ dependencies {
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
     implementation(libs.vlcj)
+    // 0.4.4：check044 截图要直接配 Coil（shared 里本来就带，包体不变）
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.ktor3)
 }
 
 compose.desktop {
@@ -39,7 +42,7 @@ compose.desktop {
             // GBK 解码要 jdk.charsets，HTTPS 的 EC 证书要 jdk.crypto.ec。0.4.3 起 Windows 也用它（不再带完整 JRE）。
             modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec")
             packageName = "ZXYS"
-            packageVersion = "1.4.3" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.3）
+            packageVersion = "1.4.4" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.4）
             description = "ZXYS 影视播放器（统一版骨架）"
             vendor = "linas"
             macOS {
@@ -82,6 +85,14 @@ tasks.register<JavaExec>("shots") {
     jvmArgs("-Djava.awt.headless=true")
 }
 
+// 0.4.4 自查截图（背景图不放大 / 大剧照不糊）：gradle :desktopApp:check044 -Pc044Dir=<目录，内含 poster.jpg>
+tasks.register<JavaExec>("check044") {
+    mainClass.set("com.linas.zxys.desktop.Check044Kt")
+    classpath = sourceSets["main"].runtimeClasspath
+    args((project.findProperty("c044Dir") ?: "c044").toString())
+    jvmArgs("-Djava.awt.headless=true", "-Xmx1g")
+}
+
 // 0.2.1 热修复现：gradle :desktopApp:repro -PreproCfg=<配置 json> -PreproOut=<截图目录>
 tasks.register<JavaExec>("repro") {
     mainClass.set("com.linas.zxys.desktop.ReproKt")
@@ -118,7 +129,7 @@ tasks.register<Jar>("winUberJar") {
     destinationDirectory.set(layout.buildDirectory.dir("win"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     isZip64 = true
-    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.3") }
+    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.4") }
     val svcDir = layout.buildDirectory.dir("win-services")
     // 只要 Windows 的 skiko 原生库（宿主 linux/mac 的那份排除掉）
     fun keep(f: File) = !(f.name.startsWith("skiko-awt-runtime-") && !f.name.contains("windows"))

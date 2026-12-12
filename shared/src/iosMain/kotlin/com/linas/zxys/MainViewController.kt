@@ -36,7 +36,9 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
         nc.addObserverForName(UIApplicationDidEnterBackgroundNotification, null, q) { _ -> AppLifecycle.foreground.value = false }
         nc.addObserverForName(UIApplicationWillEnterForegroundNotification, null, q) { _ -> AppLifecycle.foreground.value = true }
     }
-    return ComposeUIViewController { App(isTv = false) }
+    // 0.4.4：键盘弹出时不再整页上推（默认 FocusableAboveKeyboard 只保证输入框露出，下面的「确定」仍被键盘盖住），
+    // 改由界面自己 imePadding（导入等底部抽屉整体垫在键盘上方）
+    return ComposeUIViewController(configure = { onFocusBehavior = androidx.compose.ui.uikit.OnFocusBehavior.DoNothing }) { App(isTv = false) }
 }
 
 /** 4期：Swift onOpenURL 调（zxys://connect?h=IP&p=9958&a=5555，电视「扫码连接」的二维码）。 */

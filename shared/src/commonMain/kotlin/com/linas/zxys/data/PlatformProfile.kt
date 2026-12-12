@@ -76,10 +76,11 @@ fun platformSideName(): String = when (PlatformProfile.flavor) {
  * 有可用源时调用方不调这里。
  */
 fun noVodSourceHint(all: List<VodSource>, importedBefore: Boolean, engineSkipped: Int = 0): String {
-    val hiddenEngine = !PlatformProfile.showsEngineSources && (all.any { it.isEngineKind } || engineSkipped > 0)
+    // 0.4.4：非安卓端不再提示「全是爬虫源 / 请导入采集接口」——本端跑不了的源静默不显示，按「没有点播源」说
+    val visible = all.forThisPlatform()
     return when {
-        hiddenEngine -> "当前配置没有${platformSideName()}可用的点播源（全是 jar/py 爬虫源，只有安卓版能跑），请导入采集接口（如 https://cj.lziapi.com/api.php/provide/vod/）"
-        all.any { it.kind == "api" && !it.enabled } -> "点播源都停用了：去「设置 → 点播 → 🏠」点一个源启用"
+        visible.any { it.kind == "api" && !it.enabled } -> "点播源都停用了：去「设置 → 点播 → 🏠」点一个源启用"
+        importedBefore && !PlatformProfile.showsEngineSources -> "还没有点播源，去「设置 → 源与导入 → 点播」导入"
         importedBefore -> "当前配置里没有点播源（只有直播订阅），请导入采集接口或点播配置"
         else -> "还没有点播源，去「设置 → 源与导入 → 点播」导入"
     }

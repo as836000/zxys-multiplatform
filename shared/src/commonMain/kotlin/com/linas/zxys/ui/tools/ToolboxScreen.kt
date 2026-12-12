@@ -93,7 +93,7 @@ fun ToolboxScreen() {
 
     val scroll = rememberScrollState()
     Column(
-        Modifier.fillMaxSize().background(c.page).gentleWheel(scroll).verticalScroll(scroll, flingBehavior = rememberZxFling())
+        Modifier.fillMaxSize().background(c.page).imePadding().gentleWheel(scroll).verticalScroll(scroll, flingBehavior = rememberZxFling())
             .padding(horizontal = pad).padding(top = if (tv) 44.dp else 12.dp, bottom = if (tv) 60.dp else 120.dp)
             .then(if (tv) Modifier.widthIn(max = 1500.dp) else Modifier)
     ) {
@@ -141,13 +141,14 @@ fun ToolboxScreen() {
         }
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            GlassField(manual, { manual = it }, "手动输入 IP 或 IP:端口", Modifier.weight(1f))
-            ZxButton("添加", primary = false, onClick = {
-                val d = TvToolbox.parseAddress(manual) ?: run { app.toast("地址格式不对"); return@ZxButton }
+            val act1: () -> Unit = act1@{
+                val d = TvToolbox.parseAddress(manual) ?: run { app.toast("地址格式不对"); return@act1 }
                 TvToolbox.remember(d)
                 manual = ""
                 select(d)
-            })
+            }
+            GlassField(manual, { manual = it }, "手动输入 IP 或 IP:端口", Modifier.weight(1f), onDone = act1)
+            ZxButton("添加", primary = false, onClick = act1)
         }
 
         val d = selected
@@ -212,15 +213,16 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     }
     Spacer(Modifier.height(10.dp))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        GlassField(url, { url = it }, "APK / zip 下载链接", Modifier.weight(1f))
-        ZxButton("从链接装", primary = false, onClick = {
+        val act2: () -> Unit = act2@{
             val u = url.trim()
-            if (!u.startsWith("http")) { app.toast("请输入 http(s) 链接"); return@ZxButton }
+            if (!u.startsWith("http")) { app.toast("请输入 http(s) 链接"); return@act2 }
             act("安装") { cn ->
                 val apk = TvToolbox.download(u, u.substringAfterLast('/').ifBlank { "app.apk" }) { s, t -> progress = "下载 ${pct(s, t)}" }
                 try { installApk(cn, apk) } finally { TvToolbox.cleanupDownloads() }
             }
-        })
+        }
+        GlassField(url, { url = it }, "APK / zip 下载链接", Modifier.weight(1f), onDone = act2)
+        ZxButton("从链接装", primary = false, onClick = act2)
     }
     if (progress.isNotBlank()) Text(progress, color = c.accent, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 8.dp))
 
@@ -254,12 +256,13 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     // ---------------- 发文字 ----------------
     SectionLabel("发送文字")
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        GlassField(text, { text = it }, "先在电视上点进输入框，再在这里输入（中文需电视输入法支持 adb 输入）", Modifier.weight(1f))
-        ZxButton("发送", primary = false, onClick = {
+        val act3: () -> Unit = act3@{
             val t = text
-            if (t.isBlank()) return@ZxButton
+            if (t.isBlank()) return@act3
             act("发文字") { cn -> cn.text(t); text = ""; "已发送" }
-        })
+        }
+        GlassField(text, { text = it }, "先在电视上点进输入框，再在这里输入（中文需电视输入法支持 adb 输入）", Modifier.weight(1f), onDone = act3)
+        ZxButton("发送", primary = false, onClick = act3)
     }
 
     // ---------------- 应用 ----------------

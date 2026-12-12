@@ -157,9 +157,9 @@ fun TvHome() {
         // ---- 背景大图：随焦点淡入淡出，右侧铺满，左/下渐暗 ----
         Crossfade(targetState = hero?.pic.orEmpty(), animationSpec = tween(450), label = "heroBg") { pic ->
             Box(Modifier.fillMaxSize()) {
-                if (pic.isNotBlank()) ZxImage(
-                    pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight(0.78f).fadeEdges(c.page.alpha < 1f, left = 0.4f, bottom = 0.35f),
-                    alignment = Alignment.TopCenter, alpha = 0.95f
+                if (pic.isNotBlank()) HeroImage(
+                    pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight(0.78f),
+                    alignment = Alignment.TopEnd, alpha = 0.95f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.4f, fadeBottom = 0.35f
                 )
             }
         }

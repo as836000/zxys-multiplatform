@@ -145,7 +145,7 @@ private fun CastSettings() {
         SettingRow(
             "允许被投屏（本机当电视）",
             if (running) "ZXYS Cast 已开 · ${R.tvName()} · ${addr.ifBlank { "端口 9958" }}" + (if (clients.isNotEmpty()) " · 已连：" + clients.joinToString("、") else "")
-            else if (recvOn && R.lastError.isNotBlank()) "开启失败：${R.lastError}" else "手机 / 电脑可把影片投到这台设备、遥控它、借它跑 jar/py 源",
+            else if (recvOn && R.lastError.isNotBlank()) "开启失败：${R.lastError}" else "手机 / 电脑可把影片投到这台设备、遥控它" + (if (com.linas.zxys.data.PlatformProfile.showsEngineSources) "、借它跑 jar/py 源" else ""),
             if (recvOn) "已开" else "已关"
         ) {
             recvOn = !recvOn

@@ -10,6 +10,9 @@ import okio.Path.Companion.toPath
  */
 object ZxysDesktop {
     fun init() {
+        // 0.4.4：Windows 滚轮每格 56 → 120（用户：滑动速度慢）；Mac 触控板 / 鼠标保持原手感
+        if (!System.getProperty("os.name").lowercase().contains("mac")) com.linas.zxys.ui.kit.ScrollTuning.wheelStepDp = 120f
+        else com.linas.zxys.ui.kit.ScrollTuning.wheelStepDp = 56f
         PlayerEngines.factory = { live -> VlcjPlayerEngine(if (live) VlcjProfile.LIVE else VlcjProfile.VOD) }
         ScanPush.start = { onText -> startScanPushServer(onText) }
         // 4期：设备名（投屏列表里显示）、工具箱选 APK、存截图

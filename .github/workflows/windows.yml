@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: "文件名里的版本号"
-        default: "0.4.3"
+        default: "0.4.4"
       vlc_version:
         description: "随包带的 VLC 版本（3.0.x）"
         default: "3.0.24"

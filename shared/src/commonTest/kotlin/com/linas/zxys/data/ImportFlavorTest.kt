@@ -55,18 +55,21 @@ class ImportFlavorTest {
         val stores = newStores()
         val r = ImportStore.importJson(stores, fty, "https://qist.wyfc.qzz.io/fty.json", baseUrl = "https://qist.wyfc.qzz.io/fty.json")
         assertIs<ImportOutcome.Ok>(r)
-        assertTrue(r.message.contains("跳过 50 个爬虫源"), r.message)
-        assertTrue(r.message.contains("直播订阅：导入 5 个"), r.message)
+        // 0.4.4：爬虫源静默跳过，不提示
+        assertFalse(r.message.contains("爬虫"), r.message)
+        assertFalse(r.message.contains("跳过"), r.message)
+        assertEquals("直播订阅：导入 5 个", r.message)
         assertEquals(0, stores.loadVodSources().size)
         assertEquals(5, stores.loadLiveSubs().size)
     }
 
     @Test
-    fun allSpiderConfigWithoutLivesSaysWhy() {
+    fun allSpiderConfigWithoutLivesIsSilentFail() {
         PlatformProfile.flavor = Flavor.Windows
         val r = ImportStore.importJson(newStores(), """{"sites":[{"key":"a","name":"A","type":3,"api":"csp_X"},{"name":"B","type":3,"api":"./lib/drpy2.min.js"}]}""", "x")
         assertIs<ImportOutcome.Fail>(r)
-        assertTrue(r.message.contains("全是爬虫源（2 个"), r.message)
+        assertFalse(r.message.contains("爬虫"), r.message)
+        assertEquals("没有可导入的点播源或直播订阅", r.message)
     }
 
     @Test
@@ -201,7 +204,8 @@ class ImportFlavorTest {
         // py
         val r7 = ImportStore.importSourceText(stores, "https://py.com/a.py")
         assertIs<ImportOutcome.Fail>(r7)
-        assertTrue(r7.message.contains("只有安卓版能跑"))
+        assertFalse(r7.message.contains("安卓"), r7.message)
+        assertTrue(r7.message.contains("没认出可导入的源"), r7.message)
         // 打不开
         val r8 = ImportStore.importSourceText(stores, "https://gone.com/cfg.json")
         assertIs<ImportOutcome.Fail>(r8)

@@ -174,6 +174,8 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     var push by remember { mutableStateOf<ScanPushHandle?>(null) }
     var lastPush by remember { mutableStateOf("") }
     val inputFocus = remember { FocusRequester() }
+    val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
     ZxBackHandler(enabled = true) { onClose() }
 
     fun reloadHistory() {
@@ -194,6 +196,8 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     }
 
     fun doImport(raw: String) {
+        // 0.4.4：点「确定」/ 键盘「完成」先收键盘（iOS 上键盘会盖住结果提示）
+        kb?.hide(); focusMgr.clearFocus()
         if (busy) return
         if (raw.isBlank()) { msg = "先粘贴点东西"; msgOk = false; return }
         busy = true
@@ -226,8 +230,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             }
         }
         Text(
-            "粘贴链接或 JSON：点播源 JSON、直播订阅、采集接口都认；一行一个可批量导入，行首可写名字，如：非凡,https://api.ffzyapi.com/api.php/provide/vod/" +
-                if (PlatformProfile.showsEngineSources) "" else "（jar / py 爬虫源只有安卓版能用，这里会跳过）",
+            "粘贴链接或 JSON：点播源 JSON、直播订阅、采集接口都认；一行一个可批量导入，行首可写名字，如：非凡,https://api.ffzyapi.com/api.php/provide/vod/",
             color = c.text2, fontSize = if (tv) 16.sp else 12.sp
         )
         Spacer(Modifier.height(10.dp))
@@ -236,6 +239,9 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             input, { input = it },
             textStyle = TextStyle(color = c.text, fontSize = if (tv) 19.sp else 14.sp, fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily),
             cursorBrush = SolidColor(c.accent),
+            // 0.4.4：键盘回车键 =「完成」→ 直接导入（粘贴多行批量不受影响；手打换行用不上）
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { doImport(input) }),
             modifier = Modifier.fillMaxWidth().heightIn(min = if (tv) 110.dp else 88.dp, max = if (tv) 220.dp else 180.dp)
                 .liquidGlass(RoundedCornerShape(16.dp), GlassLevel.Regular)
                 .then(if (focused) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)

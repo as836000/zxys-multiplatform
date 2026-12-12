@@ -171,8 +171,10 @@ fun DetailScreen(route: Route.Detail) {
     Box(Modifier.fillMaxSize().background(c.page)) {
         val pic = detail?.pic?.ifBlank { null } ?: item.pic
         // 全幅剧照 + 左侧渐暗 + 底部渐暗
-        ZxImage(pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(if (tv) 0.66f else 1f).fillMaxHeight(if (tv) 1f else 0.42f)
-            .fadeEdges(c.page.alpha < 1f, left = if (tv) 0.4f else 0f, bottom = if (tv) 0.25f else 0.45f), alignment = Alignment.TopCenter, alpha = 0.9f)
+        // 0.4.4：HeroImage——小图不再放大铺满（桌面发糊），见 Widgets.HeroImage
+        HeroImage(pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(if (tv) 0.66f else 1f).fillMaxHeight(if (tv) 1f else 0.42f),
+            alignment = if (tv) Alignment.TopEnd else Alignment.TopCenter, alpha = 0.9f,
+            fadeEnabled = c.page.alpha < 1f, fadeLeft = if (tv) 0.4f else 0f, fadeBottom = if (tv) 0.25f else 0.45f)
         if (tv) {
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.34f to c.veil, 0.62f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to Color.Transparent)))
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Transparent, 1f to c.veil.copy(alpha = c.veil.alpha * 0.92f))))
@@ -306,7 +308,10 @@ fun DetailScreen(route: Route.Detail) {
                         Spacer(Modifier.height(if (tv) 16.dp else 10.dp))
                         val all = remember { app.stores.loadVodSources() }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                            itemsIndexed(route.alts) { _, alt ->
+                            // 0.4.4：非安卓端跑不了的源不列（不再显示「仅安卓可用」灰条）
+                            val alts = if (com.linas.zxys.data.PlatformProfile.showsEngineSources) route.alts
+                                else route.alts.filter { a -> SearchFilter.findSourceFor(a, all)?.let { app.repo.isRunnable(it) } ?: true }
+                            itemsIndexed(alts) { _, alt ->
                                 val s: VodSource? = SearchFilter.findSourceFor(alt, all)
                                 val cur = s?.id == src.id && alt.id == item.id
                                 val ok = s != null && app.repo.isRunnable(s)

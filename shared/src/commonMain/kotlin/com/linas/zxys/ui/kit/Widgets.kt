@@ -24,6 +24,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -73,10 +76,62 @@ fun ZxImage(
                 contentScale = contentScale,
                 alignment = alignment,
                 alpha = alpha,
+                // 0.4.4：高质量缩放（桌面 Skia 默认双线性，大图缩小 / 小图放大都发虚）
+                filterQuality = FilterQuality.High,
                 onError = { failed = true },
                 onSuccess = { failed = false },
             )
         }
+    }
+}
+
+/**
+ * 0.4.4：大剧照（首页焦点大图 / 详情页背景剧照）。片源给的 vod_pic 多是 300×420 上下的小图，以前 Crop 铺满窗口右侧
+ * 66%（桌面 1080p 上放大 3～4 倍）→ 很糊（用户：Windows 海报 / 详情大图太模糊）。旧 WPF 版详情页只画 200×282 小海报（按 400px 解码），从不放大。
+ * 现在：按原图像素解码（不按控件下采样），铺满时放大倍数不超过 [maxUpscale]（按屏幕物理像素算）就照常 Crop 铺满；
+ * 超过就按原图 × maxUpscale 的大小贴在 [alignment] 一侧，四周淡出到页面底色（不再糊成一片）。
+ * 真电视（遥控、10 英尺）保持原来的铺满效果。
+ */
+@Composable
+fun HeroImage(
+    url: String,
+    modifier: Modifier = Modifier,
+    alignment: Alignment = Alignment.TopEnd,
+    alpha: Float = 1f,
+    fadeEnabled: Boolean = true,
+    fadeLeft: Float = 0.35f,
+    fadeBottom: Float = 0.3f,
+    maxUpscale: Float = 1.5f,
+) {
+    val override = LocalImageOverride.current
+    if (LocalZxLayout.current.isTvDevice || url.isBlank() || (override != null && override(url) != null)) {
+        ZxImage(url, modifier.fadeEdges(fadeEnabled, left = fadeLeft, bottom = fadeBottom), alignment = alignment, alpha = alpha)
+        return
+    }
+    val ctx = coil3.compose.LocalPlatformContext.current
+    val req = remember(url) { coil3.request.ImageRequest.Builder(ctx).data(url).size(coil3.size.Size.ORIGINAL).build() }
+    val painter = coil3.compose.rememberAsyncImagePainter(req, filterQuality = FilterQuality.High)
+    val st by painter.state.collectAsState()
+    BoxWithConstraints(modifier) {
+        val ok = st as? coil3.compose.AsyncImagePainter.State.Success ?: return@BoxWithConstraints
+        val iw = ok.painter.intrinsicSize.width
+        val ih = ok.painter.intrinsicSize.height
+        val bw = constraints.maxWidth.toFloat()
+        val bh = constraints.maxHeight.toFloat()
+        if (!(iw > 0f && ih > 0f && bw > 0f && bh > 0f) || kotlin.math.max(bw / iw, bh / ih) <= maxUpscale) {
+            Image(painter, null, Modifier.fillMaxSize().fadeEdges(fadeEnabled, left = fadeLeft, bottom = fadeBottom), alignment = alignment, contentScale = ContentScale.Crop, alpha = alpha)
+            return@BoxWithConstraints
+        }
+        val d = LocalDensity.current
+        val w = kotlin.math.min(iw * maxUpscale, bw)
+        val h = kotlin.math.min(ih * maxUpscale, bh)
+        val centered = alignment == Alignment.TopCenter || alignment == Alignment.Center
+        Image(
+            painter, null,
+            Modifier.align(alignment).size(with(d) { w.toDp() }, with(d) { h.toDp() })
+                .fadeEdges(true, left = if (w < bw || centered) 0.3f else fadeLeft, bottom = if (h < bh) 0.3f else fadeBottom, right = if (centered && w < bw) 0.3f else 0f),
+            alignment = Alignment.TopCenter, contentScale = ContentScale.Crop, alpha = alpha
+        )
     }
 }
 

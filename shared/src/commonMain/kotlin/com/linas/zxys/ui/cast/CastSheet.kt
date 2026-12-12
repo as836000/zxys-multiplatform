@@ -173,15 +173,16 @@ fun CastSheet(req: CastRequest, onClose: () -> Unit) {
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    GlassField(manual, { manual = it }, "手动输入电视 IP，如 192.168.1.20", Modifier.weight(1f))
-                    ZxButton("添加", primary = false, onClick = {
+                    val act1: () -> Unit = act1@{
                         val t = manual
-                        if (t.isBlank()) return@ZxButton
+                        if (t.isBlank()) return@act1
                         scope.launch {
                             val d = Cast.addManual(t)
                             if (d == null) error = "$t 上没有找到 ZXYS（电视上要打开「允许被投屏」）" else { manual = ""; connect(d) }
                         }
-                    })
+                    }
+                    GlassField(manual, { manual = it }, "手动输入电视 IP，如 192.168.1.20", Modifier.weight(1f), onDone = act1)
+                    ZxButton("添加", primary = false, onClick = act1)
                 }
                 // ---- DLNA 后备 ----
                 Text("没装 ZXYS 的电视（DLNA，只推当前集地址，不能换集）", color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
@@ -359,16 +360,23 @@ private fun RemoteKey(icon: ImageVector, label: String, fr: FocusRequester? = nu
 @Composable
 internal fun SheetFrame(onClose: () -> Unit, widthTv: Float = 0.62f, content: @Composable ColumnScope.() -> Unit) {
     val tv = LocalZxLayout.current.tv
+    // 0.4.4（iOS：导入时键盘盖住「确定」）：抽屉整体垫在键盘上方（imePadding）；键盘开着时点空白处 / 点遮罩先收键盘，不直接关弹窗
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    fun hideKeyboard() { focus.clearFocus(); kb?.hide() }
     // TV / 宽屏：居中玻璃卡；手机：底部抽屉（效果图 ph_cast）
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
-            .clickable(remember { MutableInteractionSource() }, null) { onClose() },
+            .clickable(remember { MutableInteractionSource() }, null) { if (imeOpen) hideKeyboard() else onClose() }
+            .imePadding(),
         contentAlignment = if (tv) Alignment.Center else Alignment.BottomCenter
     ) {
         Column(
             Modifier.fillMaxWidth(if (tv) widthTv else 1f).heightIn(max = if (tv) 900.dp else 720.dp)
                 .liquidGlass(if (tv) RoundedCornerShape(22.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), GlassLevel.Thick, 0.94f)
-                .clickable(remember { MutableInteractionSource() }, null) {}
+                .clickable(remember { MutableInteractionSource() }, null) { hideKeyboard() }
                 .verticalScroll(rememberScrollState())
                 .padding(if (tv) 32.dp else 18.dp).then(if (tv) Modifier else Modifier.navigationBarsPadding()),
             content = content,
@@ -408,7 +416,8 @@ internal fun DeviceRow(title: String, sub: String, action: String, fr: FocusRequ
 }
 
 @Composable
-internal fun GlassField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, singleLine: Boolean = true) {
+internal fun GlassField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, singleLine: Boolean = true, onDone: (() -> Unit)? = null) {
+    val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     var focused by remember { mutableStateOf(false) }
@@ -423,7 +432,9 @@ internal fun GlassField(value: String, onChange: (String) -> Unit, placeholder: 
             value, onChange, singleLine = singleLine,
             textStyle = TextStyle(color = c.text, fontSize = if (tv) 18.sp else 14.sp, fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily),
             cursorBrush = SolidColor(c.accent),
-            keyboardOptions = KeyboardOptions.Default,
+            // 0.4.4：键盘上的「完成」收起键盘并执行旁边的按钮动作
+            keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { kb?.hide(); onDone?.invoke() }),
             modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
         )
     }
@@ -447,7 +458,7 @@ fun PairDialog(p: PairPrompt) {
         Spacer(Modifier.height(if (tv) 26.dp else 16.dp))
         Text("配对码", color = c.text3, fontSize = if (tv) 16.sp else 12.sp)
         Text(p.code, color = c.accent, fontSize = if (tv) 64.sp else 44.sp, fontWeight = FontWeight.Black, letterSpacing = 12.sp)
-        Text("核对与对方屏幕上显示的一致。允许后对方可以推片、暂停、拖进度、换集，并可借这台电视运行 jar/py 源。", color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = if (tv) 28.dp else 18.dp))
+        Text("核对与对方屏幕上显示的一致。允许后对方可以推片、暂停、拖进度、换集" + (if (com.linas.zxys.data.PlatformProfile.showsEngineSources) "，并可借这台电视运行 jar/py 源。" else "。"), color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = if (tv) 28.dp else 18.dp))
         @OptIn(ExperimentalLayoutApi::class)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 22.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ZxButton("立即播放", Icons.Filled.PlayArrow, primary = true, focusRequester = allow, onClick = { p.answer.complete(com.linas.zxys.cast.PairDecision.Once) })

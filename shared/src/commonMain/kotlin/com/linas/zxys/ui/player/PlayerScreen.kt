@@ -552,7 +552,7 @@ private fun ListPanel(title: String, sub: String, items: List<String>, selected:
     val first = remember { FocusRequester() }
     PanelBox(title, sub, tv) {
         val state = rememberLazyListState(selected.coerceAtLeast(0))
-        LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
+        LazyColumn(Modifier.gentleWheel(state), state = state, verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
             itemsIndexed(items) { i, s ->
                 val sel = i == selected
                 val shape = RoundedCornerShape(14.dp)
@@ -581,7 +581,7 @@ private fun EpisodePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit)
     }
     PanelBox("选集", "${ctl.currentLineName} · 共 ${ctl.playList.size} 集", tv) {
         val grid = rememberLazyGridState((ctl.curIdx - 4).coerceAtLeast(0))
-        LazyVerticalGrid(GridCells.Fixed(if (tv) 4 else 3), state = grid, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyVerticalGrid(GridCells.Fixed(if (tv) 4 else 3), Modifier.gentleWheel(grid), state = grid, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             itemsIndexed(ctl.playList) { i, ep ->
                 val cur = i == ctl.curIdx
                 val shape = RoundedCornerShape(12.dp)
@@ -636,7 +636,7 @@ private fun ChannelDrawer(ctl: PlayerController, tv: Boolean, onPick: () -> Unit
                 itemsIndexed(groups) { _, g -> DrawerItem(g, g == group, tv) { group = g } }
             }
         }
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).padding(end = if (tv) 32.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).gentleWheel(listState).padding(end = if (tv) 32.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(inGroup, key = { _, iv -> iv.index }) { _, iv ->
                 val ch = iv.value
                 val cur = iv.index == ctl.curCh
