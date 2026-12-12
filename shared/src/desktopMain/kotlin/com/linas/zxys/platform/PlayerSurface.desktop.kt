@@ -13,6 +13,12 @@ import androidx.compose.ui.unit.IntSize
 import com.linas.zxys.engine.VlcjPlayerEngine
 import kotlin.math.roundToInt
 
+/** 0.4.7：CI 渲染冒烟用的计数（画了几次视频帧、累计耗时）。只读不影响播放。 */
+object SurfaceStats {
+    @Volatile var draws = 0L
+    @Volatile var drawNanos = 0L
+}
+
 /**
  * 3期：桌面画面 = vlcj 回调帧（VideoFrameSink）用 Canvas 画；画面比例在这里算：
  * 适应 = 按片源宽高比（含 SAR）完整显示；填充 = 拉满；16:9 / 4:3 = 强制比例完整显示；原始 = 1:1 像素居中。
@@ -50,6 +56,7 @@ actual fun PlayerSurface(engine: PlayerEngine, modifier: Modifier) {
             VideoScale.Original -> (srcH * srcAr) to srcH.toFloat()
             VideoScale.Fit -> contain(srcAr)
         }
+        val t0 = System.nanoTime()
         drawImage(
             im,
             srcOffset = IntOffset.Zero,
@@ -58,6 +65,8 @@ actual fun PlayerSurface(engine: PlayerEngine, modifier: Modifier) {
             dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
             filterQuality = FilterQuality.Low
         )
+        SurfaceStats.draws++
+        SurfaceStats.drawNanos += System.nanoTime() - t0
     }
 }
 

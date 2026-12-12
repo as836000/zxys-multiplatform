@@ -45,3 +45,13 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
 fun handleOpenUrl(url: String) {
     com.linas.zxys.platform.DeepLinks.handle(url)
 }
+
+/** 0.4.7：模拟器版面探针（Swift LayoutProbe，仅在 -zxysLayoutProbe 启动参数下调用）。 */
+fun setLayoutProbeDensityFix(on: Boolean) {
+    com.linas.zxys.platform.IosLayoutProbe.densityFix = on
+}
+
+/** 0.4.7：探针起播：直接进直播播放页播这个地址。 */
+fun startLayoutProbePlayback(url: String) {
+    com.linas.zxys.platform.DeepLinks.handle("zxys-probe:play?u=$url")
+}

@@ -173,6 +173,13 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
 
     /** zxys://connect?h=IP&p=9958&a=5555&n=名字 */
     private fun handleDeepLink(url: String) {
+        // 0.4.7：iOS 模拟器版面探针（只由 Swift LayoutProbe 在带 -zxysLayoutProbe 启动参数时发出；系统不会打开这个 scheme）
+        if (url.startsWith("zxys-probe:play?u=")) {
+            val u = url.substringAfter("?u=")
+            val ch = com.linas.zxys.data.LiveChannel("Probe", u)
+            push(Route.Player(com.linas.zxys.ui.player.LiveArgs("probe", listOf(com.linas.zxys.data.MergedChannel("Probe", "", "probe", listOf(ch))), 0, listOf(ch), listOf("probe"))))
+            return
+        }
         if (!url.startsWith("zxys://")) return
         val q = url.substringAfter('?', "").split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
         val h = q["h"]?.takeIf { com.linas.zxys.net.LanScan.isIpv4(it) } ?: return

@@ -160,6 +160,25 @@ final class MPVGLViewLite: UIView {
         }
     }
 
+    /// 0.4.7：模拟器版面探针读数（主线程调）：GL 缓冲实际像素尺寸 + mpv 画面在缓冲里的四边留黑（osd-dimensions）。
+    func probeSnapshot() -> [String: Double] {
+        var dw: GLint = 0
+        var dh: GLint = 0
+        renderQueue.sync { dw = drawableWidth; dh = drawableHeight }
+        var r: [String: Double] = [
+            "drawableW": Double(dw), "drawableH": Double(dh),
+            "boundsW": Double(bounds.width), "boundsH": Double(bounds.height),
+            "scale": Double(contentScaleFactor),
+        ]
+        if let core {
+            for name in ["osd-dimensions/w", "osd-dimensions/h", "osd-dimensions/ml", "osd-dimensions/mr",
+                         "osd-dimensions/mt", "osd-dimensions/mb", "video-params/w", "video-params/h", "video-params/aspect"] {
+                if let v = core.getDoubleProperty(name) { r[name] = v }
+            }
+        }
+        return r
+    }
+
     /// 前后台切换时调：false 后不再碰 GL，true 后补画一帧。
     func setRenderingAllowed(_ allowed: Bool) {
         renderQueue.sync { () -> Void in

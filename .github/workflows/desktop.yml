@@ -53,3 +53,26 @@ jobs:
           name: zxys-macos-x86_64-dmg
           path: desktopApp/build/compose/binaries/main/dmg/*.dmg
           retention-days: 14
+      - name: 0.4.7 渲染冒烟（只报告）：默认（Metal）/ SOFTWARE 各播 20 秒，记实际渲染 API、帧数、CPU，截屏
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          APP=$(find desktopApp/build/compose/binaries/main/app -maxdepth 1 -name "*.app" | head -1)
+          BIN="$APP/Contents/MacOS/ZXYS"
+          OUT="$GITHUB_WORKSPACE/rsmoke"; mkdir -p "$OUT"
+          system_profiler SPDisplaysDataType | head -20 || true
+          for api in default SOFTWARE; do
+            if [ "$api" = default ]; then unset SKIKO_RENDER_API; else export SKIKO_RENDER_API=$api; fi
+            ZXYS_SMOKE_FILE="$OUT/render-$api.txt" ZXYS_SMOKE_RENDER=1 ZXYS_SMOKE_RENDER_TAG=$api "$BIN" > "$OUT/render-$api-out.txt" 2>&1 &
+            P=$!
+            for i in $(seq 1 90); do sleep 1; kill -0 $P 2>/dev/null || break; done
+            kill -9 $P 2>/dev/null || true
+            echo "===== render [$api]"; cat "$OUT/render-$api.txt" 2>/dev/null || echo "没有日志"; tail -5 "$OUT/render-$api-out.txt" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: zxys-macos-rendersmoke
+          path: rsmoke
+          retention-days: 5

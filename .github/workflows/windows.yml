@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: "文件名里的版本号"
-        default: "0.4.6"
+        default: "0.4.7"
       vlc_version:
         description: "随包带的 VLC 版本（3.0.x）"
         default: "3.0.24"
@@ -143,6 +143,29 @@ jobs:
           if (Test-Path $log) { Get-Content $log } else { Write-Host "没有冒烟日志" }
           Get-ChildItem $dir | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 
+      - name: 0.4.7 渲染冒烟（只报告）：整窗播放 20 秒，默认（软件）/ DIRECT3D / OPENGL 各一次，记实际渲染 API、收到帧数、画了几帧、CPU，截屏
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "playsmoke"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Get-CimInstance Win32_VideoController | ForEach-Object { Write-Host "GPU: $($_.Name) driver=$($_.DriverVersion) $($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)" }
+          foreach ($api in @("default", "DIRECT3D", "OPENGL")) {
+            $log = Join-Path $dir "render-$api.txt"
+            $env:ZXYS_SMOKE_FILE = $log
+            $env:ZXYS_SMOKE_RENDER = "1"
+            $env:ZXYS_SMOKE_RENDER_TAG = $api
+            if ($api -eq "default") { Remove-Item Env:SKIKO_RENDER_API -ErrorAction SilentlyContinue } else { $env:SKIKO_RENDER_API = $api }
+            $p = Start-Process -FilePath "C:\zs\ascii\ZXYS\ZXYS.exe" -WorkingDirectory "C:\zs\ascii\ZXYS" -PassThru -RedirectStandardError (Join-Path $dir "render-$api-stderr.txt")
+            for ($i = 0; $i -lt 90; $i++) { Start-Sleep -Seconds 1; if ($p.HasExited) { break } }
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            Write-Host "===== render [$api]"
+            if (Test-Path $log) { Get-Content $log } else { Write-Host "没有日志" }
+            Get-Content (Join-Path $dir "render-$api-stderr.txt") -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { "  stderr: $_" }
+          }
+          Remove-Item Env:SKIKO_RENDER_API -ErrorAction SilentlyContinue
+          Remove-Item Env:ZXYS_SMOKE_RENDER -ErrorAction SilentlyContinue
+
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
@@ -160,11 +183,15 @@ jobs:
           # 软件渲染：老显卡黑屏 / 花屏时用（skiko 读 SKIKO_RENDER_API）
           $bat = "@echo off`r`nset SKIKO_RENDER_API=SOFTWARE`r`nstart """" ""%~dp0ZXYS.exe""`r`n"
           [IO.File]::WriteAllText("$PWD/pkg/$name/ZXYS-软件渲染.bat", $bat, [Text.Encoding]::ASCII)
+          # 0.4.7：默认已是软件渲染；想用旧的显卡加速（Direct3D）时用这个
+          $bat2 = "@echo off`r`nset SKIKO_RENDER_API=DIRECT3D`r`nstart """" ""%~dp0ZXYS.exe""`r`n"
+          [IO.File]::WriteAllText("$PWD/pkg/$name/ZXYS-硬件加速.bat", $bat2, [Text.Encoding]::ASCII)
           $txt = @"
           ZXYS Next $env:V（Windows x64）
 
           启动：双击 ZXYS.exe。
-          画面黑屏 / 花屏 / 很卡：双击「ZXYS-软件渲染.bat」。
+          画面渲染：0.4.7 起默认就是软件渲染（画面更清楚，同以前的「ZXYS-软件渲染.bat」）。
+          想换回显卡加速（Direct3D）：双击「ZXYS-硬件加速.bat」。
           解压后整个文件夹一起放（ZXYS.exe 依赖同目录的 app\ 和 runtime\），可以给 ZXYS.exe 建桌面快捷方式。
           请解压到只含英文、数字的路径（如 D:\ZXYS）。路径里有中文等字符、而 Windows 的「非 Unicode 程序的语言」不是中文时，
           Java 会报 “Failed setting boot class path” 打不开。msi 安装包装在 %LOCALAPPDATA%\ZXYS，没有这个问题。

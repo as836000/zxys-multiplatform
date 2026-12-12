@@ -16,8 +16,8 @@ android {
         applicationId = "com.linas.tvplayer.next"
         minSdk = 23
         targetSdk = 34
-        versionCode = 19
-        versionName = "0.4.6"
+        versionCode = 20
+        versionName = "0.4.7"
         // 旧版 12.18：只留 ARM 两个 ABI（Guard .so 只有 ARM；蓝叠上整进程走 Houdini 变 ARM）。
         // Chaquopy 也要求显式声明 ABI。
         // 0.4.3：分 ABI 出包（-PzxysAbi=armeabi-v7a 或 arm64-v8a，各出一个 apk，versionCode 相同）；不传 = 两个都带（通用包）。
