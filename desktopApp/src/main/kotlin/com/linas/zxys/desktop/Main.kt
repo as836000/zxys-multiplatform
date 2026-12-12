@@ -7,6 +7,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.background
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.asComposeCanvas
 import androidx.compose.ui.graphics.asSkiaBitmap
 import okio.Path.Companion.toPath
 import androidx.compose.ui.window.Window
@@ -182,42 +187,106 @@ private suspend fun smokePlay(log: (String) -> Unit) {
     }.onFailure { log("SCREEN_FAIL $it") }
 }
 
-/** 0.4.7：渲染冒烟（CI Windows / Mac）：比较不同 Skiko 渲染 API 下视频画面的流畅度与截屏。 */
+/** 0.4.7：测试图（1920×1080）：1px 黑白竖线 / 横线 / 棋盘、细斜线、彩色渐变——缩放时采样好坏一眼可见。 */
+private fun makePattern(): androidx.compose.ui.graphics.ImageBitmap {
+    val w = 1920; val h = 1080
+    val bmp = org.jetbrains.skia.Bitmap()
+    bmp.allocPixels(org.jetbrains.skia.ImageInfo(w, h, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.OPAQUE))
+    val px = ByteArray(w * h * 4)
+    for (y in 0 until h) for (x in 0 until w) {
+        val v: Int = when {
+            y < 270 -> if (x % 2 == 0) 255 else 0                       // 1px 竖线
+            y < 540 -> if (y % 2 == 0) 255 else 0                       // 1px 横线
+            y < 810 -> if ((x / 3 + y / 3) % 2 == 0) 255 else 0         // 3px 棋盘
+            else -> if ((x + y) % 8 < 2) 255 else 40                    // 细斜线
+        }
+        val i = (y * w + x) * 4
+        val r = if (x > 1440) (x - 1440) * 255 / 480 else v
+        px[i] = v.toByte(); px[i + 1] = v.toByte(); px[i + 2] = r.toByte(); px[i + 3] = 255.toByte()
+    }
+    bmp.installPixels(px)
+    return bmp.asComposeImageBitmap()
+}
+
+/** 与 PlayerSurface 同一画法（适应、FilterQuality.Low、居中）。 */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFit(im: androidx.compose.ui.graphics.ImageBitmap) {
+    val cw = size.width; val ch = size.height; val ar = im.width.toFloat() / im.height
+    val (w, h) = if (cw / ch > ar) (ch * ar) to ch else cw to (cw / ar)
+    drawImage(im, androidx.compose.ui.unit.IntOffset.Zero, androidx.compose.ui.unit.IntSize(im.width, im.height),
+        androidx.compose.ui.unit.IntOffset(((cw - w) / 2f).toInt(), ((ch - h) / 2f).toInt()),
+        androidx.compose.ui.unit.IntSize(w.toInt(), h.toInt()), filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
+}
+
+/** 0.4.7：渲染冒烟（CI Windows / Mac）：①测试图截屏，与同尺寸 CPU 光栅参考图比较（看当前渲染 API 的缩放画质是否与软件渲染一致）；②播放 24 秒记帧数 / 画了几帧 / CPU。 */
 @androidx.compose.runtime.Composable
 private fun RenderSmoke(window: androidx.compose.ui.awt.ComposeWindow, log: (String) -> Unit, exit: () -> Unit) {
+    val tag = System.getenv("ZXYS_SMOKE_RENDER_TAG") ?: "default"
+    val dir = smokeFile!!.parentFile
     val eng = androidx.compose.runtime.remember { com.linas.zxys.engine.VlcjPlayerEngine(com.linas.zxys.engine.VlcjProfile.LIVE) }
-    com.linas.zxys.platform.PlayerSurface(eng, androidx.compose.ui.Modifier.fillMaxSize())
+    val pattern = androidx.compose.runtime.remember { makePattern() }
+    var showPattern by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+    if (showPattern) {
+        androidx.compose.foundation.Canvas(androidx.compose.ui.Modifier.fillMaxSize().then(androidx.compose.ui.Modifier.background(androidx.compose.ui.graphics.Color.Black))) { drawFit(pattern) }
+    } else {
+        com.linas.zxys.platform.PlayerSurface(eng, androidx.compose.ui.Modifier.fillMaxSize())
+    }
     androidx.compose.runtime.LaunchedEffect(Unit) {
+        fun cpuMs() = ProcessHandle.current().info().totalCpuDuration().map { it.toMillis() }.orElse(-1L)
+        val api0 = runCatching { window.renderApi.toString() }.getOrDefault("?")
+        log("RENDER start api=$api0 window=${window.width}x${window.height} scale=${window.graphicsConfiguration?.defaultTransform?.scaleX}")
+        kotlinx.coroutines.delay(3000)
+        // ① 测试图：截内容区，与 CPU 光栅参考图逐像素比较
+        runCatching {
+            val cp = window.contentPane
+            val loc = cp.locationOnScreen
+            val sx = window.graphicsConfiguration?.defaultTransform?.scaleX ?: 1.0
+            val pw = (cp.width * sx).toInt(); val ph = (cp.height * sx).toInt()
+            val shot = java.awt.Robot().createScreenCapture(java.awt.Rectangle(loc.x, loc.y, cp.width, cp.height))
+            javax.imageio.ImageIO.write(shot, "png", java.io.File(dir, "pattern-$tag.png"))
+            val surf = org.jetbrains.skia.Surface.makeRasterN32Premul(shot.width, shot.height)
+            val sc = surf.canvas.asComposeCanvas()
+            androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(androidx.compose.ui.unit.Density(1f), androidx.compose.ui.unit.LayoutDirection.Ltr, sc,
+                androidx.compose.ui.geometry.Size(shot.width.toFloat(), shot.height.toFloat())) {
+                drawRect(androidx.compose.ui.graphics.Color.Black); drawFit(pattern)
+            }
+            val ref = surf.makeImageSnapshot()
+            ref.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.let { java.io.File(dir, "pattern-ref-$tag.png").writeBytes(it.bytes) }
+            val rb = org.jetbrains.skia.Bitmap.makeFromImage(ref)
+            var sum = 0L; var n = 0L; var big = 0L
+            val bands = LongArray(4); val bandN = LongArray(4)
+            for (y in 0 until shot.height step 2) for (x in 0 until shot.width step 2) {
+                val a = shot.getRGB(x, y); val b = rb.getColor(x, y)
+                val d = (kotlin.math.abs(((a shr 16) and 255) - ((b shr 16) and 255)) + kotlin.math.abs(((a shr 8) and 255) - ((b shr 8) and 255)) + kotlin.math.abs((a and 255) - (b and 255))) / 3
+                sum += d; n++; if (d > 32) big++
+                val band = (y * 4 / shot.height).coerceIn(0, 3); bands[band] += d; bandN[band]++
+            }
+            log("PATTERN api=$api0 shot=${shot.width}x${shot.height} (content ${pw}x$ph) meanAbsDiffVsRaster=${"%.2f".format(sum.toDouble() / n)} pixelsOver32=${"%.2f".format(big * 100.0 / n)}% " +
+                "perBand[竖线,横线,棋盘,斜线]=${(0..3).joinToString { "%.1f".format(bands[it].toDouble() / bandN[it].coerceAtLeast(1)) }}")
+        }.onFailure { log("PATTERN_FAIL $it") }
+        // ② 播放
+        showPattern = false
         val url = System.getenv("ZXYS_SMOKE_RENDER_URL")?.takeIf { it.isNotBlank() } ?: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
-        log("RENDER start api=${runCatching { window.renderApi }.getOrNull()} window=${window.width}x${window.height} scale=${window.graphicsConfiguration?.defaultTransform?.scaleX} url=$url")
         eng.play(com.linas.zxys.platform.PlayRequest(url = url, vod = true, adFilter = false))
-        val os = java.lang.management.ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean
-        val cpu0 = os?.processCpuTime ?: 0L
-        val wall0 = System.nanoTime()
-        var lastF = 0; var lastD = 0L; var lastN = 0L
-        var started = -1L
+        var lastF = 0; var lastD = 0L; var lastN = 0L; var lastC = cpuMs(); var lastT = System.nanoTime()
+        var cpu0 = -1L; var t0 = 0L; var f0 = 0; var d0 = 0L
         for (i in 1..12) {
             kotlinx.coroutines.delay(2000)
-            val f = eng.frames.frameCount; val d = com.linas.zxys.platform.SurfaceStats.draws; val n = com.linas.zxys.platform.SurfaceStats.drawNanos
-            if (started < 0 && f > 0) started = i.toLong()
-            log("RENDER t=${i * 2}s api=${runCatching { window.renderApi }.getOrNull()} frames+${f - lastF} draws+${d - lastD} drawMs/avg=${if (d > lastD) "%.2f".format((n - lastN) / 1e6 / (d - lastD)) else "-"} img=${eng.frames.image?.width}x${eng.frames.image?.height} canvas=${window.contentPane.width}x${window.contentPane.height} cpu=${os?.let { "%.0f%%".format(it.processCpuLoad * 100) }}")
-            lastF = f; lastD = d; lastN = n
+            val f = eng.frames.frameCount; val d = com.linas.zxys.platform.SurfaceStats.draws; val nn = com.linas.zxys.platform.SurfaceStats.drawNanos
+            val c = cpuMs(); val t = System.nanoTime()
+            if (cpu0 < 0 && f > 30) { cpu0 = c; t0 = t; f0 = f; d0 = d }
+            log("RENDER t=${i * 2}s frames+${f - lastF} draws+${d - lastD} drawMs/avg=${if (d > lastD) "%.2f".format((nn - lastN) / 1e6 / (d - lastD)) else "-"} " +
+                "img=${eng.frames.image?.width}x${eng.frames.image?.height} canvas=${window.contentPane.width}x${window.contentPane.height} cpu=${"%.2f".format((c - lastC) / ((t - lastT) / 1e6))}cores")
+            lastF = f; lastD = d; lastN = nn; lastC = c; lastT = t
         }
-        val cpuSec = ((os?.processCpuTime ?: 0L) - cpu0) / 1e9; val wallSec = (System.nanoTime() - wall0) / 1e9
-        log("RENDER_RESULT api=${runCatching { window.renderApi }.getOrNull()} framesTotal=${eng.frames.frameCount} drawsTotal=${com.linas.zxys.platform.SurfaceStats.draws} " +
-            "cpuCores=${"%.2f".format(cpuSec / wallSec)} (process CPU seconds / wall seconds, ${Runtime.getRuntime().availableProcessors()} cores)")
+        val c1 = cpuMs(); val t1 = System.nanoTime()
+        val f1 = eng.frames.frameCount; val d1 = com.linas.zxys.platform.SurfaceStats.draws
+        log("RENDER_RESULT api=$api0 steady: videoFrames=${f1 - f0} drawn=${d1 - d0} drawnPct=${if (f1 > f0) (d1 - d0) * 100 / (f1 - f0) else -1}% " +
+            "cpu=${if (cpu0 >= 0) "%.2f".format((c1 - cpu0) / ((t1 - t0) / 1e6)) else "?"}cores of ${Runtime.getRuntime().availableProcessors()}")
         runCatching {
             val r = java.awt.Rectangle(window.locationOnScreen.x, window.locationOnScreen.y, window.width, window.height)
-            val name = "render-" + (System.getenv("ZXYS_SMOKE_RENDER_TAG") ?: "default") + ".png"
-            javax.imageio.ImageIO.write(java.awt.Robot().createScreenCapture(r), "png", java.io.File(smokeFile!!.parentFile, name))
-            log("RENDER_SCREEN $name")
+            javax.imageio.ImageIO.write(java.awt.Robot().createScreenCapture(r), "png", java.io.File(dir, "render-$tag.png"))
+            log("RENDER_SCREEN render-$tag.png")
         }.onFailure { log("RENDER_SCREEN_FAIL $it") }
-        eng.frames.image?.let { img ->
-            runCatching {
-                val data = org.jetbrains.skia.Image.makeFromBitmap(img.asSkiaBitmap()).encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)
-                if (data != null) java.io.File(smokeFile!!.parentFile, "render-frame-" + (System.getenv("ZXYS_SMOKE_RENDER_TAG") ?: "default") + ".png").writeBytes(data.bytes)
-            }
-        }
         eng.release()
         kotlinx.coroutines.delay(500)
         exit()
