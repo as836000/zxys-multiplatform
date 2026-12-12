@@ -33,7 +33,10 @@ object ConfigText {
         if (star >= 0) tryBase64(t.substring(star + 2))?.let { return it.trim() }
         tryBase64(t)?.let { return it.trim() }
         val i = t.indexOf('{')
-        return if (i > 0) t.substring(i) else t
+        if (i <= 0) return t
+        // 0.4.5：只有截出来的确像配置才截（台单头里 catchup-source 的 {(b)yyyyMMdd…} 之类不是 JSON）
+        val cut = t.substring(i)
+        return if (parseJsonOrNull(cut) != null || Regex("\"(sites|lives|spider)\"\\s*:").containsMatchIn(cut)) cut else t
     }
 
     /** Base64（含 URL 安全字母表、缺填充）解出来像 JSON 或链接才算数，否则 null。 */

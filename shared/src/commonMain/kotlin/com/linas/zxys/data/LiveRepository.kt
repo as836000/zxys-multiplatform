@@ -32,10 +32,12 @@ class LiveRepository(val stores: Stores = Stores()) {
         val emptyFetched = mutableListOf<String>()
         val all = mutableListOf<LiveChannel>()
         all += custom
+        var tvgUrl = ""
         val distinct = withContext(Dispatchers.Default) {
             for ((sub, result) in results) {
                 val text = result.getOrNull()?.let { decodeText(it) }
                 if (text != null) {
+                    if (tvgUrl.isEmpty()) ImportSniff.tvgUrlOf(text).takeIf { it.startsWith("http", true) }?.let { tvgUrl = it }
                     val parsed = PlaylistParser.parse(text, sub.name)
                     if (parsed.isEmpty()) emptyFetched.add(sub.name)
                     all += parsed
@@ -43,6 +45,7 @@ class LiveRepository(val stores: Stores = Stores()) {
             }
             PlaylistParser.dedupe(all)
         }
+        EpgStore.playlistTvgUrl = tvgUrl
         val error = if (distinct.isEmpty()) when {
             subs.isEmpty() -> "还没有直播台，去设置里加订阅或自加台"
             failed.isEmpty() -> "已拉到但没有台"

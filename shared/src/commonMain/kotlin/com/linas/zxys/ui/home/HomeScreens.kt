@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -343,8 +344,13 @@ fun PhoneHome() {
     val hot = app.vod.homeItems
     // 0.2.8：甩动初速打折封顶 + 滚轮一格一格平滑滚；每个 item 只有一个根（Column），横向行只认横向手势
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    // 0.4.5：「热门推荐」列数按宽度（手机 3 列；iPad 竖屏 / 大屏手机横放以前也是 3 列，海报大得离谱）——每列约 ≥120dp
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var hotCols by remember { mutableStateOf(3) }
     LazyColumn(
-        Modifier.fillMaxSize().gentleWheel(list), state = list, flingBehavior = rememberZxFling(),
+        Modifier.fillMaxSize().gentleWheel(list)
+            .onSizeChanged { sz -> hotCols = (with(density) { sz.width.toDp() }.value - 40f).let { w -> ((w + 12f) / 132f).toInt().coerceIn(3, 8) } },
+        state = list, flingBehavior = rememberZxFling(),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         item("header") { PhoneHeader() }
@@ -436,8 +442,9 @@ fun PhoneHome() {
                     }
                 )
             }
-            val rows = hot.chunked(3)
-            items(rows.size, key = { "hot$it" }) { r ->
+            val cols = hotCols
+            val rows = hot.chunked(cols)
+            items(rows.size, key = { "hot$cols:$it" }) { r ->
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     rows[r].forEach { it ->
                         PosterCard(
@@ -445,7 +452,7 @@ fun PhoneHome() {
                             modifier = Modifier.weight(1f).widthIn(min = 0.dp)
                         )
                     }
-                    repeat(3 - rows[r].size) { Spacer(Modifier.weight(1f)) }
+                    repeat(cols - rows[r].size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         } else if (data.cont.isEmpty()) item("empty") {

@@ -90,14 +90,17 @@ fun currentConfigOf(stores: Stores, live: Boolean): String = try {
 }
 
 /** 导入并刷新各页（扫码推送从后台线程进来，刷新一律切主线程）。 */
-suspend fun importAndRefresh(app: AppModel, raw: String): ImportOutcome {
-    val r = try {
+suspend fun importAndRefresh(app: AppModel, raw: String, mode: ImportMode? = null): ImportOutcome {
+    val r0 = try {
         ImportStore.importSourceText(app.stores, raw)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
         ImportOutcome.Fail("导入失败：" + (e.message ?: e::class.simpleName ?: ""))
     }
+    // 0.4.5：点播入口导进来的是直播台单 → 照样按直播加，并说一声
+    val r = if (mode == ImportMode.VOD && r0 is ImportOutcome.LiveOk && r0.message.startsWith("已加直播订阅"))
+        ImportOutcome.LiveOk("这是直播台单，" + r0.message) else r0
     withContext(Dispatchers.Main) {
         try {
             app.vod.refreshSources()
@@ -205,7 +208,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
         msgOk = true
         scope.launch {
             try {
-                val r = importAndRefresh(app, raw)
+                val r = importAndRefresh(app, raw, mode)
                 msg = r.message
                 msgOk = r.ok || r is ImportOutcome.LiveOk
                 if (msgOk) input = ""

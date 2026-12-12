@@ -26,6 +26,18 @@ object EpgStore {
     @Volatile
     private var cachedAt = 0L
     private val loadMutex = Mutex()
+    @Volatile
+    private var cachedUrl = ""
+
+    /**
+     * 0.4.5（Windows，照旧 WPF LiveView.EpgUrl）：台单头里的 x-tvg-url / url-tvg（按订阅顺序第一个 http 地址），
+     * 有就用它，没有用默认 fanmingming。安卓 / 苹果旧版不认台单 EPG，仍用默认。由 [LiveRepository.loadAll] 设置。
+     */
+    @Volatile
+    var playlistTvgUrl = ""
+
+    fun currentUrl(): String =
+        if (PlatformProfile.flavor == Flavor.Windows && playlistTvgUrl.startsWith("http", true)) playlistTvgUrl else EPG_URL
 
     /** 归一化台名：去空白和 - _，转大写，去“高清/标清/HD”后缀（审查第 14 条，两侧同一规则）。 */
     fun normalize(name: String): String =
@@ -36,11 +48,12 @@ object EpgStore {
             .trim()
 
     suspend fun load(): Map<String, List<EpgProg>> {
-        freshCache()?.let { return it }
+        val url = currentUrl()
+        freshCache(url)?.let { return it }
         return loadMutex.withLock {
-            freshCache()?.let { return@withLock it }
+            freshCache(url)?.let { return@withLock it }
             val map = try {
-                val bytes = Http.fetchBytesResult(EPG_URL, maxBytes = 20 * 1024 * 1024).getOrNull() // 0.2.1：节目单最多 20MB（模拟器内存）
+                val bytes = Http.fetchBytesResult(url, maxBytes = 20 * 1024 * 1024).getOrNull() // 0.2.1：节目单最多 20MB（模拟器内存）
                 if (bytes == null) emptyMap() else withContext(Dispatchers.Default) { parse(bytes.decodeToString()) }
             } catch (e: CancellationException) {
                 throw e
@@ -50,13 +63,15 @@ object EpgStore {
             if (map.isNotEmpty()) {
                 cached = map
                 cachedAt = nowMs()
+                cachedUrl = url
                 map
             } else cached ?: emptyMap()
         }
     }
 
-    private fun freshCache(): Map<String, List<EpgProg>>? {
+    private fun freshCache(url: String): Map<String, List<EpgProg>>? {
         val c = cached ?: return null
+        if (cachedUrl != url) return null
         return if (nowMs() - cachedAt < CACHE_TTL_MS) c else null
     }
 

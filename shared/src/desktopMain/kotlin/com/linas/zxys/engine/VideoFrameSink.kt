@@ -33,6 +33,14 @@ class VideoFrameSink {
         private set
     /** 显示宽高比（含像素宽高比 SAR，4:3 变形片 / 广电 MPEG-2 要它）；0 = 按帧尺寸算。 */
     var displayAspect by mutableStateOf(0f)
+    /** 0.4.5：像素宽高比 SAR（读不到 0）。 */
+    var sampleAspect by mutableStateOf(0f)
+    /**
+     * 0.4.5：片源可见宽高（轨道信息）。解码缓冲常带对齐填充（实测 HEVC 1280×720 → 回调 1280×736），
+     * 以前整块缓冲都画出来：底下多一条填充，画面也被压扁约 2%。画的时候按它裁掉填充。0 = 不知道。
+     */
+    var visibleW by mutableStateOf(0)
+    var visibleH by mutableStateOf(0)
 
     /** 收到过的帧数（看门狗的「画面在不在动」）。 */
     private val counter = AtomicInteger(0)
@@ -57,7 +65,7 @@ class VideoFrameSink {
         synchronized(lock) { hasNew = false }
         generation++
         counter.set(0)
-        runOnUi { image = null; displayAspect = 0f }
+        runOnUi { image = null; displayAspect = 0f; sampleAspect = 0f; visibleW = 0; visibleH = 0 }
     }
 
     fun formatCallback(): BufferFormatCallback = object : BufferFormatCallback {

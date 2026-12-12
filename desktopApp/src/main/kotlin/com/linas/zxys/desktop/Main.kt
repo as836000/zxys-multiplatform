@@ -6,6 +6,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.asSkiaBitmap
+import okio.Path.Companion.toPath
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
@@ -81,9 +83,57 @@ private fun zxysMain() = application {
         if (smokeFile != null) {
             androidx.compose.runtime.LaunchedEffect(Unit) {
                 smoke("WINDOW_OK vlc=${com.linas.zxys.engine.VlcjRuntime.bundledDirs().joinToString()}")
+                // 0.4.5：ZXYS_SMOKE_PLAY=1 → 真导入一个直播台单 + 一个采集接口，再用打包好的 VLC 播第一个台 12 秒，记帧数 / 缓冲 / 比例，存一帧画面
+                if (System.getenv("ZXYS_SMOKE_PLAY") == "1") runCatching { smokePlay(::smoke) }.onFailure { smoke("PLAY_EXCEPTION $it") }
                 if (System.getenv("ZXYS_SMOKE_EXIT") == "1") { kotlinx.coroutines.delay(3000); exitApplication() }
             }
         }
         App(isTv = false)
     }
+}
+
+/** 0.4.5：CI 冒烟（Windows runner）：导入 + 播放。只报告，不影响出包。 */
+private suspend fun smokePlay(log: (String) -> Unit) {
+    val stores = com.linas.zxys.data.Stores(java.nio.file.Files.createTempDirectory("zxsmoke").toString().toPath())
+    val inputs = (System.getenv("ZXYS_SMOKE_IMPORTS") ?: "http://8.137.121.66:20241/|https://cj.lziapi.com/api.php/provide/vod/").split('|').filter { it.isNotBlank() }
+    for (u in inputs) {
+        val r = runCatching { com.linas.zxys.data.ImportStore.importSourceText(stores, u) }.getOrElse { com.linas.zxys.data.ImportOutcome.Fail("异常 $it") }
+        log("IMPORT 「$u」→ ${r::class.simpleName} ${r.message}")
+    }
+    val live = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.linas.zxys.data.LiveRepository(stores).loadAll() }
+    log("LIVE ${live.channels.size} 个台 失败=${live.failed} 前三=${live.channels.take(3).map { it.name }}")
+    val vod = stores.loadVodSources().firstOrNull()
+    val vodUrl = if (vod != null) runCatching {
+        val items = com.linas.zxys.data.VodClient.browse(vod.api, vod.name, "", 1, vod.id, vod.isXmlCms).getOrThrow()
+        val d = com.linas.zxys.data.VodClient.detail(vod.api, items.first().id, vod.isXmlCms).getOrThrow()
+        log("VOD 首页 ${items.size} 条，详情「${items.first().name}」线路 ${d.lines.map { it.name + "·" + it.episodes.size }}")
+        d.lines.firstOrNull()?.episodes?.firstOrNull()?.url
+    }.getOrElse { log("VOD 失败 $it"); null } else null
+    val targets = listOfNotNull(live.channels.firstOrNull()?.let { Triple("live", it.url, false) }, vodUrl?.let { Triple("vod", it, true) })
+    for ((tag, url, isVod) in targets) {
+        val eng = com.linas.zxys.engine.VlcjPlayerEngine(if (isVod) com.linas.zxys.engine.VlcjProfile.VOD else com.linas.zxys.engine.VlcjProfile.LIVE)
+        eng.play(com.linas.zxys.platform.PlayRequest(url = url, vod = isVod, adFilter = isVod))
+        var bufAfter = 0; var ticks = 0; var firstAt = -1
+        for (i in 0 until 40) {
+            kotlinx.coroutines.delay(500)
+            if (firstAt < 0 && eng.hasStarted && eng.frames.frameCount > 0) firstAt = i
+            if (firstAt >= 0) { ticks++; if (eng.isBuffering) bufAfter++ }
+            if (i % 6 == 0) log("PLAY[$tag] t=${i / 2}s state=${eng.state.value} pos=${eng.positionMs} frames=${eng.frames.frameCount} isBuffering=${eng.isBuffering} img=${eng.frames.image?.width}x${eng.frames.image?.height} sar=${eng.frames.sampleAspect}")
+        }
+        log("PLAY_RESULT[$tag] firstFrameAt=${if (firstAt < 0) "none" else "${firstAt / 2}s"} frames=${eng.frames.frameCount} bufferingAfterFirstFrame=$bufAfter/$ticks")
+        eng.frames.image?.let { img ->
+            runCatching {
+                val out = java.io.File(smokeFile!!.parentFile, "frame-$tag.png")
+                val data = org.jetbrains.skia.Image.makeFromBitmap(img.asSkiaBitmap()).encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)
+                if (data != null) { out.writeBytes(data.bytes); log("FRAME $out") }
+            }.onFailure { log("FRAME_FAIL $it") }
+        }
+        eng.release()
+    }
+    // 整个窗口截一张（导入后的首页）
+    runCatching {
+        val r = java.awt.Rectangle(java.awt.Toolkit.getDefaultToolkit().screenSize)
+        javax.imageio.ImageIO.write(java.awt.Robot().createScreenCapture(r), "png", java.io.File(smokeFile!!.parentFile, "screen.png"))
+        log("SCREEN ok")
+    }.onFailure { log("SCREEN_FAIL $it") }
 }

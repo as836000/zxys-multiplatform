@@ -44,6 +44,14 @@ fun main(args: Array<String>) {
                 if (f > 20 && img != null && eng.positionMs > 0) { ok = true; break }
             }
             if (ok) {
+                // 0.4.5：出画面后再看 8 秒：引擎的 isBuffering 是否一直挂着（播放页转圈的来源之一）、画面比例
+                var bufTicks = 0
+                for (k in 0 until 16) {
+                    delay(500)
+                    if (eng.isBuffering) bufTicks++
+                    if (k % 4 == 0) println("after-first-frame t=${k / 2}s pos=${eng.positionMs} frames=${eng.frames.frameCount} isBuffering=${eng.isBuffering} looksStalled=${eng.looksStalled()} img=${eng.frames.image?.width}x${eng.frames.image?.height} sar=${eng.frames.sampleAspect} aspect=${eng.frames.displayAspect} visible=${eng.frames.visibleW}x${eng.frames.visibleH}")
+                }
+                println("BUFFERING_AFTER_PLAY $bufTicks/16")
                 // 控制：暂停/继续/拖动/倍速
                 eng.togglePause(); delay(600); val p1 = eng.positionMs; delay(800); val p2 = eng.positionMs
                 println("pause: userPaused=${eng.userPaused} pos $p1 -> $p2")

@@ -26,28 +26,47 @@ actual fun PlayerSurface(engine: PlayerEngine, modifier: Modifier) {
     }
     val img = vlcj.frames.image
     val aspect = vlcj.frames.displayAspect
+    val sar = vlcj.frames.sampleAspect
+    val visW = vlcj.frames.visibleW
+    val visH = vlcj.frames.visibleH
     val scale = vlcj.scaleState.value
     Canvas(modifier.background(Color.Black).clipToBounds()) {
         val im = img ?: return@Canvas
         val cw = size.width
         val ch = size.height
         if (cw <= 0f || ch <= 0f) return@Canvas
-        val srcAr = if (aspect > 0f) aspect else im.width.toFloat() / im.height.coerceAtLeast(1)
+        // 0.4.5：裁掉解码对齐填充（缓冲 1280×736、片源 1280×720 这类）。4K 片源被缩到 1080p 内时按同一比例换算。
+        val (srcW, srcH) = cropToVisible(im.width, im.height, visW, visH)
+        // 画面比例：轨道宽高 × SAR（片源真实比例）；读不到再按（裁过填充的）帧宽高 × SAR / 帧宽高
+        val srcAr = when {
+            aspect > 0f -> aspect
+            else -> srcW.toFloat() / srcH.coerceAtLeast(1) * (if (sar > 0f) sar else 1f)
+        }
         fun contain(ar: Float): Pair<Float, Float> = if (cw / ch > ar) (ch * ar) to ch else cw to (cw / ar)
         val (w, h) = when (scale) {
             VideoScale.Fill -> cw to ch
             VideoScale.R16x9 -> contain(16f / 9f)
             VideoScale.R4x3 -> contain(4f / 3f)
-            VideoScale.Original -> (im.height * srcAr) to im.height.toFloat()
+            VideoScale.Original -> (srcH * srcAr) to srcH.toFloat()
             VideoScale.Fit -> contain(srcAr)
         }
         drawImage(
             im,
             srcOffset = IntOffset.Zero,
-            srcSize = IntSize(im.width, im.height),
+            srcSize = IntSize(srcW, srcH),
             dstOffset = IntOffset(((cw - w) / 2f).roundToInt(), ((ch - h) / 2f).roundToInt()),
             dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
             filterQuality = FilterQuality.Low
         )
     }
+}
+
+/** 0.4.5：缓冲宽高 → 去掉对齐填充后的可见宽高（visW/visH 是轨道信息里的片源尺寸，0 = 不知道 → 不裁）。 */
+internal fun cropToVisible(bufW: Int, bufH: Int, visW: Int, visH: Int): Pair<Int, Int> {
+    if (visW <= 0 || visH <= 0 || bufW <= 0 || bufH <= 0) return bufW to bufH
+    val k = if (visW > bufW + 16) bufW.toFloat() / visW else 1f // 4K 被缩小过
+    val w = minOf(bufW, kotlin.math.round(visW * k).toInt()).coerceAtLeast(1)
+    val h = minOf(bufH, kotlin.math.round(visH * k).toInt()).coerceAtLeast(1)
+    // 只裁「填充」量级的差（≤ 8%）；差得多说明轨道信息是别的清晰度的，不信它
+    return if (bufW - w <= bufW * 0.08f && bufH - h <= bufH * 0.08f) w to h else bufW to bufH
 }

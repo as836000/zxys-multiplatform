@@ -152,6 +152,8 @@ class PlayerController(
     private var lastPosMs = 0L
     private var lastAdvanceMs = 0L
     private var lastPosChangeMs = 0L
+    private var lastFrames = -1
+    private var lastFrameMoveMs = 0L
     private var lastStallFireMs = 0L
 
     // ---------------- 前后台 ----------------
@@ -286,6 +288,8 @@ class PlayerController(
         lastPosMs = 0L
         lastAdvanceMs = now
         lastPosChangeMs = now
+        lastFrames = -1
+        lastFrameMoveMs = 0L
         lastStallFireMs = 0L
         liveWatchStart = now
         buffering = true
@@ -800,12 +804,22 @@ class PlayerController(
         durationMs = engine.durationMs
         val engPlaying = engine.isPlaying
         if (engPlaying && !userPaused) playing = true
-        buffering = !userPaused && (engine.isBuffering || engine.looksStalled() || (firstFrameMs == 0L && currentUrl.isNotBlank()))
-        if (pos > lastPosMs) {
+        if (pos != lastPosMs) {
             lastPosMs = pos
             lastAdvanceMs = now
             lastPosChangeMs = now
         }
+        // 0.4.5：画面在走（进度在变 / 帧数在涨）就不转圈。libVLC / vlcj 播中会断续发 Buffering(<100%)，
+        // 最后那个 100% 常常不来，isBuffering 就一直挂着 → 正常播放时画面中间一直有个圈。
+        val frames = (engine as? com.linas.zxys.data.WatchdogTarget)?.displayedFrames() ?: -1
+        if (frames >= 0 && frames != lastFrames) {
+            if (lastFrames in 0 until frames) lastFrameMoveMs = now
+            lastFrames = frames
+        }
+        val flowing = firstFrameMs != 0L && engPlaying &&
+            (now - lastPosChangeMs < 1_500L || now - lastFrameMoveMs < 1_500L)
+        buffering = !userPaused && ((firstFrameMs == 0L && currentUrl.isNotBlank()) ||
+            (!flowing && (engine.isBuffering || engine.looksStalled())))
         if (!engine.isBuffering || userPaused) lastAdvanceMs = now
         // 12.45：连续播满 30 秒算健康，整场换源失败计数清零
         if (playing && firstFrameMs != 0L && now - firstFrameMs >= 30_000L && sessionAltFails > 0) sessionAltFails = 0

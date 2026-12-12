@@ -28,6 +28,13 @@ final class MPVGLViewLite: UIView {
     private var needsRedraw = true
     /// ZXYS 3期：进后台必须停 GL 绘制（iOS 后台调 OpenGL ES 会被系统直接杀进程）。
     private var renderingAllowed = true
+    /// 0.4.5：主线程量好的目标像素尺寸（渲染线程不再自己读 bounds）。和实际 renderbuffer 尺寸不一致就重建，
+    /// 重建前即使没有新帧也重画一次——以前转屏 / Compose 改了视图大小后 renderbuffer 有时还是旧尺寸，
+    /// 被系统按新大小拉伸显示 →「适应」画面歪 / 变形。
+    private var targetWidth: GLint = 0
+    private var targetHeight: GLint = 0
+    private var forceRender = false
+    private var resizeRetries = 0
     private static var advancedControlOn: CInt = 1
 
     init?(core: MPVCoreLite) {
@@ -41,6 +48,10 @@ final class MPVGLViewLite: UIView {
             kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8,
         ]
         contentScaleFactor = UIScreen.main.scale
+        eaglLayer.contentsScale = UIScreen.main.scale
+        // renderbuffer 万一和视图大小对不上（还没来得及重建），按比例缩放显示而不是拉伸变形
+        eaglLayer.contentsGravity = .resizeAspect
+        backgroundColor = .black
     }
 
     required init?(coder: NSCoder) {
@@ -116,10 +127,36 @@ final class MPVGLViewLite: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        captureTargetSize()
         renderQueue.async { [weak self] in
             self?.rebuildFramebufferIfNeeded()
             self?.needsRedraw = true
             self?.drawIfNeeded()
+        }
+    }
+
+    override var bounds: CGRect {
+        didSet { if oldValue.size != bounds.size { setNeedsLayout() } }
+    }
+
+    override var frame: CGRect {
+        didSet { if oldValue.size != frame.size { setNeedsLayout() } }
+    }
+
+    /// 主线程：按当前 bounds 记下目标像素尺寸。
+    private func captureTargetSize() {
+        let scale = contentScaleFactor
+        if eaglLayer.contentsScale != scale { eaglLayer.contentsScale = scale }
+        let w = GLint((bounds.width * scale).rounded())
+        let h = GLint((bounds.height * scale).rounded())
+        renderQueue.async { [weak self] in
+            guard let self else { return }
+            if w != self.targetWidth || h != self.targetHeight {
+                self.targetWidth = w
+                self.targetHeight = h
+                self.forceRender = true
+                self.resizeRetries = 0
+            }
         }
     }
 
@@ -141,16 +178,23 @@ final class MPVGLViewLite: UIView {
     /// 外层轮询用：标记有新帧可能，交给 drawIfNeeded 自己查。
     func requestRedraw() {
         renderQueue.async { [weak self] in
-            self?.needsRedraw = true
-            self?.drawIfNeeded()
+            guard let self else { return }
+            // 图层还没换到新尺寸时建出来的 renderbuffer 会是旧尺寸——每帧核对，不一致就再建
+            if self.targetWidth > 0 && self.resizeRetries < 30 &&
+                (abs(self.targetWidth - self.drawableWidth) > 2 || abs(self.targetHeight - self.drawableHeight) > 2) {
+                self.resizeRetries += 1
+                self.rebuildFramebufferIfNeeded()
+            }
+            self.needsRedraw = true
+            self.drawIfNeeded()
         }
     }
 
     private func rebuildFramebufferIfNeeded() {
         guard !isDestroyed, renderingAllowed else { return }
         EAGLContext.setCurrent(eaglContext)
-        let newWidth = GLint(bounds.width * contentScaleFactor)
-        let newHeight = GLint(bounds.height * contentScaleFactor)
+        let newWidth = targetWidth
+        let newHeight = targetHeight
         guard newWidth > 0, newHeight > 0 else { return }
         guard newWidth != drawableWidth || newHeight != drawableHeight || framebuffer == 0 else { return }
         deleteFramebuffer()
@@ -166,6 +210,7 @@ final class MPVGLViewLite: UIView {
         if status != GLenum(GL_FRAMEBUFFER_COMPLETE) {
             assertionFailure("MPVGLViewLite: incomplete framebuffer, status \(status)")
         }
+        forceRender = true
     }
 
     private func deleteFramebuffer() {
@@ -191,8 +236,10 @@ final class MPVGLViewLite: UIView {
         EAGLContext.setCurrent(eaglContext)
         // ADVANCED_CONTROL 下每次绘制前必须先调 update 查有没有新帧。
         let flags = mpv_render_context_update(ctx)
-        guard flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0 else { return }
+        // 尺寸变了（转屏 / 进出全屏）：没有新帧也按新尺寸重画当前帧（暂停时画面也要跟着摆正）
+        guard flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0 || forceRender else { return }
         needsRedraw = false
+        forceRender = false
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), framebuffer)
         glViewport(0, 0, drawableWidth, drawableHeight)
         var fbo = mpv_opengl_fbo(

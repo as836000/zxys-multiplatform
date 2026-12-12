@@ -214,6 +214,11 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
             everPlayed = true
             post { _state.value = PlayState.Playing; _events.tryEmit(PlayerEvent.Playing) }
         }
+        // 0.4.5：直播 / HLS 在 playing 时轨道信息常常还没有（读不到 SAR → 变形片按方形像素画，扁 / 歪），出画面时再读一次
+        override fun videoOutput(mediaPlayer: MediaPlayer, newCount: Int) {
+            if (!mine() || newCount <= 0) return
+            p.submit { readAspect(p) }
+        }
         override fun paused(mediaPlayer: MediaPlayer) {
             if (!mine()) return
             buffering = false
@@ -245,7 +250,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
             val num = v.sampleAspectRatio(); val den = v.sampleAspectRatioBase()
             val sar = if (num > 0 && den > 0) num.toFloat() / den else 1f
             val a = w * sar / h
-            scope.launch { if (mp === p) frames.displayAspect = a }
+            scope.launch { if (mp === p) { frames.displayAspect = a; frames.sampleAspect = if (num > 0 && den > 0) sar else 0f; frames.visibleW = w; frames.visibleH = h } }
         } catch (_: Throwable) {
         }
     }

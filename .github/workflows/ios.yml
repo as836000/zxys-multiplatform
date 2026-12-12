@@ -99,4 +99,4 @@ jobs:
         run: |
           xcrun simctl list devices available | head -30 || true
           ./gradlew :shared:iosSimulatorArm64Test --continue --no-daemon --console=plain || echo "IOS_TESTS_FAILED"
-          for f in shared/build/test-results/iosSimulatorArm64Test/*.xml; do echo "== $f"; grep -o '<testsuite [^>]*' "$f" | head -1 || true; grep -o "IOSNET[^&<]*" "$f" || true; grep -o '<failure message="[^"]*' "$f" | head -5 || true; done
+          for f in shared/build/test-results/iosSimulatorArm64Test/*.xml; do echo "== $f"; grep -o '<testsuite [^>]*' "$f" | head -1 || true; grep -oE "IOS(NET|045)[^&<]*" "$f" || true; grep -o '<failure message="[^"]*' "$f" | head -5 || true; done

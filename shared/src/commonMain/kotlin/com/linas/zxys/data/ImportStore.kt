@@ -81,7 +81,8 @@ object ImportStore {
             val host = rest.substring(0, hostEnd).replace(',', '.')
             s = s.substring(0, schemeEnd) + host + rest.substring(hostEnd)
         }
-        return s
+        // 0.4.5：单条链接再宽松整理（引号 / 括号 / 结尾标点 / 中间空格 / 没写 http://）
+        return ImportSniff.tidyUrl(s)
     }
 
     /** v12：.py 链接的文件名去后缀当源名；取不到退回 host。 */
@@ -268,6 +269,11 @@ object ImportStore {
     }
 
     internal suspend fun importSourceTextOnIo(stores: Stores, raw: String): ImportOutcome {
+        // 0.4.5：直接粘贴的台单原文（m3u / 带 #genre# 的 txt，不是链接）——说清楚要贴台单的链接
+        val rawT = raw.trim().removePrefix("\uFEFF")
+        if (rawT.contains('\n') && !rawT.startsWith("{") && !rawT.startsWith("[") && !rawT.contains("def homeContent(") && (ImportSniff.isM3u(rawT) || rawT.contains("#genre#", true))) {
+            return ImportOutcome.Fail("这是直播台单的内容，请粘贴台单的链接（http 开头）")
+        }
         splitBatch(raw)?.let { return importBatch(stores, it) }
         val text = normalizeImportText(raw)
         if (text.isEmpty()) return ImportOutcome.Fail("先粘贴点东西")
@@ -302,73 +308,123 @@ object ImportStore {
             return if (ok) ImportOutcome.Ok("已加进点播源「$name」") else ImportOutcome.Fail("这个点播源已经有了")
         }
         if (text.startsWith("http://") || text.startsWith("https://")) {
-            if (!PlatformProfile.isAndroid && isCmsApiUrl(text)) return importCmsUrl(stores, text)
-            val result = VodClient.fetchTextResult(text)
-            val fetched = result.getOrNull()
-                ?: return ImportOutcome.Fail("链接打不开：" + VodClient.describeFailure(result.exceptionOrNull()))
-            val body0 = fetched.trim()
-            // 12.43：单个 CMS 采集接口地址——URL 本身就是源。
-            if (isCmsApiUrl(text)) {
-                val name = cmsNameOf(text)
-                return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = VodSource.classify(text)), name)
-            }
-            // 0.4.1：Base64 包装的配置先解包；返回的是采集接口数据（JSON 列表 / XML rss）的，地址本身就是采集源
-            val body = if (body0.startsWith("{") || body0.startsWith("[")) body0 else ConfigText.unwrap(body0).let { u -> if (u.startsWith("{") || u.startsWith("[")) u else body0 }
-            if (!PlatformProfile.isAndroid) {
-                val o = VodClient.cmsJsonObject(body)
-                if (o != null && !o.has("sites") && !o.has("lives") && (o.has("list") || o.has("class")) && (o.has("code") || o.has("pagecount") || o.has("class"))) {
-                    return importCmsUrl(stores, text, probed = true, xml = false)
-                }
-                val head = body.take(400).lowercase()
-                if ((head.startsWith("<?xml") || head.startsWith("<rss")) && head.contains("<rss") && (head.contains("<list") || head.contains("<class"))) {
-                    return importCmsUrl(stores, text, probed = true, xml = true)
-                }
-            }
-            when {
-                body.startsWith("{") || body.startsWith("[") -> return importJson(stores, body, text, baseUrl = text)
-                body.contains("#EXTM3U") || PlaylistParser.parse(body, "订阅").isNotEmpty() -> {
-                    val name = hostOf(text)
-                    val added = stores.transaction {
-                        val cur = stores.loadLiveSubs().toMutableList()
-                        if (cur.any { it.url == text }) false
-                        else {
-                            cur.add(0, LiveSubscription(randomId(), name, text))
-                            stores.saveLiveSubs(cur)
-                            true
-                        }
-                    }
-                    if (!added) return ImportOutcome.Fail("这个直播订阅已经有了")
-                    stores.recordImportHistory(text)
-                    recordMapping(stores, text, emptyList(), listOf(text))
-                    return ImportOutcome.LiveOk("已加直播订阅「$name」，去直播页刷新就能看")
-                }
-                !PlatformProfile.showsEngineSources && (text.substringBefore("?").lowercase().endsWith(".py") ||
-                    (body.contains("def homeContent(") && body.contains("def playerContent("))) ->
-                    return ImportOutcome.Fail("没认出可导入的源（支持点播配置 JSON、采集接口、直播订阅）")
-                text.substringBefore("?").lowercase().endsWith(".py") -> {
-                    val name = spiderNameOf(text)
-                    return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = "spider"), name)
-                }
-                body.contains("def homeContent(") && body.contains("def playerContent(") -> {
-                    val name = spiderNameOf(text)
-                    return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = "spider"), name)
-                }
-                text.contains("api.php") || text.contains("xml.php") || text.contains("/provide/") -> {
-                    return addSingle(stores, text, VodSource(id = "", name = hostOf(text), api = text, kind = VodSource.classify(text)), hostOf(text))
-                }
-                !PlatformProfile.isAndroid -> {
-                    // 0.4.1：非安卓端没有网站源，不再悄悄存一个用不了的源，直接说清楚拉回来的是什么
-                    return ImportOutcome.Fail("认不出这个链接（不是配置 JSON、采集接口，也不是直播台单）：" + VodClient.parseFailDetail(body))
-                }
-                else -> {
-                    // Task 21：普通 http(s) 地址当网站源入库。
-                    return addSingle(stores, text, VodSource(id = "", name = hostOf(text), api = text, kind = VodSource.classify(text)), hostOf(text))
-                }
-            }
+            // 0.4.5：只写到 …/api.php（没参数）的苹果 CMS 地址补成 …/api.php/provide/vod/
+            val t = if (!text.contains('?') && text.trimEnd('/').lowercase().endsWith("/api.php")) text.trimEnd('/') + "/provide/vod/" else text
+            if (!PlatformProfile.isAndroid && isCmsApiUrl(t)) return importCmsUrl(stores, t)
+            return importHttp(stores, t)
         }
         // 12.14：兜底文案回显收到的串（空白折叠、截 60 字）。
         val shown = text.replace(Regex("\\s+"), " ").take(60)
         return ImportOutcome.Fail("粘贴源链接或 JSON：链接要 http(s) 开头，JSON 要 { 或 [ 开头（收到的是：“$shown”）")
+    }
+
+    /**
+     * 0.4.5：http(s) 链接——先拉原地址、按内容认；拉不通或认不出就按 [ImportSniff.candidates] 换写法再试
+     *（结尾 / 有无、…/api.php/provide/vod/、只写域名时补苹果 CMS 默认地址；网络不通时再换 http↔https）。
+     * 都不行才报错，报的是原地址的原因。认出来时导入历史记的是真正能用的那个地址。
+     */
+    private suspend fun importHttp(stores: Stores, text: String): ImportOutcome {
+        val tried = LinkedHashSet<String>()
+        val queue = ArrayDeque(ImportSniff.candidates(text))
+        var firstFail: String? = null
+        var firstBody: String? = null
+        while (queue.isNotEmpty() && tried.size < 6) {
+            val u = queue.removeFirst()
+            if (!tried.add(u)) continue
+            val result = VodClient.fetchTextResult(u)
+            val fetched = result.getOrNull()
+            if (fetched == null) {
+                val err = result.exceptionOrNull()
+                if (firstFail == null) firstFail = VodClient.describeFailure(err)
+                // 网络层不通（连不上 / 证书 / 超时）才试另一种协议；HTTP 404 之类换协议没用
+                if (u == text && (err as? FetchException)?.error == FetchError.Network) ImportSniff.schemeSwapped(u)?.let { queue.addFirst(it) }
+                continue
+            }
+            val body0 = fetched.trim()
+            if (u == text && firstBody == null) firstBody = body0
+            importFetched(stores, u, body0, isOriginal = u == text)?.let { return it }
+        }
+        // 都没认出：原地址拉到了内容 → 按原来的兜底（安卓存网站源 / 其他端说清拉回的是什么）；原地址都拉不到 → 报原因
+        val body = firstBody ?: return ImportOutcome.Fail("链接打不开：" + (firstFail ?: "未知原因"))
+        if (PlatformProfile.isAndroid && isCmsApiUrl(text)) {
+            val name = cmsNameOf(text)
+            return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = VodSource.classify(text)), name)
+        }
+        return if (!PlatformProfile.isAndroid) {
+            // 0.4.1：非安卓端没有网站源，不再悄悄存一个用不了的源，直接说清楚拉回来的是什么
+            ImportOutcome.Fail("认不出这个链接（不是配置 JSON、采集接口，也不是直播台单）：" + VodClient.parseFailDetail(body))
+        } else if (body.startsWith("{") || body.startsWith("[")) {
+            importJson(stores, body, text, baseUrl = text)
+        } else {
+            // Task 21：普通 http(s) 地址当网站源入库。
+            addSingle(stores, text, VodSource(id = "", name = hostOf(text), api = text, kind = VodSource.classify(text)), hostOf(text))
+        }
+    }
+
+    /** 拉回来的内容按内容认；认不出返回 null（调用方换写法再试）。isOriginal=用户给的原地址（不是换出来的写法）。 */
+    private fun importFetched(stores: Stores, text: String, body0: String, isOriginal: Boolean): ImportOutcome? {
+        val kind = ImportSniff.sniff(body0)
+        // 台单最先认（不看后缀、不看是不是点播入口）：#EXTM3U / #EXTINF / txt「名字,地址」「分组,#genre#」
+        if (kind == ImportSniff.Kind.Playlist) {
+            val name = hostOf(text)
+            val added = stores.transaction {
+                val cur = stores.loadLiveSubs().toMutableList()
+                if (cur.any { it.url == text }) false
+                else {
+                    cur.add(0, LiveSubscription(randomId(), name, text))
+                    stores.saveLiveSubs(cur)
+                    true
+                }
+            }
+            if (!added) return ImportOutcome.Fail("这个直播订阅已经有了")
+            stores.recordImportHistory(text)
+            recordMapping(stores, text, emptyList(), listOf(text))
+            return ImportOutcome.LiveOk("已加直播订阅「$name」，去直播页刷新就能看")
+        }
+        // 12.43：单个 CMS 采集接口地址——URL 本身就是源（安卓：拉通就加）
+        if (PlatformProfile.isAndroid && isCmsApiUrl(text) && (isOriginal || kind == ImportSniff.Kind.CmsJson || kind == ImportSniff.Kind.CmsXml)) {
+            val name = cmsNameOf(text)
+            return addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = VodSource.classify(text)), name)
+        }
+        // 0.4.1：Base64 包装的配置先解包；返回的是采集接口数据（JSON 列表 / XML rss）的，地址本身就是采集源
+        val body = if (body0.startsWith("{") || body0.startsWith("[")) body0 else ConfigText.unwrap(body0).let { u -> if (u.startsWith("{") || u.startsWith("[")) u else body0 }
+        if (!PlatformProfile.isAndroid) {
+            val o = VodClient.cmsJsonObject(body)
+            if (o != null && ImportSniff.isCmsData(o)) return importCmsUrlSync(stores, text, xml = false)
+            if (kind == ImportSniff.Kind.CmsXml) return importCmsUrlSync(stores, text, xml = true)
+        }
+        return when {
+            body.startsWith("{") || body.startsWith("[") -> {
+                // 换出来的写法只认真配置，不拿它的报错顶替原地址
+                if (!isOriginal && parseJsonOrNull(body) == null) null else importJson(stores, body, text, baseUrl = text)
+            }
+            !PlatformProfile.showsEngineSources && (text.substringBefore("?").lowercase().endsWith(".py") || kind == ImportSniff.Kind.PyScript) ->
+                ImportOutcome.Fail("没认出可导入的源（支持点播配置 JSON、采集接口、直播订阅）")
+            text.substringBefore("?").lowercase().endsWith(".py") || kind == ImportSniff.Kind.PyScript -> {
+                val name = spiderNameOf(text)
+                addSingle(stores, text, VodSource(id = "", name = name, api = text, kind = "spider"), name)
+            }
+            PlatformProfile.isAndroid && isOriginal && (text.contains("api.php") || text.contains("xml.php") || text.contains("/provide/")) ->
+                addSingle(stores, text, VodSource(id = "", name = hostOf(text), api = text, kind = VodSource.classify(text)), hostOf(text))
+            // 安卓：换出来的写法返回了采集数据 → 按采集接口加
+            PlatformProfile.isAndroid && !isOriginal && (kind == ImportSniff.Kind.CmsJson || kind == ImportSniff.Kind.CmsXml) ->
+                addSingle(stores, text, VodSource(id = "", name = cmsNameOf(text), api = text, kind = VodSource.classify(text)), cmsNameOf(text))
+            else -> null
+        }
+    }
+
+    /** 已确认是采集数据的地址：直接加（不再试拉）。 */
+    private fun importCmsUrlSync(stores: Stores, raw: String, xml: Boolean): ImportOutcome {
+        val url = cleanCmsUrl(raw)
+        val name = cmsNameOf(url)
+        val src = VodSource(id = "", name = name, api = url, kind = "api", cmsType = if (xml) 0 else 1)
+        val (a, _, _) = stores.addVodSources(listOf(src))
+        if (a > 0) {
+            stores.recordImportHistory(url)
+            recordMapping(stores, url, listOf(src), emptyList())
+        }
+        return if (a > 0) ImportOutcome.Ok("已加进点播源「$name」（${if (xml) "XML" else "JSON"} 采集接口）")
+        else ImportOutcome.Fail("这个点播源已经有了")
     }
 
     /** 0.4.1：JSON 解析失败时指出大概哪里不对。 */

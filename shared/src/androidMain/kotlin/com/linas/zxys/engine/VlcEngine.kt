@@ -274,6 +274,10 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         mp.attachViews(layout, null, false, false)
         viewsAttached = true
         // 2b：画面比例（播放页「画面」胶囊），每一路起播都带上
+        // 0.4.5：手机上「适应」画面歪 / 变形——libVLC 的 VideoHelper 按「系统方向」判横竖，系统方向和播放框实际形状
+        // 不一致时（转屏那一下、分屏 / 小窗、折叠屏、手机横着播但系统还认竖屏）会把宽高对调再算画面尺寸。
+        // 改成按播放框本身的宽高判（旧版只在电视上跑，电视永远横屏，碰不到）。
+        try { mp.setUseOrientationFromBounds(true) } catch (_: Throwable) { }
         try { mp.videoScale = scaleType } catch (_: Exception) { }
         try { mp.rate = speed } catch (_: Exception) { }
         playStartMs = SystemClock.elapsedRealtime()

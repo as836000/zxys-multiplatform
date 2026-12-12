@@ -100,5 +100,7 @@ class VodWatchdog(
     }
 
     /** 卡着的时候也转圈（以前 isPlaying 为真、画面卡住也不转）。 */
-    fun looksStalled(now: Long = nowMs()): Boolean = !target.userPaused && guard.looksStalled(now)
+    // 0.4.5：看门狗没在跑（直播 / 音乐 / 已停）时不算卡——PlaybackGuard 是全局单例，直播时它还留着上一集点播的
+    // 进度基线，以前直播一直判「卡着」→ 画面中间圈一直转。
+    fun looksStalled(now: Long = nowMs()): Boolean = job != null && !target.userPaused && guard.looksStalled(now)
 }

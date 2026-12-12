@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: "文件名里的版本号"
-        default: "0.4.4"
+        default: "0.4.5"
       vlc_version:
         description: "随包带的 VLC 版本（3.0.x）"
         default: "3.0.24"
@@ -118,6 +118,30 @@ jobs:
           Write-Host "8.3 短路径：$short"
           $null = Run-Smoke $short "中文路径-短路径"
           if (-not $asciiOk) { Write-Error "ASCII 路径冒烟失败"; exit 1 }
+
+      - name: 冒烟（0.4.5，只报告）：真导入直播台单 + 采集接口，用包里的 VLC 播 12 秒，存画面
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "playsmoke"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $log = Join-Path $dir "play.txt"
+          $env:ZXYS_SMOKE_FILE = $log
+          $env:ZXYS_SMOKE_EXIT = "1"
+          $env:ZXYS_SMOKE_PLAY = "1"
+          $p = Start-Process -FilePath "C:\zs\ascii\ZXYS\ZXYS.exe" -WorkingDirectory "C:\zs\ascii\ZXYS" -PassThru -RedirectStandardError (Join-Path $dir "stderr.txt")
+          for ($i = 0; $i -lt 240; $i++) { Start-Sleep -Seconds 1; if ($p.HasExited) { break } }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (Test-Path $log) { Get-Content $log } else { Write-Host "没有冒烟日志" }
+          Get-ChildItem $dir | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: zxys-windows-playsmoke
+          path: ${{ runner.temp }}/playsmoke
+          retention-days: 5
 
       - name: 打 zip（ZXYS-Next-<版本>-windows/ZXYS.exe …）
         shell: pwsh

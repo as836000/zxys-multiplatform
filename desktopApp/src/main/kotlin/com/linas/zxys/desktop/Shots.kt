@@ -66,6 +66,16 @@ fun main(args: Array<String>) {
         ex.sendResponseHeaders(200, bytes.size.toLong())
         ex.responseBody.use { it.write(bytes) }
     }
+    // 0.4.5：直播台单（用户那份的格式：#EXTM3U 头带 x-tvg-url / catchup-source）
+    server.createContext("/live") { ex ->
+        val body = "#EXTM3U x-tvg-url=\"http://127.0.0.1/none.xml\" catchup=\"append\" catchup-source=\"?playbackbegin=\${(b)yyyyMMddHHmmss}\"\n" +
+            listOf("央视" to "CCTV1综合", "央视" to "CCTV2财经", "央视" to "CCTV5体育", "央视" to "CCTV13新闻", "卫视" to "湖南卫视", "卫视" to "浙江卫视", "卫视" to "东方卫视", "地方" to "北京新闻")
+                .mapIndexed { i, (g, n) -> "#EXTINF:-1 tvg-id=\"$n\" tvg-name=\"$n\" group-title=\"$g\",$n\nhttp://127.0.0.1:1/${600 + i}" }.joinToString("\n")
+        val bytes = body.toByteArray()
+        ex.responseHeaders.add("Content-Type", "text/plain;charset=UTF-8")
+        ex.sendResponseHeaders(200, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
     server.start()
     val api = "http://127.0.0.1:${server.address.port}/api.php/provide/vod/"
 
@@ -175,6 +185,37 @@ fun main(args: Array<String>) {
     val merged = com.linas.zxys.data.PlaylistParser.mergeForSource(chans, "")
     shot("x042_desk_live_player", listOf(Route.Player(com.linas.zxys.ui.player.LiveArgs("", merged, 0, chans, emptyList()))), tv = false, w = 1280, h = 800, dens = 1f)
     shot("x042_iphone_land_player", listOf(Route.Player(VodArgs("云海问剑", "mock://hero", src, "1", listOf(PlayLine("HD中字", eps)), 0, eps, 2, 2_538_000L))), tv = false, w = 2532, h = 1170, dens = 3f)
+    // 0.4.5：全屏自查矩阵（a045_<屏>_<尺寸>）：各端常见尺寸 × 主要页面
+    stores.saveLiveSubs(listOf(com.linas.zxys.data.LiveSubscription(id = "l1", name = "测试台单", url = "http://127.0.0.1:${server.address.port}/live")))
+    stores.saveLastLiveSub("测试台单")
+    data class Sz(val tag: String, val w: Int, val h: Int, val d: Float, val tv: Boolean)
+    val sizes = listOf(
+        Sz("iphone_p", 1170, 2532, 3f, false), Sz("iphone_l", 2532, 1170, 3f, false),
+        Sz("aphone_p", 1080, 2400, 2.75f, false), Sz("ipad_l", 2732, 2048, 2f, false), Sz("ipad_p", 1640, 2360, 2f, false),
+        Sz("win1080x150", 1920, 1080, 1.5f, false), Sz("win4k", 3840, 2160, 2f, false), Sz("ultrawide", 3440, 1440, 1f, false),
+        Sz("tv", 1920, 1080, 1f, true)
+    )
+    val chans045 = listOf("CCTV1综合", "CCTV2财经", "湖南卫视").mapIndexed { i, n -> com.linas.zxys.data.LiveChannel(n, "http://127.0.0.1:1/${600 + i}", if (i < 2) "央视" else "卫视", "测试台单") }
+    val merged045 = com.linas.zxys.data.PlaylistParser.mergeForSource(chans045, "测试台单")
+    val det = Route.Detail(src, VodItem("1", "云海问剑", "mock://hero", "更新至24集", "2026", "奶酪", "武侠", src.id))
+    val vodPlay = Route.Player(VodArgs("云海问剑", "mock://hero", src, "1", listOf(PlayLine("HD中字", eps), PlayLine("备用", eps)), 0, eps, 2, 2_538_000L))
+    val livePlay = Route.Player(com.linas.zxys.ui.player.LiveArgs("测试台单", merged045, 0, chans045, listOf("测试台单")))
+    // a045_skip=已出过的尺寸（逗号分隔），沙箱内存紧时分批跑
+    val skip = (System.getenv("A045_SKIP") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    for (z in sizes) {
+        if (z.tag in skip) continue
+        fun sh(screen: String, stack: List<Route>, setup: (AppModel) -> Unit = {}) =
+            shot("a045_${screen}_${z.tag}", stack, tv = z.tv, w = z.w, h = z.h, dens = z.d, setup = setup)
+        sh("home", emptyList())
+        if (z.tag.startsWith("iphone")) sh("vodtab", emptyList()) { it.tab = com.linas.zxys.ui.HomeTab.Vod }
+        sh("livetab", emptyList()) { it.tab = com.linas.zxys.ui.HomeTab.Live }
+        if (z.tag.startsWith("iphone") || z.tag == "tv") sh("search", listOf(Route.Search("云海")))
+        sh("detail", listOf(det))
+        sh("playvod", listOf(vodPlay))
+        sh("playlive", listOf(livePlay))
+        sh("settings", listOf(Route.Settings))
+        sh("import", listOf(Route.Settings)) { it.openImport(imp, VOD) }
+    }
     server.stop(0)
     kotlin.system.exitProcess(0)
 }
