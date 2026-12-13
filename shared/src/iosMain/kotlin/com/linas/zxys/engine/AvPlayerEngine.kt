@@ -11,6 +11,7 @@ import com.linas.zxys.platform.PlayerEngine
 import com.linas.zxys.platform.PlayerEvent
 import com.linas.zxys.platform.VideoScale
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
