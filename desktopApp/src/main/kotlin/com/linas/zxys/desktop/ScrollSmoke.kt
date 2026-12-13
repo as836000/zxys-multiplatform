@@ -104,7 +104,7 @@ internal object ScrollSmoke {
                 while (sent < want && el < 2.4) {
                     val r = if (el < 1.6) 0.35 else 0.35 * (1 - (el - 1.6) / 0.8)
                     val c = target(); val q = SwingUtilities.convertPoint(root, x, y, c)
-                    post(MouseWheelEvent(c, MouseEvent.MOUSE_WHEEL, System.currentTimeMillis(), InputEvent.SHIFT_DOWN_MASK, q.x, q.y, 0, false,
+                    post(MouseWheelEvent(c, MouseEvent.MOUSE_WHEEL, System.currentTimeMillis(), InputEvent.SHIFT_DOWN_MASK, q.x, q.y, q.x, q.y, 0, false,
                         MouseWheelEvent.WHEEL_UNIT_SCROLL, 1, if (r > 0) 1 else 0, r))
                     sent++
                 }
