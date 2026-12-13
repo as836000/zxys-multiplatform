@@ -134,7 +134,7 @@ fun LiveScreen() {
             return@Column
         }
         // 源
-        LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
+        ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
             itemsIndexed(st.sourceNames) { _, s -> ZxChip(s, s == st.source, { st.selectSource(s) }, check = true) }
             // 0.2.8：刷新时有反馈（以前点了没任何变化，台多时要等好几秒）
             item { ZxChip(if (st.loading) "刷新中…" else "刷新", false, { if (!st.loading) st.reload() }, dimmed = st.loading) }
@@ -163,7 +163,7 @@ fun LiveScreen() {
                 }
             }
         } else {
-            LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+            ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
                 itemsIndexed(groups.keys.toList()) { _, g -> ZxChip(g, g == curGroup, { st.group = g }) }
             }
             val pl = androidx.compose.foundation.lazy.rememberLazyListState()

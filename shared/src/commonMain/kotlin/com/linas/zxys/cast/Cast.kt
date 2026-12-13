@@ -34,7 +34,7 @@ data class TvDevice(
 object Cast {
     private var _store: CastStore? = null
     val store: CastStore get() = _store ?: CastStore({ null }, {}).also { _store = it }
-    var clientName: String = "ZXYS"
+    var clientName: String = "壳"
         private set
     private val scope = CoroutineScope(SupervisorJob() + com.linas.zxys.data.ioDispatcher)
 

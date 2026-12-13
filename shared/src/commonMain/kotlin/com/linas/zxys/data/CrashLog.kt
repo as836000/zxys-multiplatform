@@ -46,7 +46,7 @@ object CrashLog {
     /** 堆栈文本（cause 链限深 8，防环）。 */
     fun format(t: Throwable, thread: String = ""): String {
         val sb = StringBuilder()
-        sb.append("ZXYS ").append(com.linas.zxys.platform.AppInfo.VERSION_NAME).append(" · ")
+        sb.append("壳 ").append(com.linas.zxys.platform.AppInfo.VERSION_NAME).append(" · ")
             .append(com.linas.zxys.platform.platformName()).append('\n')
         sb.append("时间：").append(safeTime()).append('\n')
         if (thread.isNotBlank()) sb.append("线程：").append(thread).append('\n')
@@ -69,7 +69,7 @@ object CrashLog {
     fun recordFatal(t: Throwable, thread: String) {
         // 0.2.4：先收会话标记，format 万一再出错也不会被当成「原生崩溃」
         delete(sessionFile())
-        val body = try { format(t, thread) } catch (e: Throwable) { "ZXYS ${com.linas.zxys.platform.AppInfo.VERSION_NAME}\n" + t.toString() + "\n（格式化堆栈失败：$e）\n" }
+        val body = try { format(t, thread) } catch (e: Throwable) { "壳 ${com.linas.zxys.platform.AppInfo.VERSION_NAME}\n" + t.toString() + "\n（格式化堆栈失败：$e）\n" }
         writeText(fatalFile(), body + "\n最后几步：\n" + trailText() + "\n")
         delete(seenFile())
     }
@@ -151,7 +151,7 @@ object CrashLog {
     fun onAppStart() = checkPendingOnStart()
 
     private fun header(): String =
-        "ZXYS ${com.linas.zxys.platform.AppInfo.VERSION_NAME} · ${com.linas.zxys.platform.platformName()}\n"
+        "壳 ${com.linas.zxys.platform.AppInfo.VERSION_NAME} · ${com.linas.zxys.platform.platformName()}\n"
 
     private fun checkPendingOnStart() {
         if (startChecked) return

@@ -134,7 +134,7 @@ fun CastSheet(req: CastRequest, onClose: () -> Unit) {
     SheetFrame(onClose) {
         when (phase) {
             Phase.Devices -> {
-                SheetTitle("投到电视", "同一 WiFi 下打开电视上的 ZXYS（设置里「允许被投屏」，TV 默认开）")
+                SheetTitle("投到电视", "同一 WiFi 下打开电视上的壳（设置里「允许被投屏」，TV 默认开）")
                 if (error.isNotBlank()) Text(error, color = Color(0xFFFF8A80), fontSize = if (tv) 17.sp else 13.sp, modifier = Modifier.padding(bottom = 10.dp))
                 val online = devices
                 if (online.isEmpty()) {
@@ -165,7 +165,7 @@ fun CastSheet(req: CastRequest, onClose: () -> Unit) {
                         scope.launch {
                             val n = Cast.scanLan { d, t -> scanText = "$d/$t" }
                             scanText = ""
-                            if (n == 0) error = "局域网里没扫到 ZXYS 电视（电视和这台设备要在同一个 WiFi 网段）"
+                            if (n == 0) error = "局域网里没扫到壳电视（电视和这台设备要在同一个 WiFi 网段）"
                         }
                     })
                     ZxButton("电视工具箱", Icons.Outlined.Build, primary = false, onClick = { onClose(); app.push(Route.Toolbox) })
@@ -178,14 +178,14 @@ fun CastSheet(req: CastRequest, onClose: () -> Unit) {
                         if (t.isBlank()) return@act1
                         scope.launch {
                             val d = Cast.addManual(t)
-                            if (d == null) error = "$t 上没有找到 ZXYS（电视上要打开「允许被投屏」）" else { manual = ""; connect(d) }
+                            if (d == null) error = "$t 上没有找到壳（电视上要打开「允许被投屏」）" else { manual = ""; connect(d) }
                         }
                     }
                     GlassField(manual, { manual = it }, "手动输入电视 IP，如 192.168.1.20", Modifier.weight(1f), onDone = act1)
                     ZxButton("添加", primary = false, onClick = act1)
                 }
                 // ---- DLNA 后备 ----
-                Text("没装 ZXYS 的电视（DLNA，只推当前集地址，不能换集）", color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+                Text("没装壳的电视（DLNA，只推当前集地址，不能换集）", color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
                 dlnaActive?.let { dv ->
                     @OptIn(ExperimentalLayoutApi::class)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {

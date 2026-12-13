@@ -43,7 +43,7 @@ fun BrowseTab() {
     Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
         if (!tv) PhoneHeader("影视")
         // 源
-        LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
+        ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
             itemsIndexed(vod.sources, key = { i, s -> "$i:${s.id}" }) { _, s ->
                 val runnable = app.repo.isRunnable(s)
                 ZxChip(
@@ -54,7 +54,7 @@ fun BrowseTab() {
             }
         }
         // 分类
-        if (vod.types.isNotEmpty()) LazyRow(
+        if (vod.types.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
             modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp)
         ) {
@@ -119,7 +119,7 @@ fun FavoritesTab() {
             if (lives.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("直播收藏", "长按取消") }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(lives, key = { i, l -> "$i:${l.url}" }) { i, l ->
                             ZxChip(l.name, false, {
                                 val chans = lives.map { f -> MergedChannel(f.name, f.group, "收藏", listOf(LiveChannel(f.name, f.url, f.group, "收藏", ua = f.ua, referer = f.referer))) }

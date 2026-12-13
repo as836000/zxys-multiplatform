@@ -295,7 +295,7 @@ fun DetailScreen(route: Route.Detail) {
                         Spacer(Modifier.height(if (tv) 64.dp else 28.dp))
                         SectionTitle("线路", "同源切换，不自动换到别的源")
                         Spacer(Modifier.height(if (tv) 20.dp else 12.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                        ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
                             itemsIndexed(d.lines) { i, l ->
                                 ZxChip(src.name + " · " + l.name, i == lineIdx, { lineIdx = i }, tail = "${l.episodes.size}集", check = true)
                             }
@@ -307,7 +307,7 @@ fun DetailScreen(route: Route.Detail) {
                         SectionTitle("换源", "同一部片在其他源，换过去接着看这一集")
                         Spacer(Modifier.height(if (tv) 16.dp else 10.dp))
                         val all = remember { app.stores.loadVodSources() }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                        ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
                             // 0.4.4：非安卓端跑不了的源不列（不再显示「仅安卓可用」灰条）
                             val alts = if (com.linas.zxys.data.PlatformProfile.showsEngineSources) route.alts
                                 else route.alts.filter { a -> SearchFilter.findSourceFor(a, all)?.let { app.repo.isRunnable(it) } ?: true }

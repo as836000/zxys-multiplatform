@@ -81,7 +81,7 @@ object CastReceiver {
         return if (on) start() else { stop(); true }
     }
 
-    fun tvName(): String = Cast.store.load().selfName.ifBlank { DeviceInfo.name.ifBlank { "ZXYS 电视" } }
+    fun tvName(): String = Cast.store.load().selfName.ifBlank { DeviceInfo.name.ifBlank { "壳电视" } }
 
     fun address(): String = localIpv4s().firstOrNull()?.let { "$it:$CAST_PORT" } ?: ""
 

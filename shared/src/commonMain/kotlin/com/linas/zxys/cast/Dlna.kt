@@ -92,7 +92,7 @@ object Dlna {
     /** DLNA 能不能推：本机代理地址（127.0.0.1）电视够不着；要请求头的流大概率播不了。 */
     fun problemOf(url: String, headers: Map<String, String>): String? = when {
         !url.startsWith("http") -> "不是 http 直链"
-        Regex("^https?://(127\\.0\\.0\\.1|localhost)").containsMatchIn(url) -> "这是本机代理地址，DLNA 电视访问不到（用 ZXYS Cast 投到装了 ZXYS 的电视）"
+        Regex("^https?://(127\\.0\\.0\\.1|localhost)").containsMatchIn(url) -> "这是本机代理地址，DLNA 电视访问不到（用壳投屏投到装了壳的电视）"
         headers.keys.any { it.equals("Referer", true) || it.equals("Cookie", true) || it.equals("Authorization", true) } -> "这个片源要带请求头，DLNA 电视可能播不了"
         else -> null
     }

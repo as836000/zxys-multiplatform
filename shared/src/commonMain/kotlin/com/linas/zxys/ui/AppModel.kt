@@ -130,7 +130,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         try {
             com.linas.zxys.cast.Cast.init(
                 com.linas.zxys.cast.CastStore({ stores.readRaw("cast.json") }, { stores.writeRaw("cast.json", it) }),
-                clientName = "ZXYS · " + com.linas.zxys.platform.DeviceInfo.name.ifBlank { com.linas.zxys.platform.platformName() },
+                clientName = "壳 · " + com.linas.zxys.platform.DeviceInfo.name.ifBlank { com.linas.zxys.platform.platformName() },
             )
             com.linas.zxys.adb.TvToolbox.init(
                 { stores.readRaw("adb.json") }, { stores.writeRaw("adb.json", it) },

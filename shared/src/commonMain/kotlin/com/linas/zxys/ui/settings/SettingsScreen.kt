@@ -144,7 +144,7 @@ private fun CastSettings() {
         val addr = remember(running) { if (running) R.address() else "" }
         SettingRow(
             "允许被投屏（本机当电视）",
-            if (running) "ZXYS Cast 已开 · ${R.tvName()} · ${addr.ifBlank { "端口 9958" }}" + (if (clients.isNotEmpty()) " · 已连：" + clients.joinToString("、") else "")
+            if (running) "壳投屏已开 · ${R.tvName()} · ${addr.ifBlank { "端口 9958" }}" + (if (clients.isNotEmpty()) " · 已连：" + clients.joinToString("、") else "")
             else if (recvOn && R.lastError.isNotBlank()) "开启失败：${R.lastError}" else "手机 / 电脑可把影片投到这台设备、遥控它" + (if (com.linas.zxys.data.PlatformProfile.showsEngineSources) "、借它跑 jar/py 源" else ""),
             if (recvOn) "已开" else "已关"
         ) {
@@ -153,14 +153,14 @@ private fun CastSettings() {
             app.scope.launch { if (!R.setEnabled(app, on) && on) app.toast("开启失败：" + R.lastError) }
         }
         if (running && com.linas.zxys.data.CrashLog.qrMatrix != null) {
-            SettingRow("扫码连接这台电视", "手机系统相机扫二维码，直接打开 ZXYS 并找到这台电视（含工具箱的 ADB 地址）", "显示") { showQr = true }
+            SettingRow("扫码连接这台电视", "手机系统相机扫二维码，直接打开壳并找到这台电视（含工具箱的 ADB 地址）", "显示") { showQr = true }
         }
         var paired by remember { mutableStateOf(com.linas.zxys.cast.Cast.store.load().clients.size) }
         SettingRow("已配对的设备", if (paired > 0) "$paired 台可免确认投屏；清除后再连要在电视上重新确认" else "还没有设备配对过", if (paired > 0) "清除" else "") {
             if (paired > 0) { R.revokeAll(); paired = 0; app.toast("已清除配对") }
         }
     }
-    SettingRow("投到电视 / 遥控", "找同一 WiFi 下装了 ZXYS 的电视", "打开") { app.openCast() }
+    SettingRow("投到电视 / 遥控", "找同一 WiFi 下装了壳的电视", "打开") { app.openCast() }
     if (app.repo.spider is com.linas.zxys.cast.TvBackedSpiderEngine && com.linas.zxys.data.PlatformProfile.showsEngineSources) {
         var useTv by remember { mutableStateOf(com.linas.zxys.cast.Cast.store.load().useTvEngine) }
         val avail by com.linas.zxys.cast.Cast.engineAvailable.collectAsState()
@@ -173,10 +173,10 @@ private fun CastSettings() {
             com.linas.zxys.cast.Cast.setUseTvEngine(useTv)
         }
     }
-    SettingRow("电视工具箱", "WiFi ADB：一键装/升级 ZXYS、装 APK、应用管理、截图、遥控、发文字、重启", "进入") { app.push(Route.Toolbox) }
+    SettingRow("电视工具箱", "WiFi ADB：一键装/升级壳、装 APK、应用管理、遥控、发文字、重启", "进入") { app.push(Route.Toolbox) }
     if (showQr) {
         val text = remember { R.qrText() }
         val m = remember(text) { if (text.isBlank()) null else com.linas.zxys.data.CrashLog.qrMatrix?.invoke(text) }
-        com.linas.zxys.ui.cast.QrSheet("手机扫码连接这台电视", "用手机系统相机或扫码 app 扫；手机要装 ZXYS、和电视在同一个 WiFi。\n$text", m) { showQr = false }
+        com.linas.zxys.ui.cast.QrSheet("手机扫码连接这台电视", "用手机系统相机或扫码 app 扫；手机要装壳、和电视在同一个 WiFi。\n$text", m) { showQr = false }
     }
 }

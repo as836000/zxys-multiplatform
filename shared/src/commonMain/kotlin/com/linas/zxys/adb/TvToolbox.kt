@@ -6,6 +6,7 @@ import com.linas.zxys.data.nowMs
 import com.linas.zxys.data.platformCacheDir
 import com.linas.zxys.data.platformFileSystem
 import com.linas.zxys.net.LanScan
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
@@ -39,11 +40,11 @@ data class AdbDevice(val host: String, val port: Int = 5555, val name: String = 
 private data class ToolboxPrefs(val key: String = "", val devices: List<AdbDevice> = emptyList())
 
 /** 要装到电视上的一个文件（本地选的 APK / 下载好的）。 */
-class ApkSource(val name: String, val size: Long, val open: () -> okio.Source)
+class ApkSource(val name: String, val size: Long, val zipFile: Path? = null, val open: () -> okio.Source)
 
 /**
  * 4期：电视工具箱总管（四端共用）——ADB 钥匙（本机 adb.json，不进仓库）、记住的设备、连接缓存、扫局域网 5555、
- * 一键装 ZXYS（从 GitHub Release 拉安卓 zip 解出 apk）。
+ * 一键装壳（从 GitHub Release 按电视 CPU 拉对应安卓 zip 解出 apk，0.4.8 起缓存）。
  */
 object TvToolbox {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -123,49 +124,103 @@ object TvToolbox {
         return if (LanScan.isIpv4(host) || (host.isNotBlank() && host.contains('.'))) AdbDevice(host, port) else null
     }
 
-    // ---------------- 一键装 ZXYS / 从链接装 ----------------
+    // ---------------- 一键装壳 / 从链接装 ----------------
 
-    class ReleaseApk(val tag: String, val name: String, val url: String, val size: Long)
-
-    /** 本仓库最新（含预发布）Release 里的安卓 zip。 */
-    suspend fun latestZxys(): ReleaseApk {
-        val r = Http.rawGet("https://api.github.com/repos/$REPO/releases?per_page=10", 20_000, headers = mapOf("Accept" to "application/vnd.github+json"))
-        if (r.code != 200) throw AdbException("读 Release 列表失败（HTTP ${r.code}）")
-        val arr = Json.parseToJsonElement(r.bytes.decodeToString()).jsonArray
-        for (rel in arr) {
-            val o = rel.jsonObject
-            if (o["draft"]?.jsonPrimitive?.content == "true") continue
-            val tag = o["tag_name"]?.jsonPrimitive?.content ?: continue
-            val assets = (o["assets"] as? JsonArray) ?: continue
-            for (a in assets) {
-                val ao = a as? JsonObject ?: continue
-                val name = ao["name"]?.jsonPrimitive?.content ?: continue
-                if ((name.endsWith("-android.zip") || name.endsWith(".apk"))) {
-                    val url = ao["browser_download_url"]?.jsonPrimitive?.content ?: continue
-                    val size = ao["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                    return ReleaseApk(tag, name, url, size)
-                }
-            }
-        }
-        throw AdbException("Release 里没找到安卓包")
+    /**
+     * Release 里一个能装到电视的安卓包。[abi] = null 表示通用包（老版本两个 ABI 都带）。
+     * [versionCode] 从 Release 正文「versionCode 21」读（没有就 null，退回比 versionName）。
+     */
+    class ReleaseApk(val tag: String, val name: String, val url: String, val size: Long, val abi: String?, val versionCode: Int?) {
+        val version: String get() = tag.removePrefix("v")
     }
 
-    /** 下载到缓存目录；zip 就解出里面的 .apk。返回能装的 [ApkSource]。 */
-    suspend fun download(url: String, name: String, progress: ((Long, Long) -> Unit)? = null): ApkSource = withContext(ioDispatcher) {
+    private val splitAsset = Regex("android[-_.](arm64-v8a|armeabi-v7a)\\.(zip|apk)$", RegexOption.IGNORE_CASE)
+    private val universalAsset = Regex("-android(-universal)?\\.(zip|apk)$", RegexOption.IGNORE_CASE)
+
+    /** 0.4.8：从 Release JSON 里挑：按发布时间从新到旧，取第一个带 [abi] 安卓包（或通用包）的 Release。 */
+    fun pickRelease(json: String, abi: String?): ReleaseApk? {
+        val want = abi ?: TvAbi.V7A // 不知道 CPU 时用 v7a（64 位盒子一般也能跑 32 位）
+        val arr = Json.parseToJsonElement(json).jsonArray.mapNotNull { it as? JsonObject }
+            .filter { it["draft"]?.jsonPrimitive?.content != "true" }
+            .sortedByDescending { (it["published_at"] ?: it["created_at"])?.jsonPrimitive?.content.orEmpty() }
+        for (o in arr) {
+            val tag = o["tag_name"]?.jsonPrimitive?.content ?: continue
+            val assets = (o["assets"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: continue
+            val body = (o["body"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+            val code = Regex("versionCode\\s*[:=：]?\\s*(\\d+)").find(body)?.groupValues?.get(1)?.toIntOrNull()
+            fun mk(ao: JsonObject, a: String?): ReleaseApk? {
+                val url = ao["browser_download_url"]?.jsonPrimitive?.content ?: return null
+                return ReleaseApk(tag, ao["name"]!!.jsonPrimitive.content, url, ao["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L, a, code)
+            }
+            val split = assets.firstOrNull { a -> splitAsset.find(a["name"]?.jsonPrimitive?.content.orEmpty())?.groupValues?.get(1)?.equals(want, true) == true }
+            if (split != null) return mk(split, want)
+            val uni = assets.firstOrNull { a -> universalAsset.containsMatchIn(a["name"]?.jsonPrimitive?.content.orEmpty()) }
+            if (uni != null) return mk(uni, null)
+        }
+        return null
+    }
+
+    /** 本仓库最新（含预发布，按发布时间）Release 里和电视 CPU 对应的安卓包。 */
+    suspend fun latestZxys(abi: String?): ReleaseApk {
+        val r = Http.rawGet("https://api.github.com/repos/$REPO/releases?per_page=20", 20_000, headers = mapOf("Accept" to "application/vnd.github+json"))
+        if (r.code != 200) throw AdbException("查最新版本失败（GitHub 返回 ${r.code}），稍后再试")
+        return pickRelease(r.bytes.decodeToString(), abi) ?: throw AdbException("GitHub 上没找到 ${abi ?: ""} 安装包")
+    }
+
+    /** 0.4.8：比电视上已装的版本。null = 电视没装。 */
+    fun isUpToDate(info: TvInfo, rel: ReleaseApk): Boolean? {
+        val ic = info.installedCode ?: return null
+        val rc = rel.versionCode
+        if (rc != null) return rc <= ic
+        val iname = info.installedName ?: return false
+        return InstallText.compareVersions(rel.version, iname) <= 0
+    }
+
+    private fun safeName(name: String) = name.substringAfterLast('/').substringBefore('?').ifBlank { "download.bin" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+
+    /**
+     * 下载到缓存目录（0.4.8：留着不删——再点一次 / 装第二台电视直接用；没下完的 .part 下次断点续传）。
+     * zip 就解出里面的 .apk。[expectedSize] > 0 时用它判断缓存是否完整。[progress] 回传 (已下, 总数, 是否来自缓存)。
+     */
+    suspend fun download(url: String, name: String, expectedSize: Long = -1, progress: ((Long, Long) -> Unit)? = null): ApkSource = withContext(ioDispatcher) {
         val fs = platformFileSystem()
         val dir = platformCacheDir() / "toolbox"
         fs.createDirectories(dir)
-        val safe = name.substringAfterLast('/').substringBefore('?').ifBlank { "download.bin" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        // 链接装的随便什么名字：前面加链接的短哈希，免得同名不同文件拿错缓存
+        val base = safeName(name)
+        val safe = if (url.contains("github.com/$REPO/releases/download/")) base else (url.hashCode().toUInt().toString(16) + "_" + base)
         val file = dir / safe
-        Http.client.prepareGet(url) { header("User-Agent", Http.UA) }.execute { resp ->
-            if (resp.status.value !in 200..299) throw AdbException("下载失败（HTTP ${resp.status.value}）")
-            val total = resp.contentLength() ?: -1L
+        val part = dir / "$safe.part"
+        val have = fs.metadataOrNull(file)?.size
+        if (have != null && have > 0 && (expectedSize <= 0 || have == expectedSize)) {
+            progress?.invoke(have, have)
+            return@withContext fromFile(file)
+        }
+        // 清掉别的旧包（只留这一个和它的 .part）
+        runCatching { fs.list(dir).filter { it.name != safe && it.name != "$safe.part" && !it.name.startsWith(safe.removeSuffix(".zip")) }.forEach { fs.delete(it) } }
+        var start = fs.metadataOrNull(part)?.size ?: 0L
+        if (expectedSize > 0 && start >= expectedSize) { fs.delete(part); start = 0 }
+        Http.client.prepareGet(url) {
+            header("User-Agent", Http.UA)
+            if (start > 0) header("Range", "bytes=$start-")
+            timeout { connectTimeoutMillis = 20_000; socketTimeoutMillis = 30_000 }
+        }.execute { resp ->
+            val code = resp.status.value
+            if (code == 416) { fs.delete(part); throw AdbException("缓存的半截文件不对，已删掉，请再点一次") }
+            if (code !in 200..299) throw AdbException("下载失败（HTTP $code）")
+            val resumed = code == 206 && start > 0
+            if (!resumed) start = 0
+            val total = resp.contentLength()?.let { it + start } ?: expectedSize
             val ch = resp.bodyAsChannel()
             val buf = ByteArray(64 * 1024)
-            var got = 0L
-            fs.sink(file).buffer().use { out ->
+            var got = start
+            val sink = if (resumed) fs.appendingSink(part) else fs.sink(part)
+            sink.buffer().use { out ->
                 while (true) {
-                    val n = ch.readAvailable(buf, 0, buf.size)
+                    val n = try { ch.readAvailable(buf, 0, buf.size) } catch (e: Throwable) {
+                        if (e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+                        throw AdbException("下载中断了（已下 ${InstallText.mb(got)}，再点一次接着下）")
+                    }
                     if (n < 0) break
                     if (n == 0) { if (ch.isClosedForRead) break else continue }
                     out.write(buf, 0, n)
@@ -173,11 +228,13 @@ object TvToolbox {
                     progress?.invoke(got, total)
                 }
             }
+            if (total > 0 && got < total) throw AdbException("下载中断了（已下 ${InstallText.mb(got)}，再点一次接着下）")
         }
+        fs.atomicMove(part, file)
         fromFile(file)
     }
 
-    /** 本地文件（.apk 直接用；.zip 解出第一个 .apk 到缓存）。 */
+    /** 本地文件（.apk 直接用；.zip 解出第一个 .apk 到缓存，解过且大小对就不再解）。 */
     fun fromFile(file: Path): ApkSource {
         val fs = platformFileSystem()
         val name = file.name
@@ -187,10 +244,16 @@ object TvToolbox {
         }
         val zip = fs.openZip(file)
         val apk = findApk(zip, "/".toPath()) ?: throw AdbException("压缩包里没有 apk")
-        val out = file.parent!! / apk.name
-        zip.source(apk).buffer().use { src -> fs.sink(out).buffer().use { it.writeAll(src) } }
+        val out = file.parent!! / (safeName(apk.name))
+        val want = zip.metadataOrNull(apk)?.size
+        val have = fs.metadataOrNull(out)?.size
+        if (want == null || have != want) {
+            val tmp = file.parent!! / (safeName(apk.name) + ".tmp")
+            zip.source(apk).buffer().use { src -> fs.sink(tmp).buffer().use { it.writeAll(src) } }
+            fs.atomicMove(tmp, out)
+        }
         val size = fs.metadata(out).size ?: 0L
-        return ApkSource(apk.name, size) { fs.source(out) }
+        return ApkSource(apk.name, size, zipFile = file) { fs.source(out) }
     }
 
     private fun findApk(zip: okio.FileSystem, dir: Path): Path? {
@@ -202,13 +265,44 @@ object TvToolbox {
         return null
     }
 
-    /** 装（读文件流推给电视再 pm install）。 */
-    suspend fun install(conn: AdbConnection, apk: ApkSource, progress: ((Long, Long) -> Unit)? = null, onInstalling: () -> Unit = {}): String {
-        val src = apk.open().buffer()
+    /** 0.4.8：安装进度（给界面拼一行字）。 */
+    class Progress(val stage: Stage, val done: Long = 0, val total: Long = 0, val bytesPerSec: Double = 0.0, val note: String = "")
+    enum class Stage { Transfer, Installing }
+
+    /**
+     * 装（0.4.8）：
+     *  - 电视支持 cmd（安卓 7.0+）→ 流式安装（exec:cmd package install -S，不落临时文件），不认再退回推送；
+     *  - 推送：maxData 小（老盒子 4K）就 4 条 sync 流并行推，盒子上拼回；否则单流、每个 WRTE 装满 maxData；
+     *  - pm 报错翻成一句话 + 下一步；包损坏就删缓存。
+     */
+    suspend fun install(conn: AdbConnection, apk: ApkSource, onProgress: (Progress) -> Unit = {}): String {
+        val opened = mutableListOf<okio.BufferedSource>()
+        fun readerAt(offset: Long): suspend (ByteArray) -> Int {
+            val src = apk.open().buffer().also { opened += it }
+            if (offset > 0) src.skip(offset)
+            return { buf -> withContext(ioDispatcher) { src.read(buf, 0, buf.size) } }
+        }
+        val meter = SpeedMeter()
+        val transfer: (Long, Long) -> Unit = { s, t -> onProgress(Progress(Stage.Transfer, s, t, meter.add(nowMs(), s))) }
+        val installing = { onProgress(Progress(Stage.Installing)) }
         try {
-            return conn.install(apk.size, { buf -> withContext(ioDispatcher) { src.read(buf, 0, buf.size) } }, progress, onInstalling)
+            if (conn.canStreamInstall) {
+                try {
+                    return conn.installStreaming(apk.size, readerAt(0), transfer, installing)
+                } catch (e: AdbStreamUnsupported) {
+                    // 老 ROM 不认 -S：改推送（重新从头读）
+                    onProgress(Progress(Stage.Transfer, 0, apk.size, 0.0, "换用兼容方式重新传"))
+                }
+            }
+            val remote = "/data/local/tmp/zxys_install.apk"
+            val parts = if (conn.writeChunk < 64 * 1024) 4 else 1
+            conn.pushParallel(remote, apk.size, parts, ::readerAt, transfer)
+            return conn.installPushed(remote, installing)
+        } catch (e: AdbInstallFailure) {
+            if (InstallText.isCorruptFailure(e.raw)) apk.zipFile?.let { z -> runCatching { platformFileSystem().delete(z) } }
+            throw AdbException(InstallText.explainFailure(e.raw))
         } finally {
-            runCatching { src.close() }
+            opened.forEach { runCatching { it.close() } }
         }
     }
 

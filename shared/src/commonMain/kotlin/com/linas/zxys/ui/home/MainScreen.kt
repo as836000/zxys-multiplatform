@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.linas.zxys.res.app_logo
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.HomeTab
 import com.linas.zxys.ui.LocalApp
@@ -38,13 +39,18 @@ fun MainScreen() {
     if (tv) TvShell() else PhoneShell()
 }
 
+/** 0.4.8：应用名改「壳」——统一图标 + 「壳」字。 */
 @Composable
 fun Logo(big: Boolean) {
     val c = ZxTheme.colors
-    Row {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         val size = if (big) 34.sp else 30.sp
-        Text("ZX", color = c.text, fontSize = size, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-        Text("YS", color = c.accent, fontSize = size, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+        androidx.compose.foundation.Image(
+            org.jetbrains.compose.resources.painterResource(com.linas.zxys.res.Res.drawable.app_logo), null,
+            Modifier.size(if (big) 40.dp else 34.dp)
+        )
+        Spacer(Modifier.width(if (big) 10.dp else 8.dp))
+        Text("壳", color = c.text, fontSize = size, fontWeight = FontWeight.Black)
     }
 }
 

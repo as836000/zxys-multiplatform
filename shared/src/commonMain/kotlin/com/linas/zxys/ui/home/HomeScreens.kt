@@ -136,6 +136,15 @@ fun TvHome() {
     val defaultHero: Hero? = data.cont.firstOrNull()?.let { heroOfContinue(it) }
         ?: hot.firstOrNull()?.let { heroOfItem(it, "今日推荐") }
     var focusHero by remember { mutableStateOf<Hero?>(null) }
+    // 0.4.8：焦点 / 鼠标悬停换大图要停留 220ms 才换。桌面触控板横滑时卡片从静止的鼠标下面一张张划过，
+    // 以前每划过一张就换一次大图（原图解码 + 两层离屏淡入淡出 450ms），滑动时整页掉帧；TV 按住方向键连跳同理。
+    var pendingHero by remember { mutableStateOf<Hero?>(null) }
+    LaunchedEffect(pendingHero) {
+        val p = pendingHero ?: return@LaunchedEffect
+        if (ScrollTuning.heroDelayMs > 0) delay(ScrollTuning.heroDelayMs)
+        focusHero = p
+        ScrollTuning.heroSwaps++
+    }
     val hero = focusHero ?: defaultHero
 
     // 焦点影片补详情（CMS 一次请求：简介/地区/演员），停留 500ms 才拉，缓存
@@ -223,7 +232,7 @@ fun TvHome() {
                     }
                 }
                 Spacer(Modifier.height(if (compact) 14.dp else 22.dp))
-                TvHomeRows(data, hot, Modifier.weight(1f).fillMaxWidth(), { focusHero = it }, ::heroOfContinue, ::heroOfItem)
+                TvHomeRows(data, hot, Modifier.weight(1f).fillMaxWidth(), { pendingHero = it }, ::heroOfContinue, ::heroOfItem)
             }
         }
         LaunchedEffect(Unit) { delay(150); runCatching { primaryFocus.requestFocus() } }
@@ -266,7 +275,7 @@ private fun TvHomeRows(
         ) {
             if (data.cont.isNotEmpty()) item("cont") {
                 Section("继续观看", if (layout.isTvDevice) "" else "长按移除") {
-                    LazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                    ZxLazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                         itemsIndexed(data.cont, key = { i, e -> "$i:${e.p.key}" }) { _, e ->
                             WideCard(
                                 e.p.title, continueSub(e), e.pic, continueFraction(e), 340.dp,
@@ -280,7 +289,7 @@ private fun TvHomeRows(
             }
             if (hot.isNotEmpty()) item("hot") {
                 Section("热门推荐", listOfNotNull(app.vod.current?.name, "点开聚合搜索").joinToString(" · ")) {
-                    LazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(30.dp)) {
+                    ZxLazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(30.dp)) {
                         itemsIndexed(hot, key = { i, it -> "$i:${it.id}" }) { _, it ->
                             PosterCard(
                                 it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
@@ -294,7 +303,7 @@ private fun TvHomeRows(
             }
             if (data.favs.isNotEmpty()) item("fav") {
                 Section("我的收藏") {
-                    LazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(30.dp)) {
+                    ZxLazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(30.dp)) {
                         itemsIndexed(data.favs, key = { i, f -> "$i:${f.sourceApi}:${f.vodId}" }) { _, f ->
                             PosterCard(
                                 f.title, app.sourceByApi(f.sourceApi)?.name.orEmpty(), f.pic, "", 208.dp,
@@ -355,7 +364,7 @@ fun PhoneHome() {
     ) {
         item("header") { PhoneHeader() }
         item("types") {
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            ZxLazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 6.dp)) {
                 item { ZxChip("推荐", true, {}) }
                 itemsIndexed(app.vod.types.take(12)) { _, (id, name) ->
                     ZxChip(name, false, { app.vod.selectType(id); app.tab = HomeTab.Vod })
@@ -405,7 +414,7 @@ fun PhoneHome() {
         if (data.cont.isNotEmpty()) item("cont") {
             Column {
                 SectionTitle("继续观看", "长按移除", modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 4.dp))
-                LazyRow(
+                ZxLazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                     flingBehavior = rememberZxFling()
                 ) {
@@ -418,7 +427,7 @@ fun PhoneHome() {
         if (data.favs.isNotEmpty()) item("favs") {
             Column {
                 SectionTitle("我的收藏", modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp))
-                LazyRow(
+                ZxLazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                     flingBehavior = rememberZxFling()
                 ) {

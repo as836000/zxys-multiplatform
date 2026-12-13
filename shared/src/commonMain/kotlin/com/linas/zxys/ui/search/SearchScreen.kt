@@ -424,7 +424,7 @@ private fun Results(
                 ResultGrid(shown, sel == ALL, GridCells.Fixed(5), grid, Modifier.weight(1f), open)
             }
         } else {
-            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            ZxLazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
                 itemsIndexed(names, key = { i, n -> "$i:$n" }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
             }
             ResultGrid(shown, sel == ALL, GridCells.Adaptive(104.dp), rememberLazyGridState(), Modifier.weight(1f).padding(horizontal = 16.dp), open)

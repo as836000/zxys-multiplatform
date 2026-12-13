@@ -89,8 +89,125 @@ object AdbText {
     fun modelOf(banner: String): String =
         banner.split(';').firstOrNull { it.contains("ro.product.model=") }?.substringAfter("ro.product.model=")?.trim() ?: ""
 
+    /** 0.4.8：CNXN 横幅 device::…;features=cmd,shell_v2,… → 特性集合。 */
+    fun featuresOf(banner: String): Set<String> =
+        banner.split(';').firstOrNull { it.trim().startsWith("features=") }?.substringAfter("features=")?.split(',')?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet()
+            ?: emptySet()
+
     /** pm list packages 输出 → 包名列表（排序）。 */
     fun parsePackages(out: String): List<String> =
         out.lines().map { it.trim() }.filter { it.startsWith("package:") }.map { it.removePrefix("package:").substringAfterLast('=').trim() }
             .filter { it.isNotBlank() }.distinct().sorted()
+}
+
+/** 0.4.8：电视的系统 / CPU / 已装版本（一条 shell 读全）。 */
+data class TvInfo(
+    val sdk: Int,
+    val release: String,
+    val abis: List<String>,
+    val installedCode: Int?,
+    val installedName: String?,
+) {
+    /** 「安卓 7.1 · 32 位」之类。 */
+    val summary: String
+        get() {
+            val bits = when {
+                abis.any { it.contains("64") } -> "64 位"
+                abis.isNotEmpty() -> "32 位"
+                else -> ""
+            }
+            return listOf(if (release.isNotBlank()) "安卓 $release" else if (sdk > 0) "SDK $sdk" else "", bits).filter { it.isNotBlank() }.joinToString(" · ")
+        }
+}
+
+/** 0.4.8：装到电视上的包按电视 CPU 选（arm64-v8a / armeabi-v7a）。 */
+object TvAbi {
+    const val V8A = "arm64-v8a"
+    const val V7A = "armeabi-v7a"
+    const val INFO_CMD =
+        "echo ZX_SDK=`getprop ro.build.version.sdk`; echo ZX_REL=`getprop ro.build.version.release`; " +
+            "echo ZX_ABILIST=`getprop ro.product.cpu.abilist`; echo ZX_ABI=`getprop ro.product.cpu.abi`; echo ZX_ABI2=`getprop ro.product.cpu.abi2`; " +
+            "dumpsys package com.linas.tvplayer.next 2>/dev/null; echo ZX_END"
+
+    fun parseInfo(out: String): TvInfo {
+        fun v(k: String) = out.lines().firstOrNull { it.trim().startsWith("$k=") }?.trim()?.substringAfter("$k=")?.trim().orEmpty()
+        val list = v("ZX_ABILIST").split(',').map { it.trim() }.filter { it.isNotBlank() }
+        // abilist 是安卓 5.0 起才有；老系统退到 cpu.abi / abi2。64 位内核 + 32 位系统的盒子 abilist 只列 32 位 → 自然选 v7a
+        val abis = list.ifEmpty { listOf(v("ZX_ABI"), v("ZX_ABI2")).filter { it.isNotBlank() } }
+        // 只认「Package [com.linas.tvplayer.next]」那一段（没装时 dumpsys 也会打一些别的东西）
+        val sec = out.substringAfter("Package [com.linas.tvplayer.next]", "")
+        val code = Regex("versionCode=(\\d+)").find(sec)?.groupValues?.get(1)?.toIntOrNull()
+        val name = Regex("versionName=([^\\s]+)").find(sec)?.groupValues?.get(1)
+        return TvInfo(v("ZX_SDK").toIntOrNull() ?: 0, v("ZX_REL"), abis, code, name)
+    }
+
+    /** 按电视 abilist 顺序取第一个我们有的包；x86 盒子（带 ARM 转译）也会列 armeabi-v7a。没有就 null。 */
+    fun pick(abis: List<String>): String? = abis.firstOrNull { it == V8A || it == V7A }
+}
+
+/** 0.4.8：版本比较 + pm 失败原因（短中文 + 下一步）。 */
+object InstallText {
+    /** "0.4.10" > "0.4.9"；非数字段忽略。 */
+    fun compareVersions(a: String, b: String): Int {
+        val x = a.removePrefix("v").split('.', '-').map { it.toIntOrNull() ?: 0 }
+        val y = b.removePrefix("v").split('.', '-').map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(x.size, y.size)) {
+            val c = (x.getOrElse(i) { 0 }).compareTo(y.getOrElse(i) { 0 })
+            if (c != 0) return c
+        }
+        return 0
+    }
+
+    /** pm / cmd package 的输出 → 给用户看的一句话。 */
+    fun explainFailure(out: String): String {
+        val code = Regex("(INSTALL_[A-Z_]+)").find(out)?.groupValues?.get(1) ?: ""
+        val why = when {
+            code == "INSTALL_FAILED_VERSION_DOWNGRADE" -> "电视上的版本比这个包新。要装旧版，先在「应用」里卸载电视上的再装"
+            code == "INSTALL_FAILED_UPDATE_INCOMPATIBLE" || code == "INSTALL_FAILED_INCONSISTENT_CERTIFICATES" || code == "INSTALL_FAILED_SHARED_USER_INCOMPATIBLE" ->
+                "电视上已装的同名应用签名不同。先在「应用」里卸载它，再装"
+            code == "INSTALL_FAILED_INSUFFICIENT_STORAGE" || out.contains("No space left", true) -> "电视存储空间不够。清理一些应用或缓存后再试"
+            code == "INSTALL_FAILED_NO_MATCHING_ABIS" || code == "INSTALL_FAILED_CPU_ABI_INCOMPATIBLE" -> "安装包和电视 CPU 不匹配（32/64 位）"
+            code == "INSTALL_FAILED_OLDER_SDK" -> "电视系统太旧，壳需要安卓 6.0 或更新"
+            code.startsWith("INSTALL_PARSE_FAILED") || code == "INSTALL_FAILED_INVALID_APK" -> "安装包不完整或损坏。已删掉缓存，请再点一次重新下载"
+            code == "INSTALL_FAILED_USER_RESTRICTED" || code == "INSTALL_FAILED_VERIFICATION_FAILURE" || code == "INSTALL_FAILED_ABORTED" ->
+                "电视拒绝了安装（可能弹了确认框或开了安装限制）。在电视上允许安装未知来源后再试"
+            code == "INSTALL_FAILED_ALREADY_EXISTS" -> "电视上已有这个应用，覆盖失败。先卸载再装"
+            code.isNotBlank() -> "电视返回 $code"
+            else -> out.lines().map { it.trim() }.firstOrNull { it.isNotBlank() && !it.startsWith("ZXYS_EXIT") }?.take(120) ?: "未知错误"
+        }
+        return why
+    }
+
+    fun isCorruptFailure(out: String): Boolean =
+        Regex("INSTALL_PARSE_FAILED|INSTALL_FAILED_INVALID_APK").containsMatchIn(out)
+
+    /** 1536000 → "1.5 MB"。 */
+    fun mb(bytes: Long): String {
+        val m = bytes / 1_048_576.0
+        return if (m >= 10) "${m.toInt()} MB" else "${(m * 10).toInt() / 10.0} MB"
+    }
+
+    fun speed(bps: Double): String = when {
+        bps <= 0 -> ""
+        bps >= 1_048_576 -> "${((bps / 1_048_576) * 10).toInt() / 10.0} MB/s"
+        else -> "${(bps / 1024).toInt()} KB/s"
+    }
+
+    fun eta(remaining: Long, bps: Double): String {
+        if (bps <= 1 || remaining <= 0) return ""
+        val s = (remaining / bps).toInt()
+        return if (s >= 60) "还剩 ${s / 60} 分 ${s % 60} 秒" else "还剩 $s 秒"
+    }
+}
+
+/** 0.4.8：滑动窗口测速（最近 ~3 秒）。 */
+class SpeedMeter(private val windowMs: Long = 3000) {
+    private val ts = ArrayDeque<Pair<Long, Long>>()
+    fun add(nowMs: Long, total: Long): Double {
+        ts.addLast(nowMs to total)
+        while (ts.size > 2 && nowMs - ts.first().first > windowMs) ts.removeFirst()
+        val (t0, b0) = ts.first()
+        val dt = nowMs - t0
+        return if (dt < 200) 0.0 else (total - b0) * 1000.0 / dt
+    }
 }

@@ -1,5 +1,6 @@
 package com.linas.zxys.desktop
 
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -58,6 +59,8 @@ internal fun chooseRenderApi(): String {
 }
 
 fun main() {
+    // 0.4.8：macOS 菜单栏应用名「壳」（Dock 名来自 Info.plist）
+    System.setProperty("apple.awt.application.name", "壳")
     val api = chooseRenderApi()
     smoke("RENDER_API_CHOICE $api")
     smoke("JVM_OK java.version=${System.getProperty("java.version")} java.home=${System.getProperty("java.home")} " +
@@ -70,6 +73,8 @@ private fun zxysMain() = application {
     com.linas.zxys.data.installCrashHandler()
     // 3期：vlcj 播放器工厂、扫码推送、播放器音量
     ZxysDesktop.init()
+    // 0.4.8：CI 横向行滚动帧时冒烟（只在 ZXYS_SMOKE_SCROLL=1 时）
+    ScrollSmoke.prepare(::smoke)
     val state = rememberWindowState(
         width = 1280.dp, height = 800.dp,
         // 0.4.7：渲染冒烟铺满屏幕（片源 1080p 缩放到屏幕大小，看缩放画质）
@@ -88,9 +93,17 @@ private fun zxysMain() = application {
         return done
     }
 
+    val appIcon = androidx.compose.runtime.remember {
+        runCatching {
+            Thread.currentThread().contextClassLoader.getResourceAsStream("app_icon.png")!!.use { javax.imageio.ImageIO.read(it) }
+                .let { androidx.compose.ui.graphics.painter.BitmapPainter(it.toComposeImageBitmap()) }
+        }.getOrNull()
+    }
     Window(
         onCloseRequest = ::exitApplication,
-        title = "ZXYS",
+        title = "壳",
+        // 0.4.8：窗口 / 任务栏图标（统一图标）
+        icon = appIcon,
         state = state,
         // 0.4.2：Esc 放到窗口级处理（不依赖页面里有没有拿到焦点）——Windows / Mac 直播页以前退不出来
         onPreviewKeyEvent = {
@@ -124,6 +137,7 @@ private fun zxysMain() = application {
                 if (System.getenv("ZXYS_SMOKE_EXIT") == "1") { kotlinx.coroutines.delay(3000); exitApplication() }
             }
         }
+        ScrollSmoke.Driver(window, ::smoke) { exitApplication() }
         App(isTv = false)
     }
 }

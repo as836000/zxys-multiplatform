@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: "文件名里的版本号"
-        default: "0.4.7"
+        default: "0.4.8"
       vlc_version:
         description: "随包带的 VLC 版本（3.0.x）"
         default: "3.0.24"
@@ -127,6 +127,28 @@ jobs:
           $null = Run-Smoke $short "中文路径-短路径"
           if (-not $asciiOk) { Write-Error "ASCII 路径冒烟失败"; exit 1 }
 
+      - name: 0.4.8 横向行滚动帧时（只报告）：真窗口 + 软件渲染，本机假接口 30 部片，Shift+滚轮 120Hz 横滑 2.4 秒；0.4.7 行为 / 0.4.8 各 2 次
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "scrollsmoke"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          foreach ($run in @("old1", "new1", "old2", "new2")) {
+            $log = "$dir\$run.txt"
+            $env:ZXYS_SMOKE_FILE = $log
+            $env:ZXYS_SMOKE_EXIT = ""
+            $env:ZXYS_SMOKE_SCROLL = "1"
+            $env:ZXYS_SMOKE_SCROLL_OLD = $(if ($run.StartsWith("old")) { "1" } else { "" })
+            $p = Start-Process -FilePath "C:\zs\ascii\ZXYS\ZXYS.exe" -WorkingDirectory "C:\zs\ascii\ZXYS" -PassThru
+            for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; if ((Test-Path $log) -and (Select-String -Path $log -Pattern "SCROLL_BENCH" -Quiet)) { break }; if ($p.HasExited) { break } }
+            Start-Sleep 2
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            Get-Process -Name ZXYS -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+            Write-Host "== $run"; if (Test-Path $log) { Get-Content $log | Select-String "SCROLL|RENDER_API" } else { Write-Host "  no log" }
+          }
+          $env:ZXYS_SMOKE_SCROLL = ""; $env:ZXYS_SMOKE_SCROLL_OLD = ""
+
       - name: 冒烟（0.4.5/0.4.6，只报告）：真导入直播台单 + 采集接口，用包里的 VLC 播 20 秒，存画面；记音频（音轨/静音/音量/解码块数，重开后是否仍不静音）
         shell: pwsh
         continue-on-error: true
@@ -187,9 +209,9 @@ jobs:
           $bat2 = "@echo off`r`nset SKIKO_RENDER_API=DIRECT3D`r`nstart """" ""%~dp0ZXYS.exe""`r`n"
           [IO.File]::WriteAllText("$PWD/pkg/$name/ZXYS-硬件加速.bat", $bat2, [Text.Encoding]::ASCII)
           $txt = @"
-          ZXYS Next $env:V（Windows x64）
+          壳 $env:V（Windows x64，程序文件名仍是 ZXYS.exe）
 
-          启动：双击 ZXYS.exe。
+          启动：双击 ZXYS.exe（窗口标题「壳」）。
           画面渲染：0.4.7 起默认就是软件渲染（画面更清楚，同以前的「ZXYS-软件渲染.bat」）。
           想换回显卡加速（Direct3D）：双击「ZXYS-硬件加速.bat」。
           解压后整个文件夹一起放（ZXYS.exe 依赖同目录的 app\ 和 runtime\），可以给 ZXYS.exe 建桌面快捷方式。
@@ -224,4 +246,54 @@ jobs:
           name: zxys-windows-msi
           path: desktopApp/build/compose/binaries/main-release/msi/*.msi
           retention-days: 14
+
+      - name: msi 冒烟（0.4.8，只报告）：静默装到当前用户 → 读 ProductName / 快捷方式 → 启动、读窗口标题（应为「壳」）→ 导出 exe 图标 → 卸载
+        if: ${{ steps.msi.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "msismoke"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $msi = (Get-ChildItem desktopApp/build/compose/binaries/main-release/msi/*.msi | Select-Object -First 1).FullName
+          $inst = New-Object -ComObject WindowsInstaller.Installer
+          $db = $inst.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $inst, @($msi, 0))
+          foreach ($q in @("SELECT Value FROM Property WHERE Property='ProductName'", "SELECT Name FROM Shortcut")) {
+            $v = $db.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $db, @($q))
+            $v.GetType().InvokeMember("Execute", "InvokeMethod", $null, $v, $null)
+            while ($r = $v.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $v, $null)) { Write-Host "MSI $q -> $($r.GetType().InvokeMember('StringData', 'GetProperty', $null, $r, 1))" }
+          }
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v `"$dir\install.log`"" -Wait -PassThru
+          Write-Host "msiexec install exit=$($p.ExitCode)"
+          $exe = Get-ChildItem "$env:LOCALAPPDATA" -Recurse -Filter ZXYS.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host "installed exe: $($exe.FullName)"
+          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:USERPROFILE\Desktop" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "shortcut: $($_.FullName)" }
+          if ($exe) {
+            Add-Type -AssemblyName System.Drawing
+            $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName)
+            $ico.ToBitmap().Save("$dir\exe-icon.png")
+            $log = "$dir\smoke.txt"
+            $env:ZXYS_SMOKE_FILE = $log
+            $env:ZXYS_SMOKE_EXIT = ""
+            $pr = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; if ((Test-Path $log) -and (Select-String -Path $log -Pattern "WINDOW_OK" -Quiet)) { break } }
+            Start-Sleep 5
+            $t = (Get-Process -Id $pr.Id -ErrorAction SilentlyContinue).MainWindowTitle
+            [IO.File]::WriteAllText("$dir\title.txt", "$t", (New-Object Text.UTF8Encoding $false))
+            Write-Host "window title: [$t]  utf16: $(([Text.Encoding]::Unicode.GetBytes($t) | ForEach-Object { $_.ToString('x2') }) -join '')  RESULT_TITLE $(if ($t -eq [string][char]0x58f3) { 'OK' } else { 'MISMATCH' })"
+            Add-Type -AssemblyName System.Windows.Forms
+            $b = New-Object System.Drawing.Bitmap 1024, 768
+            $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$dir\window.png")
+            Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue
+            if (Test-Path $log) { Get-Content $log | Select-Object -First 5 }
+          }
+          $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait -PassThru
+          Write-Host "msiexec uninstall exit=$($p.ExitCode)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: zxys-windows-msismoke
+          path: ${{ runner.temp }}/msismoke
+          retention-days: 7
 

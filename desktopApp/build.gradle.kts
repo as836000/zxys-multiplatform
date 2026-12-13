@@ -41,19 +41,27 @@ compose.desktop {
             // jlink 精简 JRE（Compose 默认已带 java.base / java.desktop / java.logging / jdk.crypto.ec）：
             // GBK 解码要 jdk.charsets，HTTPS 的 EC 证书要 jdk.crypto.ec。0.4.3 起 Windows 也用它（不再带完整 JRE）。
             modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec")
+            // 0.4.8：显示名改「壳」，但 packageName 决定 exe 文件名 / 安装目录 / .app 包名，保持 ASCII（Windows 中文路径问题）
             packageName = "ZXYS"
-            packageVersion = "1.4.7" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.7）
-            description = "ZXYS 影视播放器（统一版骨架）"
+            packageVersion = "1.4.8" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.8）
+            description = "壳 影视播放器"
             vendor = "linas"
             macOS {
                 bundleID = "com.linas.tvplayer.next"
+                // 0.4.8：统一图标；Dock / 启动台显示名「壳」（包名仍 ZXYS.app）
+                iconFile.set(project.file("icons/app_icon.icns"))
+                infoPlist {
+                    extraKeysRawXml = "  <key>CFBundleDisplayName</key>\n  <string>壳</string>\n"
+                }
             }
+            linux { iconFile.set(project.file("icons/app_icon.png")) }
             windows {
                 menuGroup = "ZXYS"
                 shortcut = true          // msi：桌面快捷方式
                 dirChooser = true        // msi：可选安装目录
                 perUserInstall = true    // msi：装到当前用户，不要管理员权限
                 upgradeUuid = "6c2f3f0e-1b0a-4d49-9a3e-6f1a2b9c7d11"
+                iconFile.set(project.file("icons/app_icon.ico")) // 0.4.8：统一图标（exe / msi / 快捷方式）
             }
         }
     }
@@ -130,7 +138,7 @@ tasks.register<Jar>("winUberJar") {
     destinationDirectory.set(layout.buildDirectory.dir("win"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     isZip64 = true
-    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.7") }
+    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.8") }
     val svcDir = layout.buildDirectory.dir("win-services")
     // 只要 Windows 的 skiko 原生库（宿主 linux/mac 的那份排除掉）
     fun keep(f: File) = !(f.name.startsWith("skiko-awt-runtime-") && !f.name.contains("windows"))
@@ -174,4 +182,12 @@ tasks.register<JavaExec>("check042") {
     args((project.findProperty("checkFlavor") ?: "Apple").toString())
     jvmArgs("-Djava.awt.headless=true", "-Xmx700m")
     isIgnoreExitValue = true
+}
+
+// 0.4.8 横向行滚动帧时 + 背景图 / 工具箱截图：gradle :desktopApp:scrollbench -PbenchDir=<目录> -PmockImg=<海报目录>
+tasks.register<JavaExec>("scrollbench") {
+    mainClass.set("com.linas.zxys.desktop.ScrollBenchKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    args((project.findProperty("benchDir") ?: "bench").toString(), (project.findProperty("mockImg") ?: "img").toString())
+    jvmArgs("-Djava.awt.headless=true", "-Xmx1200m")
 }

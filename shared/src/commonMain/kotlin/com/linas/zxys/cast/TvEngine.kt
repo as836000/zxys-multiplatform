@@ -22,7 +22,7 @@ class TvBackedSpiderEngine(private val local: SpiderEngine) : SpiderEngine {
     override val supportsPy: Boolean get() = local.supportsPy || Cast.engineAvailable.value
     override fun canRun(source: VodSource): Boolean = local.canRun(source) || (source.isEngineKind && Cast.engineAvailable.value)
     override val unavailableReason: String
-        get() = if (Cast.store.knownTvs().any { it.engine }) "电视不在线（jar/py 源借电视运行）" else "仅安卓可用（同一 WiFi 下配对一台装了 ZXYS 的安卓电视后可借电视运行）"
+        get() = if (Cast.store.knownTvs().any { it.engine }) "电视不在线（jar/py 源借电视运行）" else "仅安卓可用（同一 WiFi 下配对一台装了壳的安卓电视后可借电视运行）"
 
     private suspend fun call(op: String, source: VodSource, a1: String = "", a2: String = "", page: Int = 1, timeoutMs: Long = 60_000): Result<JsonElement> {
         val s = Cast.engineSession() ?: return Result.failure(FetchException(FetchError.Unsupported, unavailableReason))

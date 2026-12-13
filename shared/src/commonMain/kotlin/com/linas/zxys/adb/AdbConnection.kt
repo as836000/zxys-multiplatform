@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -27,7 +28,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
-class AdbException(msg: String) : Exception(msg)
+open class AdbException(msg: String) : Exception(msg)
+
+/** 0.4.8：pm 明确报了 Failure（原文在 message 里）。 */
+class AdbInstallFailure(val raw: String) : AdbException(raw)
+
+/** 0.4.8：电视不支持流式安装（cmd package install -S），改走推送 + pm install。 */
+class AdbStreamUnsupported(msg: String) : AdbException(msg)
 
 /** 一条 ADB 流（OPEN 出去的 shell: / exec: / sync: …）。 */
 class AdbStream internal constructor(private val conn: AdbConnection, val localId: Int) {
@@ -39,19 +46,32 @@ class AdbStream internal constructor(private val conn: AdbConnection, val localI
         internal set
     private var pending: ByteArray = ByteArray(0)
 
-    /** 写（按对方 maxData 切块，每块等 OKAY 再发下一块）。 */
-    suspend fun write(data: ByteArray) {
-        var off = 0
-        val chunk = conn.maxData.coerceAtMost(Adb.MAX_DATA).coerceAtLeast(1024)
-        while (off < data.size) {
-            if (closed) throw AdbException("流已关闭")
-            val end = minOf(off + chunk, data.size)
-            conn.send(AdbMessage(Adb.A_WRTE, localId, remoteId, data.copyOfRange(off, end)))
-            withTimeoutOrNull(30_000) { okays.receive() } ?: throw AdbException("盒子没回应（写入超时）")
-            if (closed) throw AdbException("流已关闭")
-            off = end
+    /**
+     * 写（按协商的 maxData 切块）。ADB 协议（没协商 delayed-ack 时）：一条流同一时刻只能有一个 WRTE 没回 OKAY，
+     * 所以每块等 OKAY 再发下一块——标准 adb 也是这样。0.4.8：块尽量装满 maxData（新盒子 256K、老盒子 4K），
+     * 不再额外拷贝；等回执超时给明确原因。
+     */
+    suspend fun write(data: ByteArray, off: Int = 0, len: Int = data.size - off) {
+        var p = off
+        val end = off + len
+        val chunk = conn.writeChunk
+        while (p < end) {
+            if (closed) throw AdbException("电视关闭了连接")
+            val n = minOf(chunk, end - p)
+            conn.sendWrte(localId, remoteId, data, p, n)
+            awaitOkay()
+            p += n
         }
     }
+
+    internal suspend fun awaitOkay() {
+        val r = withTimeoutOrNull(conn.ackTimeoutMs) { okays.receiveCatching() }
+            ?: throw AdbException("电视 ${conn.ackTimeoutMs / 1000} 秒没有回应（WiFi 断了或电视休眠了）")
+        if (r.isFailure || r.isClosed) throw AdbException(if (conn.isConnected) "电视关闭了这条连接" else "和电视的连接断了")
+    }
+
+    /** 读当前已到的一块（不等）。 */
+    internal fun pollIncoming(): ByteArray? = incoming.tryReceive().getOrNull()
 
     /** 读一块；流关了返回 null。 */
     suspend fun read(): ByteArray? {
@@ -126,10 +146,39 @@ class AdbConnection private constructor(
     var isConnected = false
         private set
 
+    /** 0.4.8：一次 WRTE 最多带多少字节（对方 CNXN 给的 maxData，封顶 256K）。 */
+    internal val writeChunk: Int get() = maxData.coerceAtMost(Adb.MAX_DATA).coerceAtLeast(1024)
+    /** 0.4.8：等一个 OKAY 回执最多多久。 */
+    var ackTimeoutMs: Long = 30_000
+    /** 0.4.8：CNXN 横幅里的 features（cmd、shell_v2…）。 */
+    val features: Set<String> get() = AdbText.featuresOf(banner)
+    /** 0.4.8：发出的 WRTE 个数（测试 / 诊断用：一次推送要多少个来回）。 */
+    var wrteCount = 0L
+        private set
+
     internal suspend fun send(m: AdbMessage) {
         writeLock.withLock {
             output.writeFully(m.encode())
             output.flush()
+        }
+    }
+
+    /** 0.4.8：WRTE 直接写头 + 原数组片段（不拼新数组）。 */
+    internal suspend fun sendWrte(local: Int, remote: Int, data: ByteArray, off: Int, len: Int) {
+        val h = ByteArray(24)
+        var sum = 0
+        for (i in off until off + len) sum += data[i].toInt() and 0xFF
+        Bytes.putLe32(h, 0, Adb.A_WRTE)
+        Bytes.putLe32(h, 4, local)
+        Bytes.putLe32(h, 8, remote)
+        Bytes.putLe32(h, 12, len)
+        Bytes.putLe32(h, 16, sum)
+        Bytes.putLe32(h, 20, Adb.A_WRTE xor -1)
+        writeLock.withLock {
+            output.writeFully(h)
+            output.writeFully(data, off, off + len)
+            output.flush()
+            wrteCount++
         }
     }
 
@@ -262,33 +311,37 @@ class AdbConnection private constructor(
     }
 
     /**
-     * sync 推文件：SEND "路径,33188" → DATA×n（每块 ≤64K）→ DONE(mtime) → 读 OKAY/FAIL。
-     * [read] 往缓冲里读、返回读到的字节数（-1 = 读完）。
+     * sync 推文件：SEND "路径,33188" → DATA×n（每条 ≤64K）→ DONE(mtime) → 读 OKAY/FAIL。
+     * 0.4.8：sync 是字节流，多条 DATA 打包进一个装满 maxData 的 WRTE（以前每条 64K 的 DATA 单独一个 WRTE、各等一次回执，
+     * 新盒子 256K 包只用了 1/4）。[read] 往缓冲里读、返回读到的字节数（-1 = 读完）。
      */
     suspend fun push(remotePath: String, size: Long, read: suspend (ByteArray) -> Int, progress: ((Long, Long) -> Unit)? = null) {
         val s = open("sync:")
         try {
+            val w = PacketWriter(s, writeChunk)
             val spec = "$remotePath,33188".encodeToByteArray()
-            s.write(AdbSyncMsg.make("SEND", spec))
+            w.put(AdbSyncMsg.make("SEND", spec))
             val buf = ByteArray(Adb.SYNC_DATA_MAX)
             var sent = 0L
             while (true) {
                 val n = read(buf)
                 if (n <= 0) break
-                s.write(AdbSyncMsg.header("DATA", n) + buf.copyOf(n))
+                w.put(AdbSyncMsg.header("DATA", n))
+                w.put(buf, 0, n)
                 sent += n
                 progress?.invoke(sent, size)
             }
             val mtime = (com.linas.zxys.data.nowMs() / 1000).toInt()
-            s.write(AdbSyncMsg.header("DONE", mtime))
-            val head = withTimeoutOrNull(120_000) { s.readExactly(8) } ?: throw AdbException("盒子没确认文件（超时）")
+            w.put(AdbSyncMsg.header("DONE", mtime))
+            w.flush()
+            val head = withTimeoutOrNull(120_000) { s.readExactly(8) } ?: throw AdbException("电视没确认收到文件（超时）")
             val id = head.copyOfRange(0, 4).decodeToString()
             val len = Bytes.readLe32(head, 4)
             if (id != "OKAY") {
                 val msg = if (len in 1..65536) s.readExactly(len).decodeToString() else ""
                 throw AdbException("传文件失败：" + msg.ifBlank { id })
             }
-            runCatching { s.write(AdbSyncMsg.header("QUIT", 0)) }
+            runCatching { w.put(AdbSyncMsg.header("QUIT", 0)); w.flush() }
         } finally {
             s.close()
         }
@@ -307,13 +360,63 @@ class AdbConnection private constructor(
     }
 
     /**
-     * 装 APK（同 AtvBox v8：pm install 输出同时写日志，另起短命令每 3 秒读日志兜底，谁先看到结果算谁）。
-     * 盒子上固定文件名，原文件名带空格/中文时 pm 不会拆错。
+     * 0.4.8：老盒子（安卓 6，maxData 只有 4K）每 4K 要等一个来回，WiFi 延迟一高就只剩几百 KB/s。
+     * 一条流只能有一个包在路上，但多条流可以并行：切成 [parts] 段各开一条 sync 流同时推，盒子上 cat 拼回去。
+     * [openAt] 返回从文件第 offset 字节开始的读取函数。
      */
-    suspend fun install(size: Long, read: suspend (ByteArray) -> Int, progress: ((Long, Long) -> Unit)? = null, onInstalling: () -> Unit = {}): String {
-        val remote = "/data/local/tmp/zxys_install.apk"
+    suspend fun pushParallel(
+        remotePath: String, size: Long, parts: Int,
+        openAt: (Long) -> suspend (ByteArray) -> Int,
+        progress: ((Long, Long) -> Unit)? = null,
+    ) {
+        val n = parts.coerceIn(1, 8)
+        if (n == 1 || size < 4L * 1024 * 1024) {
+            push(remotePath, size, openAt(0), progress)
+            return
+        }
+        val per = (size + n - 1) / n
+        val done = LongArray(n)
+        val names = (0 until n).map { "$remotePath.part$it" }
+        val plock = kotlinx.atomicfu.locks.reentrantLock()
+        try {
+            coroutineScope {
+                (0 until n).map { i ->
+                    async {
+                        val start = i * per
+                        val len = (size - start).coerceAtMost(per).coerceAtLeast(0)
+                        val src = openAt(start)
+                        var left = len
+                        push(names[i], len, { buf ->
+                            if (left <= 0) -1 else {
+                                val want = minOf(buf.size.toLong(), left).toInt()
+                                val tmp = if (want == buf.size) buf else ByteArray(want)
+                                val r = src(tmp)
+                                if (r > 0) { if (tmp !== buf) tmp.copyInto(buf, 0, 0, r); left -= r }
+                                r
+                            }
+                        }) { s, _ ->
+                            val total = plock.withLockA { done[i] = s; done.sum() }
+                            progress?.invoke(total, size)
+                        }
+                    }
+                }.awaitAll()
+            }
+            val marker = "ZXYS_CAT="
+            val out = shell("cat ${names.joinToString(" ")} > $remotePath; echo $marker\$?; ls -l $remotePath", 180_000) { it.contains(marker) && it.trimEnd().endsWith(remotePath.substringAfterLast('/')) || it.contains("No such") }
+            if (!out.contains("${marker}0")) throw AdbException("电视上拼接文件失败：" + out.lines().firstOrNull { it.isNotBlank() }.orEmpty().take(80))
+            val got = Regex("\\s(\\d{5,})\\s").find(out)?.groupValues?.get(1)?.toLongOrNull()
+            if (got != null && got != size) throw AdbException("电视上的文件大小不对（$got / $size），可能存储空间不够")
+        } finally {
+            runCatching { shell("rm -f ${names.joinToString(" ")}", 15_000) }
+        }
+    }
+
+    /**
+     * 装 APK（推送路径，同 AtvBox v8：pm install 输出同时写日志，另起短命令每 3 秒读日志兜底，谁先看到结果算谁）。
+     * 盒子上固定文件名，原文件名带空格/中文时 pm 不会拆错。0.4.8：拆成「推送」和「pm install」两步，[pushFn] 由调用方决定单流 / 多流。
+     */
+    suspend fun installPushed(remote: String, onInstalling: () -> Unit = {}): String {
         val log = "/data/local/tmp/zxys_install.log"
-        push(remote, size, read, progress)
         onInstalling()
         val marker = "ZXYS_EXIT="
         val done: (String) -> Boolean = { it.contains("Success") || it.contains("Failure") || it.contains(marker) }
@@ -342,10 +445,73 @@ class AdbConnection private constructor(
         val text = out.replace("${marker}0", "").trim()
         return when {
             out.contains("Success") || (out.contains("${marker}0") && !out.contains("Failure")) -> text.ifBlank { "Success" }
-            out.contains("Failure") || out.contains(marker) -> throw AdbException("安装失败：" + text.ifBlank { "未知错误" })
-            !isConnected -> throw AdbException("安装过程中连接断了，请到电视上看看是否已装好")
-            else -> throw AdbException("没收到安装结果，请到电视上看看是否已装好")
+            out.contains("Failure") || out.contains(marker) -> throw AdbInstallFailure(text.ifBlank { "未知错误" })
+            !isConnected -> throw AdbException("安装时和电视的连接断了，请到电视上看看是否已装好")
+            else -> throw AdbException("10 分钟没等到安装结果，请到电视上看看是否已装好")
         }
+    }
+
+    /** 旧接口：单流推送 + pm install。 */
+    suspend fun install(size: Long, read: suspend (ByteArray) -> Int, progress: ((Long, Long) -> Unit)? = null, onInstalling: () -> Unit = {}): String {
+        val remote = "/data/local/tmp/zxys_install.apk"
+        push(remote, size, read, progress)
+        return installPushed(remote, onInstalling)
+    }
+
+    /** 0.4.8：电视支持 `cmd package install -S`（安卓 7.0+，横幅 features 里有 cmd）就流式装，不落临时文件。 */
+    val canStreamInstall: Boolean get() = "cmd" in features
+
+    /**
+     * 0.4.8：流式安装（同标准 adb install 的默认做法）：exec:cmd package install -r -S <大小>，APK 字节直接写进这条流，
+     * pm 边收边写进安装会话；写完读结果。成功返回输出；pm 报 Failure 抛 [AdbInstallFailure]；
+     * 命令本身不被支持（老 ROM）抛 [AdbStreamUnsupported]，调用方改走推送路径。
+     */
+    suspend fun installStreaming(size: Long, read: suspend (ByteArray) -> Int, progress: ((Long, Long) -> Unit)? = null, onInstalling: () -> Unit = {}): String {
+        val s = try { open("exec:cmd package install -r -S $size") } catch (e: AdbException) { throw AdbStreamUnsupported(e.message ?: "") }
+        try {
+            val w = PacketWriter(s, writeChunk)
+            val buf = ByteArray(Adb.SYNC_DATA_MAX)
+            var sent = 0L
+            try {
+                while (sent < size) {
+                    val n = read(buf)
+                    if (n <= 0) break
+                    w.put(buf, 0, n)
+                    sent += n
+                    progress?.invoke(sent, size)
+                }
+                w.flush()
+            } catch (e: AdbException) {
+                // 写到一半流被关：多半是命令不认（-S 不支持 / 没有 cmd），看看电视说了什么
+                if (!s.closed || !isConnected) throw e // 超时 / 断线：不是「命令不认」
+                val said = drain(s)
+                if (said.contains("Failure")) throw AdbInstallFailure(said.trim())
+                throw AdbStreamUnsupported(said.ifBlank { e.message ?: "" })
+            }
+            if (sent < size) throw AdbException("读本地安装包出错（只读到 $sent / $size 字节）")
+            onInstalling()
+            val out = try {
+                withTimeout(600_000) { s.readAll(1024 * 1024) { it.decodeToString().let { t -> t.contains("Success") || t.contains("Failure") } } }.decodeToString()
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                throw AdbException("10 分钟没等到安装结果，请到电视上看看是否已装好")
+            }
+            return when {
+                out.contains("Success") -> out.trim()
+                out.contains("Failure") -> throw AdbInstallFailure(out.trim())
+                !isConnected -> throw AdbException("安装时和电视的连接断了，请到电视上看看是否已装好")
+                else -> throw AdbStreamUnsupported(out.trim())
+            }
+        } finally {
+            s.close()
+        }
+    }
+
+    private suspend fun drain(s: AdbStream): String {
+        val sb = StringBuilder()
+        withTimeoutOrNull(1500) {
+            while (true) { val b = s.read() ?: break; sb.append(b.decodeToString()); if (sb.length > 4096) break }
+        }
+        return sb.toString()
     }
 
     suspend fun listPackages(thirdParty: Boolean = true): List<String> =
@@ -357,15 +523,8 @@ class AdbConnection private constructor(
     suspend fun text(t: String) { shell(AdbText.inputTextCommand(t), 10_000) }
     suspend fun reboot() { runCatching { open("reboot:").close() }.onFailure { shell("reboot", 5000) } }
 
-    /** 截图 PNG：exec:screencap -p；老系统不支持 exec 时退回 shell + base64。 */
-    suspend fun screenshot(): ByteArray {
-        val raw = runCatching { exec("screencap -p", 30_000) }.getOrNull()
-        if (raw != null && raw.size > 8 && raw[1] == 'P'.code.toByte() && raw[2] == 'N'.code.toByte()) return raw
-        val b64 = shell("screencap -p | base64", 30_000)
-        val png = runCatching { Bytes.unb64(b64) }.getOrNull()
-        if (png == null || png.size < 8) throw AdbException("截图失败")
-        return png
-    }
+    /** 0.4.8：电视系统版本 / CPU / 已装的壳版本。 */
+    suspend fun tvInfo(): TvInfo = TvAbi.parseInfo(shell(TvAbi.INFO_CMD, 20_000) { it.contains("ZX_END") })
 
     suspend fun getprop(name: String): String = shell("getprop $name", 8000).trim()
 
@@ -414,4 +573,25 @@ class AdbConnection private constructor(
 internal inline fun <T> kotlinx.atomicfu.locks.ReentrantLock.withLockA(block: () -> T): T {
     lock()
     try { return block() } finally { unlock() }
+}
+
+/** 0.4.8：把要写进一条流的字节攒成装满 maxData 的 WRTE 再发（sync 子协议是字节流，可以跨包）。 */
+internal class PacketWriter(private val s: AdbStream, size: Int) {
+    private val buf = ByteArray(size)
+    private var pos = 0
+
+    suspend fun put(b: ByteArray, off: Int = 0, len: Int = b.size - off) {
+        var p = off
+        var left = len
+        while (left > 0) {
+            val n = minOf(left, buf.size - pos)
+            b.copyInto(buf, pos, p, p + n)
+            pos += n; p += n; left -= n
+            if (pos == buf.size) flush()
+        }
+    }
+
+    suspend fun flush() {
+        if (pos > 0) { s.write(buf, 0, pos); pos = 0 }
+    }
 }

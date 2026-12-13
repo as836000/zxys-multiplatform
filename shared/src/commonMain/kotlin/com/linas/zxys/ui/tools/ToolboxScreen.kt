@@ -1,6 +1,5 @@
 package com.linas.zxys.ui.tools
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,22 +15,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linas.zxys.adb.AdbConnection
 import com.linas.zxys.adb.AdbDevice
+import com.linas.zxys.adb.InstallText
+import com.linas.zxys.adb.TvAbi
 import com.linas.zxys.adb.ApkSource
 import com.linas.zxys.adb.TvToolbox
-import com.linas.zxys.data.platformFileSystem
-import com.linas.zxys.data.platformFilesDir
 import com.linas.zxys.platform.FilePicker
-import com.linas.zxys.platform.ImageSaver
-import com.linas.zxys.platform.decodeBackdrop
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.cast.DeviceRow
@@ -40,12 +35,10 @@ import com.linas.zxys.ui.kit.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okio.buffer
-import okio.use
 
 /**
  * 4期：电视工具箱（照搬 AtvBox：扫 5555 / 手输 IP / 记住设备；装 APK、一键装/升级 ZXYS；应用列表 打开/卸载；
- * 截图；重启；遥控键；发文字）。ADB 协议纯 Kotlin（commonMain），手机 / 电脑 / iOS 同一份。
+ * 重启；遥控键（0.4.8 收进浮动按钮）；发文字。0.4.8 去掉截图）。ADB 协议纯 Kotlin（commonMain），手机 / 电脑 / iOS 同一份。
  */
 @Composable
 fun ToolboxScreen() {
@@ -71,13 +64,17 @@ fun ToolboxScreen() {
             busy = label
             msg = ""
             try {
-                val cn = conn?.takeIf { it.isConnected } ?: TvToolbox.connect(d) { msg = "请在电视上点「允许」（建议勾选「始终允许」）" }.also { conn = it }
+                val cn = conn?.takeIf { it.isConnected } ?: run {
+                    msg = "正在连接电视…"
+                    TvToolbox.connect(d) { msg = "请在电视上点「允许」（勾选「始终允许」，以后不用再点）" }.also { conn = it }
+                }
                 msg = ""
                 block(cn)?.let { msg = it }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 msg = "$label 失败：" + (e.message ?: e::class.simpleName ?: "")
+                if (label == "按键") app.toast(msg)
                 if (conn?.isConnected != true) conn = null
             } finally {
                 busy = ""
@@ -92,6 +89,7 @@ fun ToolboxScreen() {
     }
 
     val scroll = rememberScrollState()
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().background(c.page).imePadding().gentleWheel(scroll).verticalScroll(scroll, flingBehavior = rememberZxFling())
             .padding(horizontal = pad).padding(top = if (tv) 44.dp else 12.dp, bottom = if (tv) 60.dp else 120.dp)
@@ -102,7 +100,7 @@ fun ToolboxScreen() {
             Spacer(Modifier.width(20.dp))
             Column {
                 Text("电视工具箱", color = c.text, fontSize = if (tv) 40.sp else 24.sp, fontWeight = FontWeight.Black)
-                Text("WiFi ADB：电视「开发者选项」里打开网络调试（5555），首次连接在电视上点允许", color = c.text3, fontSize = if (tv) 15.sp else 11.sp)
+                Text("电视「开发者选项」里打开网络调试（5555），第一次连接要在电视上点「允许」", color = c.text3, fontSize = if (tv) 15.sp else 11.sp)
             }
         }
         Spacer(Modifier.height(if (tv) 24.dp else 14.dp))
@@ -159,12 +157,17 @@ fun ToolboxScreen() {
                 color = if (conn?.isConnected == true) c.accent else c.text2, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold
             )
             if (busy.isNotBlank() || msg.isNotBlank()) Text(
-                listOf(if (busy.isNotBlank()) "正在$busy…" else "", msg).filter { it.isNotBlank() }.joinToString("  "),
+                listOf(if (busy.isNotBlank() && busy != "安装" && busy != "装壳" && msg.isBlank()) "正在$busy…" else "", msg).filter { it.isNotBlank() }.joinToString("  "),
                 color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp)
             )
             Spacer(Modifier.height(10.dp))
             ToolboxActions(d, ::act)
         }
+    }
+    // 0.4.8：遥控收进右下角的小浮动按钮，点开才展开
+    if (selected != null) FloatingRemote(Modifier.align(Alignment.BottomEnd).padding(end = if (tv) 48.dp else 16.dp, bottom = if (tv) 40.dp else 96.dp)) { code ->
+        act("按键") { cn -> cn.keyevent(code); null }
+    }
     }
     LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { back.requestFocus() } } }
 }
@@ -174,37 +177,93 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     val app = LocalApp.current
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
-    var progress by remember { mutableStateOf("") }
+    // 0.4.8：安装分步状态：一行「现在在干什么」+ 一行电视信息 / 版本
+    var step by remember { mutableStateOf("") }
+    var info by remember { mutableStateOf("") }
+    var reinstall by remember(d.key) { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<String>>(emptyList()) }
     var armed by remember { mutableStateOf("") }
-    var shot by remember { mutableStateOf<ImageBitmap?>(null) }
-    var shotWhere by remember { mutableStateOf("") }
 
-    fun pct(a: Long, b: Long) = if (b > 0) "${(a * 100 / b)}%" else "${a / 1024 / 1024}MB"
+    fun pct(a: Long, b: Long) = if (b > 0) "${(a * 100 / b).coerceIn(0, 100)}%" else InstallText.mb(a)
 
-    suspend fun installApk(cn: AdbConnection, apk: ApkSource): String {
-        val r = TvToolbox.install(cn, apk, { s, t -> progress = "传到电视 ${pct(s, t)}" }) { progress = "电视正在安装（大包要一两分钟）…" }
-        progress = ""
-        return "${apk.name} 安装成功（$r）"
+    suspend fun installApk(cn: AdbConnection, apk: ApkSource, label: String = apk.name): String {
+        try {
+            TvToolbox.install(cn, apk) { p ->
+                step = when (p.stage) {
+                    TvToolbox.Stage.Transfer -> listOf(
+                        if (p.note.isNotBlank()) p.note else "正在传输",
+                        pct(p.done, p.total),
+                        InstallText.speed(p.bytesPerSec),
+                        InstallText.eta(p.total - p.done, p.bytesPerSec),
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    TvToolbox.Stage.Installing -> "正在安装…（老电视可能要 1～2 分钟）"
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            step = ""
+            throw com.linas.zxys.adb.AdbException((e.message ?: "未知错误") + nextStep(e.message.orEmpty()))
+        }
+        step = "安装完成 ✓"
+        return "$label 安装完成"
     }
 
     // ---------------- 安装 ----------------
     SectionLabel("安装")
     @OptIn(ExperimentalLayoutApi::class)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ZxButton("一键装 / 升级 ZXYS", Icons.Outlined.SystemUpdateAlt, primary = true, onClick = {
-            act("装 ZXYS") { cn ->
-                progress = "查最新版本…"
-                val rel = TvToolbox.latestZxys()
-                val apk = TvToolbox.download(rel.url, rel.name) { s, t -> progress = "下载 ${rel.tag} ${pct(s, t)}" }
-                try { installApk(cn, apk).replace("安装成功", "（${rel.tag}）安装成功") } finally { TvToolbox.cleanupDownloads() }
+        ZxButton(if (reinstall) "重新安装 壳" else "一键装 / 升级 壳", Icons.Outlined.SystemUpdateAlt, primary = true, onClick = {
+            act("装壳") { cn ->
+                step = "正在读取电视信息…"
+                info = ""
+                val ti = cn.tvInfo()
+                if (ti.sdk in 1..22) {
+                    step = ""
+                    info = "电视：${ti.summary}"
+                    return@act "装不了：电视系统是安卓 ${ti.release.ifBlank { "SDK ${ti.sdk}" }}，壳需要安卓 6.0 或更新"
+                }
+                val abi = TvAbi.pick(ti.abis)
+                if (abi == null && ti.abis.isNotEmpty()) {
+                    step = ""
+                    return@act "装不了：电视 CPU 是 ${ti.abis.joinToString("/")}，壳只有 ARM 版（arm64-v8a / armeabi-v7a）"
+                }
+                val chosen = abi ?: TvAbi.V7A
+                info = "电视：${ti.summary.ifBlank { "未知系统" }} → 选用 $chosen 安装包" + if (abi == null) "（没读到 CPU 类型，按 32 位装）" else ""
+                step = "正在查找最新版本…"
+                val rel = TvToolbox.latestZxys(chosen)
+                val installed = ti.installedName?.let { n -> "$n" + (ti.installedCode?.let { "（$it）" } ?: "") }
+                val upToDate = TvToolbox.isUpToDate(ti, rel)
+                info += "\n" + when (upToDate) {
+                    null -> "电视上还没装壳，最新版 ${rel.version}"
+                    true -> "电视上已是最新（$installed）"
+                    false -> "可升级到 ${rel.version}（电视上是 $installed）"
+                }
+                if (upToDate == true && !reinstall) {
+                    step = ""
+                    reinstall = true
+                    return@act "已是最新，不用升级。要重装请再点一次「重新安装」"
+                }
+                reinstall = false
+                step = "正在下载 ${rel.version}…"
+                val dlMeter = com.linas.zxys.adb.SpeedMeter()
+                var firstCb = true
+                val apk = TvToolbox.download(rel.url, rel.name, rel.size) { s, t ->
+                    val cached = firstCb && t > 0 && s >= t
+                    firstCb = false
+                    step = if (cached) "已下载过，直接用缓存"
+                    else listOf("正在下载 ${rel.version}", pct(s, t), InstallText.speed(dlMeter.add(com.linas.zxys.data.nowMs(), s))).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+                if (rel.abi != null && apk.name.contains("arm", true) && !apk.name.contains(rel.abi, true)) throw com.linas.zxys.adb.AdbException("下载的包和电视 CPU 不符")
+                installApk(cn, apk, "壳 ${rel.version}（${rel.abi ?: "通用包"}）")
             }
         })
         FilePicker.pickApk?.let { pick ->
             ZxButton("选择 APK 安装", Icons.Outlined.FolderOpen, primary = false, onClick = {
                 act("安装") { cn ->
+                    info = ""
                     val apk = pick() ?: return@act "没选文件"
                     installApk(cn, apk)
                 }
@@ -217,41 +276,20 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
             val u = url.trim()
             if (!u.startsWith("http")) { app.toast("请输入 http(s) 链接"); return@act2 }
             act("安装") { cn ->
-                val apk = TvToolbox.download(u, u.substringAfterLast('/').ifBlank { "app.apk" }) { s, t -> progress = "下载 ${pct(s, t)}" }
-                try { installApk(cn, apk) } finally { TvToolbox.cleanupDownloads() }
+                info = ""
+                step = "正在下载…"
+                val meter = com.linas.zxys.adb.SpeedMeter()
+                val apk = TvToolbox.download(u, u.substringAfterLast('/').ifBlank { "app.apk" }) { s, t ->
+                    step = listOf("正在下载", pct(s, t), InstallText.speed(meter.add(com.linas.zxys.data.nowMs(), s))).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+                installApk(cn, apk)
             }
         }
         GlassField(url, { url = it }, "APK / zip 下载链接", Modifier.weight(1f), onDone = act2)
         ZxButton("从链接装", primary = false, onClick = act2)
     }
-    if (progress.isNotBlank()) Text(progress, color = c.accent, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 8.dp))
-
-    // ---------------- 遥控 ----------------
-    SectionLabel("遥控")
-    fun key(code: Int) = act("按键") { cn -> cn.keyevent(code); null }
-    Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 28.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Key(Icons.Outlined.KeyboardArrowUp, "") { key(TvToolbox.Keys.UP) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Key(Icons.Outlined.KeyboardArrowLeft, "") { key(TvToolbox.Keys.LEFT) }
-                Key(Icons.Outlined.RadioButtonChecked, "确定") { key(TvToolbox.Keys.OK) }
-                Key(Icons.Outlined.KeyboardArrowRight, "") { key(TvToolbox.Keys.RIGHT) }
-            }
-            Key(Icons.Outlined.KeyboardArrowDown, "") { key(TvToolbox.Keys.DOWN) }
-        }
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Key(Icons.Outlined.ArrowBack, "返回") { key(TvToolbox.Keys.BACK) }
-            Key(Icons.Outlined.Home, "主页") { key(TvToolbox.Keys.HOME) }
-            Key(Icons.Outlined.Menu, "菜单") { key(TvToolbox.Keys.MENU) }
-            Key(Icons.Outlined.PlayArrow, "播放/暂停") { key(TvToolbox.Keys.PLAY_PAUSE) }
-            Key(Icons.Outlined.VolumeDown, "音量-") { key(TvToolbox.Keys.VOL_DOWN) }
-            Key(Icons.Outlined.VolumeUp, "音量+") { key(TvToolbox.Keys.VOL_UP) }
-            Key(Icons.Outlined.VolumeOff, "静音") { key(TvToolbox.Keys.MUTE) }
-            Key(Icons.Outlined.Settings, "设置") { key(TvToolbox.Keys.SETTINGS) }
-            Key(Icons.Outlined.PowerSettingsNew, "电源") { key(TvToolbox.Keys.POWER) }
-        }
-    }
+    if (info.isNotBlank()) Text(info, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 8.dp))
+    if (step.isNotBlank()) Text(step, color = c.accent, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
 
     // ---------------- 发文字 ----------------
     SectionLabel("发送文字")
@@ -272,28 +310,11 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
         ZxButton(if (apps.isEmpty()) "读取已装应用" else "刷新（${apps.size}）", Icons.Outlined.Apps, primary = false, onClick = {
             act("读应用列表") { cn -> apps = cn.listPackages(true); if (apps.isEmpty()) "没有第三方应用" else null }
         })
-        ZxButton("截图", Icons.Outlined.Screenshot, primary = false, onClick = {
-            act("截图") { cn ->
-                val png = cn.screenshot()
-                val name = "tv_" + com.linas.zxys.data.nowMs() + ".png"
-                shotWhere = ImageSaver.save?.invoke(png, name) ?: runCatching {
-                    val dir = platformFilesDir() / "screenshots"
-                    platformFileSystem().createDirectories(dir)
-                    platformFileSystem().sink(dir / name).buffer().use { it.write(png) }
-                    (dir / name).toString()
-                }.getOrDefault("")
-                shot = decodeBackdrop(png, 1280, 720)
-                if (shotWhere.isNotBlank()) "截图已保存：$shotWhere" else "截图完成"
-            }
-        })
         ZxButton(if (armed == "reboot") "再点一次确认重启" else "重启电视", Icons.Outlined.RestartAlt, primary = false, onClick = {
             if (armed != "reboot") { armed = "reboot"; return@ZxButton }
             armed = ""
             act("重启") { cn -> cn.reboot(); TvToolbox.disconnect(d); "已发送重启，电视重启后重新连接" }
         })
-    }
-    shot?.let { img ->
-        Image(img, null, contentScale = ContentScale.Fit, modifier = Modifier.padding(top = 12.dp).fillMaxWidth(if (tv) 0.6f else 1f).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black))
     }
     if (apps.isNotEmpty()) {
         Spacer(Modifier.height(10.dp))
@@ -303,7 +324,7 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                     Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(12.dp), GlassLevel.Clear).padding(horizontal = 14.dp, vertical = if (tv) 8.dp else 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(pkg + if (pkg == TvToolbox.ZXYS_PACKAGE) "（ZXYS）" else "", color = c.text, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(pkg + if (pkg == TvToolbox.ZXYS_PACKAGE) "（壳）" else "", color = c.text, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     ZxChip("打开", selected = false, onClick = { act("打开") { cn -> cn.launch(pkg); "已在电视上打开 $pkg" } })
                     ZxChip(if (armed == pkg) "确认卸载" else "卸载", selected = armed == pkg, onClick = {
                         if (armed != pkg) { armed = pkg; return@ZxChip }
@@ -312,6 +333,62 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                     })
                 }
             }
+        }
+    }
+}
+
+/** 0.4.8：失败后的下一步（按原因给一句）。 */
+private fun nextStep(m: String): String = when {
+    m.contains("连接断了") || m.contains("没有回应") || m.contains("连不上") -> "。确认电视开着、和这台设备在同一个 WiFi，再点一次"
+    m.contains("下载") -> ""
+    m.contains("请到电视上看看") -> ""
+    m.contains("卸载") || m.contains("清理") || m.contains("允许安装") || m.contains("再点一次") -> ""
+    else -> "。可以再点一次重试"
+}
+
+/** 0.4.8：遥控（右下角小圆钮，点开展开方向键 + 常用键，再点收起）。 */
+@Composable
+private fun FloatingRemote(modifier: Modifier, key: (Int) -> Unit) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    var open by remember { mutableStateOf(false) }
+    Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (open) {
+            Column(
+                Modifier.liquidGlass(RoundedCornerShape(22.dp), GlassLevel.Thick).padding(if (tv) 16.dp else 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Key(Icons.Outlined.KeyboardArrowUp, "") { key(TvToolbox.Keys.UP) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Key(Icons.Outlined.KeyboardArrowLeft, "") { key(TvToolbox.Keys.LEFT) }
+                    Key(Icons.Outlined.RadioButtonChecked, "确定") { key(TvToolbox.Keys.OK) }
+                    Key(Icons.Outlined.KeyboardArrowRight, "") { key(TvToolbox.Keys.RIGHT) }
+                }
+                Key(Icons.Outlined.KeyboardArrowDown, "") { key(TvToolbox.Keys.DOWN) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Key(Icons.Outlined.ArrowBack, "返回") { key(TvToolbox.Keys.BACK) }
+                    Key(Icons.Outlined.Home, "主页") { key(TvToolbox.Keys.HOME) }
+                    Key(Icons.Outlined.Menu, "菜单") { key(TvToolbox.Keys.MENU) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Key(Icons.Outlined.VolumeDown, "音量-") { key(TvToolbox.Keys.VOL_DOWN) }
+                    Key(Icons.Outlined.PlayArrow, "播放") { key(TvToolbox.Keys.PLAY_PAUSE) }
+                    Key(Icons.Outlined.VolumeUp, "音量+") { key(TvToolbox.Keys.VOL_UP) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Key(Icons.Outlined.VolumeOff, "静音") { key(TvToolbox.Keys.MUTE) }
+                    Key(Icons.Outlined.Settings, "设置") { key(TvToolbox.Keys.SETTINGS) }
+                    Key(Icons.Outlined.PowerSettingsNew, "电源") { key(TvToolbox.Keys.POWER) }
+                }
+            }
+        }
+        val shape = androidx.compose.foundation.shape.CircleShape
+        Box(
+            Modifier.size(if (tv) 72.dp else 56.dp).zxFocusable(shape, { open = !open }, BUTTON_FOCUS_SCALE)
+                .then(if (open) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Thick)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(if (open) Icons.Outlined.Close else Icons.Outlined.SettingsRemote, if (open) "收起遥控" else "遥控", tint = if (open) Color(0xFF15161B) else c.text, modifier = Modifier.size(if (tv) 32.dp else 26.dp))
         }
     }
 }
