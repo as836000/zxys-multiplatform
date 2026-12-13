@@ -118,6 +118,8 @@ fun AppRoot(app: AppModel) {
                         app.castPair?.let { p -> com.linas.zxys.ui.cast.PairDialog(p) }
                         app.importSheet?.let { r -> key(r) { com.linas.zxys.ui.settings.ImportSheetHost(r) { app.importSheet = null } } }
                         app.crashText?.let { t -> com.linas.zxys.ui.settings.CrashDialog(t) { app.crashText = null } }
+                        // 0.4.11：有新版本——播放中不弹，退出播放页再弹
+                        if (top0 !is Route.Player && app.crashText == null) app.updateOffer?.let { f -> key(f) { com.linas.zxys.ui.settings.UpdateDialog(f) { app.updateOffer = null } } }
                         }
                         TopPill(
                             app.toaster.message,

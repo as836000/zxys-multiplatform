@@ -91,6 +91,12 @@ fun SettingsScreen(standalone: Boolean) {
                 Text("  在线影视 · 统一版", color = c.text2, fontSize = if (tv) 20.sp else 14.sp)
             }
             InfoLine("版本", "${AppInfo.VERSION_NAME}（${AppInfo.VERSION_CODE}）")
+            // 0.4.11：检查更新（安卓下载后系统安装器覆盖装；iOS / 电脑打开下载页）
+            SettingRow(
+                "检查更新",
+                app.updateStatus.ifBlank { if (com.linas.zxys.data.SelfUpdate.canSelfInstall) "从 GitHub 下载新版并覆盖安装（启动时每天自动查一次）" else "有新版时提示并打开下载页（启动时每天自动查一次）" },
+                if (app.updateBusy) "…" else "检查",
+            ) { app.checkUpdate(manual = true) }
             InfoLine("平台", platformName())
             InfoLine("播放内核", if (com.linas.zxys.platform.NativePlayers.factory != null) "系统原生（${com.linas.zxys.platform.nativePlayerName()}）+ 备用（${com.linas.zxys.platform.backupPlayerName()}）" else com.linas.zxys.platform.backupPlayerName())
             // 0.4.2：非安卓端 jar/py 一律隐藏（不提）

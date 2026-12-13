@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
         isTv = isTelevision()
         installDeviceControls()
         installFilePicker()
+        installSelfUpdate()
         handleIntent(intent)
         setContent { App(isTv = isTv) }
     }
@@ -157,6 +158,72 @@ class MainActivity : ComponentActivity() {
             if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    /**
+     * 0.4.11 本机自更新：用哪个 ABI 的包（跟当前装的一致：看本应用原生库目录），以及核对 + 调系统安装器。
+     * 核对：apk 包名必须是本应用，签名证书 SHA-256 必须和已装的一致（读不出证书时交给系统——系统本来就拒绝不同签名的覆盖安装）。
+     */
+    private fun installSelfUpdate() {
+        com.linas.zxys.data.SelfUpdate.abi = {
+            val dir = applicationInfo.nativeLibraryDir.orEmpty()
+            when {
+                dir.endsWith("arm64") -> com.linas.zxys.adb.TvAbi.V8A
+                dir.endsWith("/arm") -> com.linas.zxys.adb.TvAbi.V7A
+                android.os.Build.SUPPORTED_ABIS.contains("arm64-v8a") -> com.linas.zxys.adb.TvAbi.V8A
+                else -> com.linas.zxys.adb.TvAbi.V7A
+            }
+        }
+        com.linas.zxys.data.SelfUpdate.install = { path ->
+            val f = java.io.File(path)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (!f.isFile) throw IllegalStateException("安装包没找到，请再点一次")
+                @Suppress("DEPRECATION")
+                val flags = if (android.os.Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+                val info = packageManager.getPackageArchiveInfo(f.path, flags) ?: throw IllegalStateException("安装包解析不了（可能没下完整），已删除，请再点一次").also { f.delete() }
+                if (info.packageName != packageName) { f.delete(); throw IllegalStateException("安装包不是本应用（${info.packageName}），已拒绝") }
+                val mine = certHashes(packageManager.getPackageInfo(packageName, flags))
+                val theirs = certHashes(info)
+                if (mine.isNotEmpty() && theirs.isNotEmpty() && mine.intersect(theirs).isEmpty()) {
+                    f.delete(); throw IllegalStateException("安装包签名和本机这个不一样，已拒绝（不能覆盖安装）")
+                }
+                @Suppress("DEPRECATION")
+                val newCode = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+                if (newCode <= com.linas.zxys.platform.AppInfo.VERSION_CODE) throw IllegalStateException("下载到的版本（$newCode）不比本机新")
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                try {
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName")))
+                    "请在打开的页面允许「壳」安装应用，回来再点「立即更新」"
+                } catch (_: android.content.ActivityNotFoundException) {
+                    openInstaller(f)
+                }
+            } else openInstaller(f)
+        }
+    }
+
+    private fun openInstaller(f: java.io.File): String {
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+        val i = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(i)
+        return "已打开系统安装器，按「更新 / 安装」即可"
+    }
+
+    @Suppress("DEPRECATION")
+    private fun certHashes(p: android.content.pm.PackageInfo): Set<String> {
+        val sigs = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            val si = p.signingInfo
+            when {
+                si == null -> p.signatures
+                si.hasMultipleSigners() -> si.apkContentsSigners
+                else -> si.signingCertificateHistory
+            }
+        } else p.signatures
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return sigs?.map { s -> md.digest(s.toByteArray()).joinToString("") { "%02x".format(it) } }?.toSet() ?: emptySet()
     }
 
     private fun isTelevision(): Boolean {

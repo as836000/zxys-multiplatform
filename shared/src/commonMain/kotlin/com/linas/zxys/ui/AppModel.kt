@@ -14,6 +14,7 @@ import com.linas.zxys.data.VodSource
 import com.linas.zxys.data.WatchProgress
 import com.linas.zxys.data.optBoolean
 import com.linas.zxys.data.optInt
+import com.linas.zxys.data.optLong
 import com.linas.zxys.data.optString
 import com.linas.zxys.ui.kit.Toaster
 import com.linas.zxys.ui.player.PlayerArgs
@@ -154,9 +155,88 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     private var backgroundStarted = false
 
     /** App() 首帧后调：电视端起接收服务；桌面/iOS 保「电视当引擎」的连接；处理扫码深链。截图测试不调。 */
+    // ---- 0.4.11 本机自更新 ----
+    /** 待弹的「有新版本」（App 根部在非播放页时弹）。 */
+    var updateOffer by mutableStateOf<com.linas.zxys.data.SelfUpdate.Found?>(null)
+    /** 设置 → 关于「检查更新」那一行的状态字。 */
+    var updateStatus by mutableStateOf("")
+    var updateBusy by mutableStateOf(false)
+    private var updateJob: kotlinx.coroutines.Job? = null
+
+    /** 查新版。manual=false：启动时自动查（20 小时最多一次；用户点过「以后再说」的版本不再自动弹）。 */
+    fun checkUpdate(manual: Boolean) {
+        if (updateBusy) return
+        val st = stores.readObject("update_check.json")
+        if (!manual && !com.linas.zxys.data.SelfUpdate.shouldAutoCheck(st.optLong("last", 0L))) return
+        updateBusy = true
+        if (manual) updateStatus = "正在检查…"
+        updateJob = scope.launch {
+            try {
+                val f = com.linas.zxys.data.SelfUpdate.check()
+                stores.writeObject("update_check.json", buildJsonObject {
+                    put("last", com.linas.zxys.data.nowMs())
+                    put("ignored", st.optString("ignored", ""))
+                })
+                if (f == null || !com.linas.zxys.data.SelfUpdate.isNewer(f)) {
+                    updateStatus = "已是最新（${com.linas.zxys.platform.AppInfo.VERSION_NAME}）"
+                    if (manual) toast("已是最新版本")
+                } else {
+                    updateStatus = "有新版本 ${f.version}"
+                    if (manual || st.optString("ignored", "") != f.tag) updateOffer = f
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                updateStatus = "检查失败：" + (e.message ?: "网络不通").take(60)
+                if (manual) toast(updateStatus)
+            } finally {
+                updateBusy = false
+            }
+        }
+    }
+
+    /** 「以后再说」：这个版本不再自动弹（手动检查照样提示）。 */
+    fun ignoreUpdate(f: com.linas.zxys.data.SelfUpdate.Found) {
+        val st = stores.readObject("update_check.json")
+        stores.writeObject("update_check.json", buildJsonObject {
+            put("last", st.optLong("last", com.linas.zxys.data.nowMs()))
+            put("ignored", f.tag)
+        })
+        updateOffer = null
+    }
+
+    /** 安卓「立即更新」：下载对应 ABI 的包 → 核对 → 系统安装器。进度写进 [updateStatus]。 */
+    fun installUpdate(f: com.linas.zxys.data.SelfUpdate.Found) {
+        val apk = f.apk ?: return
+        val inst = com.linas.zxys.data.SelfUpdate.install ?: return
+        if (updateBusy) return
+        updateBusy = true
+        updateStatus = "正在下载 ${f.version}…"
+        updateJob = scope.launch {
+            try {
+                var lastPct = -1
+                val path = com.linas.zxys.data.SelfUpdate.download(apk) { got, total ->
+                    val pct = if (total > 0) (got * 100 / total).toInt() else -1
+                    if (pct != lastPct) { lastPct = pct; updateStatus = if (pct >= 0) "正在下载 ${f.version}：$pct%" else "正在下载 ${f.version}…" }
+                }
+                updateStatus = "正在核对安装包…"
+                updateStatus = inst(path)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                updateStatus = "更新失败：" + (e.message ?: e::class.simpleName ?: "").take(80)
+                toast(updateStatus)
+            } finally {
+                updateBusy = false
+            }
+        }
+    }
+
     fun startBackground() {
         if (backgroundStarted) return
         backgroundStarted = true
+        // 0.4.11：启动时查一次新版本（20 小时最多一次，后台查；播放页不弹）
+        runCatching { checkUpdate(manual = false) }
         runCatching { com.linas.zxys.ui.cast.CastReceiver.ensure(this) }
         // 0.4.1：非安卓端不显示 jar/py 源（照旧版），「电视当引擎」保活也不用开
         if (repo.spider is com.linas.zxys.cast.TvBackedSpiderEngine && com.linas.zxys.data.PlatformProfile.showsEngineSources) {

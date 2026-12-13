@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 0.4.11 本机自更新：下载解出的 apk 在 cacheDir/toolbox（与电视工具箱共用），交系统安装器用 FileProvider -->
+<paths>
+    <cache-path name="toolbox" path="toolbox/" />
+</paths>
