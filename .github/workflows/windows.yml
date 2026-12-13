@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: "文件名里的版本号"
-        default: "0.4.8"
+        default: "0.4.9"
       vlc_version:
         description: "随包带的 VLC 版本（3.0.x）"
         default: "3.0.24"
@@ -44,6 +44,19 @@ jobs:
           bash scripts/vlc-win-trim.sh "$(ls -d vlcx/vlc-*/ | head -1)" desktopApp/resources/windows/vlc
           ls desktopApp/resources/windows/vlc
 
+      - name: 0.4.9 编译系统原生播放组件 zxnative.dll（MSVC，Media Foundation IMFMediaEngine；失败只是少了原生内核，自动全用 VLC）
+        id: zxnative
+        continue-on-error: true
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VSDIR=%%i
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          if not exist desktopApp\resources\windows\zxnative mkdir desktopApp\resources\windows\zxnative
+          cl /nologo /O2 /EHsc /std:c++17 /utf-8 /W3 /LD desktopApp\native\windows\zxnative.cpp /Fo:%RUNNER_TEMP%\zxnative.obj /Fe:desktopApp\resources\windows\zxnative\zxnative.dll /link mfplat.lib d3d11.lib ole32.lib oleaut32.lib || exit /b 1
+          del /q desktopApp\resources\windows\zxnative\zxnative.exp desktopApp\resources\windows\zxnative\zxnative.lib 2>nul
+          dir desktopApp\resources\windows\zxnative
+          dumpbin /exports desktopApp\resources\windows\zxnative\zxnative.dll | findstr zx_
+
       - name: createDistributable（ZXYS.exe + runtime + app）
         shell: bash
         run: ./gradlew :desktopApp:createReleaseDistributable --no-daemon --console=plain
@@ -64,6 +77,7 @@ jobs:
           Write-Host "audio_output:"; Get-ChildItem "$pl/audio_output" | ForEach-Object { Write-Host "  $($_.Name)" }
           Write-Host "audio_filter:"; Get-ChildItem "$pl/audio_filter" | ForEach-Object { Write-Host "  $($_.Name)" }
           Write-Host "audio_mixer:"; Get-ChildItem "$pl/audio_mixer" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.Name)" }
+          Write-Host ("zxnative.dll（系统原生内核）: " + $(if (Test-Path "$app/app/resources/zxnative/zxnative.dll") { "ok" } else { "MISSING（只有 VLC 内核）" }))
           Get-Content "$app/app/ZXYS.cfg" | Select-Object -First 20
           if (Test-Path "$app/runtime/bin/java.exe") { & "$app/runtime/bin/java.exe" -version } else { Write-Host "runtime 里没有 java.exe（jlink strip-native-commands），以下用 ZXYS.exe 冒烟" }
 
@@ -127,27 +141,63 @@ jobs:
           $null = Run-Smoke $short "中文路径-短路径"
           if (-not $asciiOk) { Write-Error "ASCII 路径冒烟失败"; exit 1 }
 
-      - name: 0.4.8 横向行滚动帧时（只报告）：真窗口 + 软件渲染，本机假接口 30 部片，Shift+滚轮 120Hz 横滑 2.4 秒；0.4.7 行为 / 0.4.8 各 2 次
+      - name: 0.4.9 卡顿根因（只报告）：真窗口首页横滑，逐项量每帧时间 / CPU / 界面线程卡顿 / 界面线程在干什么（软件 / Direct3D / OpenGL × 背景图、缩放质量、淡出、玻璃、阴影、动画、横向滚轮）
         shell: pwsh
         continue-on-error: true
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP "scrollsmoke"
+          $dir = Join-Path $env:RUNNER_TEMP "perfsmoke"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          foreach ($run in @("old1", "new1", "old2", "new2")) {
-            $log = "$dir\$run.txt"
+          Get-CimInstance Win32_VideoController | ForEach-Object { Write-Host "GPU: $($_.Name) driver=$($_.DriverVersion) $($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)" }
+          Write-Host "CPU: $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name) cores=$([Environment]::ProcessorCount)"
+          # 0.4.8 行为 = 软件渲染 + 不预烤背景 + 三次插值 + 离屏淡出
+          $old = "nobake,q=high,layerfade"
+          $runs = @(
+            @("SOFTWARE", $old), @("SOFTWARE", ""), @("SOFTWARE", "$old,nobg"), @("SOFTWARE", "$old,q=low"), @("SOFTWARE", "$old,nofade"),
+            @("SOFTWARE", "$old,noglass"), @("SOFTWARE", "$old,noshadow"), @("SOFTWARE", "$old,noanim"), @("SOFTWARE", "$old,norowwheel"),
+            @("SOFTWARE", "nobg,nofade,noglass,noshadow,noanim,q=low"),
+            @("DIRECT3D", $old), @("DIRECT3D", ""), @("OPENGL", $old), @("OPENGL", ""), @("default", "")
+          )
+          $i = 0
+          foreach ($r in $runs) {
+            $i++
+            $api = $r[0]; $perf = $r[1]
+            $log = "$dir\run$i.txt"
             $env:ZXYS_SMOKE_FILE = $log
             $env:ZXYS_SMOKE_EXIT = ""
             $env:ZXYS_SMOKE_SCROLL = "1"
-            $env:ZXYS_SMOKE_SCROLL_OLD = $(if ($run.StartsWith("old")) { "1" } else { "" })
+            $env:ZXYS_SMOKE_SCROLL_OLD = ""
+            $env:ZXYS_PERF = $perf
+            if ($api -eq "default") { Remove-Item Env:SKIKO_RENDER_API -ErrorAction SilentlyContinue } else { $env:SKIKO_RENDER_API = $api }
             $p = Start-Process -FilePath "C:\zs\ascii\ZXYS\ZXYS.exe" -WorkingDirectory "C:\zs\ascii\ZXYS" -PassThru
-            for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; if ((Test-Path $log) -and (Select-String -Path $log -Pattern "SCROLL_BENCH" -Quiet)) { break }; if ($p.HasExited) { break } }
+            for ($k = 0; $k -lt 60; $k++) { Start-Sleep 1; if ((Test-Path $log) -and (Select-String -Path $log -Pattern "SCROLL_BENCH" -Quiet)) { break }; if ($p.HasExited) { break } }
             Start-Sleep 2
             if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
             Get-Process -Name ZXYS -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep 2
-            Write-Host "== $run"; if (Test-Path $log) { Get-Content $log | Select-String "SCROLL|RENDER_API" } else { Write-Host "  no log" }
+            Write-Host "== run$i api=$api perf=[$perf]"
+            if (Test-Path $log) { Get-Content $log | Select-String "SCROLL_BENCH|RENDER_API|EDT_" } else { Write-Host "  no log" }
           }
-          $env:ZXYS_SMOKE_SCROLL = ""; $env:ZXYS_SMOKE_SCROLL_OLD = ""
+          Remove-Item Env:SKIKO_RENDER_API -ErrorAction SilentlyContinue
+          $env:ZXYS_SMOKE_SCROLL = ""; $env:ZXYS_PERF = ""
+
+      - name: 0.4.9 系统原生内核冒烟（只报告）：Media Foundation 直接播 HLS / MP4，再用双内核看是否自动换 VLC
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "playsmoke"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $log = Join-Path $dir "native.txt"
+          $env:ZXYS_SMOKE_FILE = $log
+          $env:ZXYS_SMOKE_EXIT = "1"
+          $env:ZXYS_SMOKE_NATIVE = "1"
+          $p = Start-Process -FilePath "C:\zs\ascii\ZXYS\ZXYS.exe" -WorkingDirectory "C:\zs\ascii\ZXYS" -PassThru -RedirectStandardError (Join-Path $dir "native-stderr.txt")
+          for ($i = 0; $i -lt 240; $i++) { Start-Sleep -Seconds 1; if ($p.HasExited) { break } }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          Write-Host "exit=$(if ($p.HasExited) { $p.ExitCode } else { 'killed' })"
+          if (Test-Path $log) { Get-Content $log } else { Write-Host "没有日志" }
+          Get-Content (Join-Path $dir "native-stderr.txt") -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { "  stderr: $_" }
+          Get-ChildItem "C:\zs\ascii\ZXYS" -Filter "hs_err*" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "HS_ERR $($_.FullName)"; Get-Content $_.FullName | Select-Object -First 40 }
+          $env:ZXYS_SMOKE_NATIVE = ""
 
       - name: 冒烟（0.4.5/0.4.6，只报告）：真导入直播台单 + 采集接口，用包里的 VLC 播 20 秒，存画面；记音频（音轨/静音/音量/解码块数，重开后是否仍不静音）
         shell: pwsh
@@ -165,14 +215,14 @@ jobs:
           if (Test-Path $log) { Get-Content $log } else { Write-Host "没有冒烟日志" }
           Get-ChildItem $dir | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 
-      - name: 0.4.7 渲染冒烟（只报告）：整窗播放 20 秒，默认（软件）/ DIRECT3D / OPENGL 各一次，记实际渲染 API、收到帧数、画了几帧、CPU，截屏
+      - name: 0.4.7 渲染冒烟（只报告）：整窗播放 20 秒，默认（0.4.9 起 OpenGL）/ SOFTWARE / DIRECT3D 各一次，记实际渲染 API、收到帧数、画了几帧、CPU，截屏
         shell: pwsh
         continue-on-error: true
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "playsmoke"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Get-CimInstance Win32_VideoController | ForEach-Object { Write-Host "GPU: $($_.Name) driver=$($_.DriverVersion) $($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)" }
-          foreach ($api in @("default", "DIRECT3D", "OPENGL")) {
+          foreach ($api in @("default", "SOFTWARE", "DIRECT3D")) {
             $log = Join-Path $dir "render-$api.txt"
             $env:ZXYS_SMOKE_FILE = $log
             $env:ZXYS_SMOKE_RENDER = "1"
@@ -205,15 +255,17 @@ jobs:
           # 软件渲染：老显卡黑屏 / 花屏时用（skiko 读 SKIKO_RENDER_API）
           $bat = "@echo off`r`nset SKIKO_RENDER_API=SOFTWARE`r`nstart """" ""%~dp0ZXYS.exe""`r`n"
           [IO.File]::WriteAllText("$PWD/pkg/$name/ZXYS-软件渲染.bat", $bat, [Text.Encoding]::ASCII)
-          # 0.4.7：默认已是软件渲染；想用旧的显卡加速（Direct3D）时用这个
+          # 0.4.9：默认显卡渲染（OpenGL，起不来自动退 Direct3D / 软件）；想强制用 Direct3D 时用这个
           $bat2 = "@echo off`r`nset SKIKO_RENDER_API=DIRECT3D`r`nstart """" ""%~dp0ZXYS.exe""`r`n"
           [IO.File]::WriteAllText("$PWD/pkg/$name/ZXYS-硬件加速.bat", $bat2, [Text.Encoding]::ASCII)
           $txt = @"
           壳 $env:V（Windows x64，程序文件名仍是 ZXYS.exe）
 
           启动：双击 ZXYS.exe（窗口标题「壳」）。
-          画面渲染：0.4.7 起默认就是软件渲染（画面更清楚，同以前的「ZXYS-软件渲染.bat」）。
-          想换回显卡加速（Direct3D）：双击「ZXYS-硬件加速.bat」。
+          画面渲染：0.4.9 起默认用显卡（OpenGL），显卡起不来会自动退到 Direct3D / 软件渲染。
+          0.4.7～0.4.8 默认的软件渲染让 CPU 每帧重画整个窗口，首页会很卡；只有显卡驱动有问题（黑屏 / 花屏）时
+          才双击「ZXYS-软件渲染.bat」；想强制用 Direct3D：双击「ZXYS-硬件加速.bat」。
+          播放内核：默认「系统原生」（Windows 自带的 Media Foundation），播不了会自动换 VLC；播放页「内核」和设置里都能改。
           解压后整个文件夹一起放（ZXYS.exe 依赖同目录的 app\ 和 runtime\），可以给 ZXYS.exe 建桌面快捷方式。
           请解压到只含英文、数字的路径（如 D:\ZXYS）。路径里有中文等字符、而 Windows 的「非 Unicode 程序的语言」不是中文时，
           Java 会报 “Failed setting boot class path” 打不开。msi 安装包装在 %LOCALAPPDATA%\ZXYS，没有这个问题。
@@ -233,6 +285,60 @@ jobs:
           name: zxys-windows-x64
           path: ZXYS-Next-${{ inputs.version }}-windows.zip
           retention-days: 14
+
+      - name: 0.4.9 各种启动方式冒烟（只报告）：exe 默认 / 软件渲染.bat / 硬件加速.bat / 中文路径；记实际渲染方式、首页能否滑动、退出码、JVM 崩溃日志
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "launchsmoke"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $name = "ZXYS-Next-$env:V-windows"
+          $base = "C:\zl\ascii"; $cnb = "C:\zl\中文 路径"
+          New-Item -ItemType Directory -Force -Path $base, $cnb | Out-Null
+          Copy-Item -Recurse -Force "pkg/$name" "$base\$name"
+          Copy-Item -Recurse -Force "pkg/$name" "$cnb\$name"
+          $cases = @(
+            @("exe默认", "$base\$name\ZXYS.exe"),
+            @("软件渲染bat", "$base\$name\ZXYS-软件渲染.bat"),
+            @("硬件加速bat", "$base\$name\ZXYS-硬件加速.bat"),
+            @("中文路径exe", "$cnb\$name\ZXYS.exe")
+          )
+          foreach ($c in $cases) {
+            $label = $c[0]; $target = $c[1]
+            $log = "$dir\$label.txt"
+            $env:ZXYS_SMOKE_FILE = $log
+            $env:ZXYS_SMOKE_EXIT = ""
+            $env:ZXYS_SMOKE_SCROLL = "1"
+            Remove-Item Env:SKIKO_RENDER_API -ErrorAction SilentlyContinue
+            if ($target.EndsWith(".bat")) { $p = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$target`"" -WorkingDirectory (Split-Path $target) -PassThru }
+            else { $p = Start-Process -FilePath $target -WorkingDirectory (Split-Path $target) -PassThru }
+            $exited = $null
+            for ($k = 0; $k -lt 60; $k++) {
+              Start-Sleep 1
+              if ((Test-Path $log) -and (Select-String -Path $log -Pattern "SCROLL_BENCH" -Quiet)) { break }
+              $zx = Get-Process -Name ZXYS -ErrorAction SilentlyContinue
+              if ($k -gt 15 -and -not $zx) { $exited = "ZXYS 进程已退出"; break }
+            }
+            Start-Sleep 2
+            $zx = Get-Process -Name ZXYS -ErrorAction SilentlyContinue
+            Write-Host "===== [$label] $target  running=$([bool]$zx) $exited"
+            if (Test-Path $log) { Get-Content $log | Select-String "JVM_OK|WINDOW_OK|RENDER_API|SCROLL_BENCH|EDT_PROBE\[scroll" } else { Write-Host "  没有冒烟日志（JVM 没起来）" }
+            $zx | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+            Get-ChildItem (Split-Path $target), $env:TEMP -Filter "hs_err*" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  HS_ERR $($_.FullName)"; Get-Content $_.FullName | Select-Object -First 30 | ForEach-Object { "    $_" } }
+            Write-Host ("  RESULT [$label] " + $(if ((Test-Path $log) -and (Select-String -Path $log -Pattern "SCROLL_BENCH" -Quiet)) { "OK" } elseif ((Test-Path $log) -and (Select-String -Path $log -Pattern "JVM_OK" -Quiet)) { "JVM_OK_BUT_NO_BENCH" } else { "FAIL" }))
+          }
+          $env:ZXYS_SMOKE_SCROLL = ""
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: zxys-windows-perfsmoke
+          path: |
+            ${{ runner.temp }}/perfsmoke
+            ${{ runner.temp }}/launchsmoke
+          retention-days: 5
 
       - name: packageMsi
         id: msi

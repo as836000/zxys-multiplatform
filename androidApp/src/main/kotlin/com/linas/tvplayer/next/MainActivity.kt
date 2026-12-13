@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import com.linas.zxys.App
 import com.linas.zxys.platform.AppLifecycle
 import com.linas.zxys.platform.DeviceControls
+import okio.source
 
 class MainActivity : ComponentActivity() {
     private var isTv = false
@@ -56,28 +57,48 @@ class MainActivity : ComponentActivity() {
         if (d.scheme == "zxys") com.linas.zxys.platform.DeepLinks.handle(d.toString())
     }
 
+    /**
+     * 4期 / 0.4.9：工具箱「安装本机 APK」——系统文件选择器（ACTION_OPEN_DOCUMENT），按 ContentResolver 流直接推给电视
+     * （.apk 不先拷一份；.zip 才拷到缓存解出 apk）。电视盒子常没有文件选择器 → 提示到手机 / 电脑上装。
+     */
     private fun installFilePicker() {
         com.linas.zxys.platform.FilePicker.pickApk = pick@{
             val waiter = kotlinx.coroutines.CompletableDeferred<android.net.Uri?>()
+            var noPicker = false
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 pickWaiter?.complete(null)
                 pickWaiter = waiter
                 try {
                     pickLauncher.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream", "*/*"))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    noPicker = true
+                    waiter.complete(null)
                 } catch (_: Throwable) {
                     waiter.complete(null)
                 }
             }
+            if (noPicker) throw com.linas.zxys.adb.AdbException("这台设备没有系统文件选择器（电视盒子常见），请用手机或电脑上的壳工具箱装")
             val uri = waiter.await() ?: return@pick null
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 var name = "picked.apk"
+                var size = -1L
                 runCatching {
-                    contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0)?.let { name = it }
+                    contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            c.getString(0)?.let { name = it }
+                            if (!c.isNull(1)) size = c.getLong(1)
+                        }
+                    }
+                }
+                if (name.endsWith(".apk", true) && size > 0) {
+                    // 直接按流读（安装时按需要重新打开、跳到断点）
+                    return@withContext com.linas.zxys.adb.ApkSource(name, size) {
+                        val input = contentResolver.openInputStream(uri) ?: throw com.linas.zxys.adb.AdbException("读不了这个文件（权限已失效，请重新选择）")
+                        input.source()
                     }
                 }
                 val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").let { if (it.endsWith(".apk", true) || it.endsWith(".zip", true)) it else "$it.apk" }
-                val dir = java.io.File(cacheDir, "toolbox").apply { mkdirs() }
+                val dir = java.io.File(cacheDir, "toolbox/local").apply { mkdirs() }
                 val f = java.io.File(dir, safe)
                 contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } } ?: return@withContext null
                 com.linas.zxys.adb.TvToolbox.fromFile(okio.Path.Companion.run { f.absolutePath.toPath() })

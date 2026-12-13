@@ -24,18 +24,22 @@ object SurfaceStats {
  * 适应 = 按片源宽高比（含 SAR）完整显示；填充 = 拉满；16:9 / 4:3 = 强制比例完整显示；原始 = 1:1 像素居中。
  */
 @Composable
-actual fun PlayerSurface(engine: PlayerEngine, modifier: Modifier) {
-    val vlcj = engine as? VlcjPlayerEngine
-    if (vlcj == null) {
-        Box(modifier.background(Color.Black))
-        return
+actual fun PlatformPlayerSurface(engine: PlayerEngine, modifier: Modifier) {
+    // 0.4.9：vlcj（备用）和系统原生（Media Foundation / AVPlayer）都是把帧交给 VideoFrameSink，画法相同
+    val (frames, scaleState) = when (engine) {
+        is VlcjPlayerEngine -> engine.frames to engine.scaleState
+        is com.linas.zxys.engine.DesktopNativePlayerEngine -> engine.frames to engine.scaleState
+        else -> {
+            Box(modifier.background(Color.Black))
+            return
+        }
     }
-    val img = vlcj.frames.image
-    val aspect = vlcj.frames.displayAspect
-    val sar = vlcj.frames.sampleAspect
-    val visW = vlcj.frames.visibleW
-    val visH = vlcj.frames.visibleH
-    val scale = vlcj.scaleState.value
+    val img = frames.image
+    val aspect = frames.displayAspect
+    val sar = frames.sampleAspect
+    val visW = frames.visibleW
+    val visH = frames.visibleH
+    val scale = scaleState.value
     Canvas(modifier.background(Color.Black).clipToBounds()) {
         val im = img ?: return@Canvas
         val cw = size.width
@@ -63,7 +67,8 @@ actual fun PlayerSurface(engine: PlayerEngine, modifier: Modifier) {
             srcSize = IntSize(srcW, srcH),
             dstOffset = IntOffset(((cw - w) / 2f).roundToInt(), ((ch - h) / 2f).roundToInt()),
             dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
-            filterQuality = FilterQuality.Low
+            // 0.4.9：正好 1:1 时不插值（不糊、也没有半像素偏移）
+            filterQuality = if (w.roundToInt() == srcW && h.roundToInt() == srcH) FilterQuality.None else FilterQuality.Low
         )
         SurfaceStats.draws++
         SurfaceStats.drawNanos += System.nanoTime() - t0

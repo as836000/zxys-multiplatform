@@ -36,7 +36,6 @@ fun SettingsScreen(standalone: Boolean) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val first = remember { FocusRequester() }
-    val engineName = remember { runCatching { PlayerEngines.create(false).also { it.release() }.name }.getOrDefault("—") }
     val pad = if (tv) 96.dp else 18.dp
     val scroll = rememberScrollState()
     Column(
@@ -71,6 +70,18 @@ fun SettingsScreen(standalone: Boolean) {
                 onHome = { app.openImport(ImportSheetKind.Home, ImportMode.LIVE) },
                 onHistory = { app.openImport(ImportSheetKind.History, ImportMode.LIVE) })
         }
+        // 0.4.9：播放内核（用户要求加回这一项）：系统原生默认，播不了自动换备用
+        if (com.linas.zxys.platform.NativePlayers.factory != null) Group("播放") {
+            SettingRow(
+                "播放内核",
+                "系统原生（${com.linas.zxys.platform.nativePlayerName()}）更省电更流畅；播不了会自动换备用（${com.linas.zxys.platform.backupPlayerName()}）",
+                app.playerKernel.label,
+            ) {
+                val next = if (app.playerKernel == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.PlayerKernel.Backup else com.linas.zxys.platform.PlayerKernel.Native
+                app.changePlayerKernel(next)
+                app.toast("默认播放内核：${next.label}")
+            }
+        }
         Group("投屏与电视") {
             CastSettings()
         }
@@ -81,7 +92,7 @@ fun SettingsScreen(standalone: Boolean) {
             }
             InfoLine("版本", "${AppInfo.VERSION_NAME}（${AppInfo.VERSION_CODE}）")
             InfoLine("平台", platformName())
-            InfoLine("播放内核", engineName)
+            InfoLine("播放内核", if (com.linas.zxys.platform.NativePlayers.factory != null) "系统原生（${com.linas.zxys.platform.nativePlayerName()}）+ 备用（${com.linas.zxys.platform.backupPlayerName()}）" else com.linas.zxys.platform.backupPlayerName())
             // 0.4.2：非安卓端 jar/py 一律隐藏（不提）
             if (com.linas.zxys.data.PlatformProfile.showsEngineSources) InfoLine("jar / py 源", if (app.repo.spider.supportsJar) "本机可用" else app.repo.spider.unavailableReason)
             InfoLine("说明", "纯外壳：不带内置源、不登录，源和订阅只存本机")

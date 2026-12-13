@@ -26,6 +26,13 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
     // 4期：投屏列表里显示的设备名
     com.linas.zxys.platform.DeviceInfo.name = platform.UIKit.UIDevice.currentDevice.name
     PlayerEngines.factory = { live -> createIosEngine(live) }
+    // 0.4.9：默认内核 = 系统原生 AVPlayer；MPV 留作备用（出错 / 超时自动换，播放页可手动切）。AVPlayer 不认的容器直接走 MPV。
+    com.linas.zxys.platform.NativePlayers.factory = { live -> com.linas.zxys.engine.AvPlayerEngine(live) }
+    com.linas.zxys.platform.NativePlayers.canPlay = com.linas.zxys.platform.NativePlayers.httpOrFileWithout(setOf("flv", "f4v", "mkv", "avi", "wmv", "rm", "rmvb", "webm", "ts", "mpg", "mpeg", "vob"))
+    com.linas.zxys.platform.NativePlayers.nativeName = "AVPlayer"
+    com.linas.zxys.platform.NativePlayers.backupName = "MPV"
+    // 0.4.9：工具箱「安装本机 APK」用「文件」App 选择器
+    com.linas.zxys.platform.IosFilePicker.install()
     DeviceControls.keepScreenOn = { on -> UIApplication.sharedApplication.idleTimerDisabled = on }
     DeviceControls.getBrightness = { UIScreen.mainScreen.brightness.toFloat() }
     DeviceControls.setBrightness = { v -> UIScreen.mainScreen.brightness = v.coerceIn(0f, 1f).toDouble() }
@@ -53,5 +60,7 @@ fun setLayoutProbeDensityFix(on: Boolean) {
 
 /** 0.4.7：探针起播：直接进直播播放页播这个地址。 */
 fun startLayoutProbePlayback(url: String) {
+    // 0.4.9：探针量的是 MPV 画面视图，固定用备用内核（MPV）
+    com.linas.zxys.platform.NativePlayers.preferred = com.linas.zxys.platform.PlayerKernel.Backup
     com.linas.zxys.platform.DeepLinks.handle("zxys-probe:play?u=$url")
 }

@@ -81,6 +81,11 @@ kotlin {
                 implementation(libs.ktor.client.okhttp)
                 // 播放内核：libVLC 3.6（旧版 12.38 起唯一播放器）
                 implementation(libs.libvlc.all)
+                // 0.4.9：默认内核改系统原生 Media3 / ExoPlayer（HLS、DASH、按源带请求头走 OkHttp）；libVLC 留作备用内核
+                implementation(libs.media3.exoplayer)
+                implementation(libs.media3.exoplayer.hls)
+                implementation(libs.media3.exoplayer.dash)
+                implementation(libs.media3.datasource.okhttp)
                 // 安全存储（SecretStore → SecureStore actual）
                 implementation(libs.androidx.security.crypto)
                 // jar 爬虫的宿主依赖：jar 自身不带、宿主必须提供（旧版 12.9 依赖表原样）

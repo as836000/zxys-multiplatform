@@ -30,7 +30,9 @@ compose.desktop {
             configurationFiles.from(project.file("proguard-desktop.pro"))
         }
         // 0.4.3：同旧绿色版 .vbs 的启动参数（jpackage 的 ZXYS.exe / mac 启动器都会带上）
-        jvmArgs += listOf("-Xms64m", "-Xmx1024m", "-Dfile.encoding=UTF-8")
+        jvmArgs += listOf("-Xms64m", "-Xmx1024m", "-Dfile.encoding=UTF-8",
+            // 0.4.9：JVM 原生崩溃日志写到程序目录（写不进去 JVM 自己退到临时目录），下次启动由 CrashLog 读出来弹窗
+            "-XX:ErrorFile=\$APPDIR/hs_err_pid%p.log")
         nativeDistributions {
             // 0.4.3：Windows 改由 CI（windows.yml，windows-latest）createDistributable → 真正的 ZXYS.exe 启动器 + jlink 运行时，
             // 另出 msi；不再在沙箱 Linux 上拼 JRE + .vbs/.bat。macOS：dmg
@@ -43,7 +45,7 @@ compose.desktop {
             modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec")
             // 0.4.8：显示名改「壳」，但 packageName 决定 exe 文件名 / 安装目录 / .app 包名，保持 ASCII（Windows 中文路径问题）
             packageName = "ZXYS"
-            packageVersion = "1.4.8" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.8）
+            packageVersion = "1.4.9" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.9）
             description = "壳 影视播放器"
             vendor = "linas"
             macOS {
@@ -51,7 +53,9 @@ compose.desktop {
                 // 0.4.8：统一图标；Dock / 启动台显示名「壳」（包名仍 ZXYS.app）
                 iconFile.set(project.file("icons/app_icon.icns"))
                 infoPlist {
-                    extraKeysRawXml = "  <key>CFBundleDisplayName</key>\n  <string>壳</string>\n"
+                    extraKeysRawXml = "  <key>CFBundleDisplayName</key>\n  <string>壳</string>\n" +
+                        // 0.4.9：系统原生内核 AVPlayer 走 http（本机代理 127.0.0.1 + 片源 http），要放开 ATS
+                        "  <key>NSAppTransportSecurity</key>\n  <dict>\n    <key>NSAllowsArbitraryLoads</key>\n    <true/>\n    <key>NSAllowsLocalNetworking</key>\n    <true/>\n  </dict>\n"
                 }
             }
             linux { iconFile.set(project.file("icons/app_icon.png")) }
@@ -138,7 +142,7 @@ tasks.register<Jar>("winUberJar") {
     destinationDirectory.set(layout.buildDirectory.dir("win"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     isZip64 = true
-    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.8") }
+    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.9") }
     val svcDir = layout.buildDirectory.dir("win-services")
     // 只要 Windows 的 skiko 原生库（宿主 linux/mac 的那份排除掉）
     fun keep(f: File) = !(f.name.startsWith("skiko-awt-runtime-") && !f.name.contains("windows"))
@@ -190,4 +194,5 @@ tasks.register<JavaExec>("scrollbench") {
     classpath = sourceSets["main"].runtimeClasspath
     args((project.findProperty("benchDir") ?: "bench").toString(), (project.findProperty("mockImg") ?: "img").toString())
     jvmArgs("-Djava.awt.headless=true", "-Xmx1200m")
+    System.getenv("ZX_JFR")?.let { jvmArgs("-XX:StartFlightRecording=filename=$it,settings=profile") }
 }

@@ -77,7 +77,7 @@ fun ZxImage(
                 alignment = alignment,
                 alpha = alpha,
                 // 0.4.4：高质量缩放（桌面 Skia 默认双线性，大图缩小 / 小图放大都发虚）
-                filterQuality = FilterQuality.High,
+                filterQuality = PerfFlags.imageQuality,
                 onError = { failed = true },
                 onSuccess = { failed = false },
             )
@@ -110,7 +110,7 @@ fun HeroImage(
     }
     val ctx = coil3.compose.LocalPlatformContext.current
     val req = remember(url) { coil3.request.ImageRequest.Builder(ctx).data(url).size(coil3.size.Size.ORIGINAL).build() }
-    val painter = coil3.compose.rememberAsyncImagePainter(req, filterQuality = FilterQuality.High)
+    val painter = coil3.compose.rememberAsyncImagePainter(req, filterQuality = PerfFlags.imageQuality)
     val st by painter.state.collectAsState()
     BoxWithConstraints(modifier) {
         val ok = st as? coil3.compose.AsyncImagePainter.State.Success ?: return@BoxWithConstraints

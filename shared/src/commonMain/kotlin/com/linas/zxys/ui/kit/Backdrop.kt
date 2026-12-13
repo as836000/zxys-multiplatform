@@ -49,12 +49,17 @@ private object BackdropCache {
 fun AppBackdrop(level: Int, modifier: Modifier = Modifier) {
     val c = ZxTheme.colors
     Box(modifier.fillMaxSize().background(c.bg)) {
-        if (level <= 0) return@Box
+        if (level <= 0 || !PerfFlags.backdrop) return@Box
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val w = constraints.maxWidth.coerceAtLeast(1)
             val h = constraints.maxHeight.coerceAtLeast(1)
             val portrait = h > w
             val file = if (portrait) "files/bg/film_portrait.webp" else "files/bg/film_landscape.webp"
+            val s = when (level) { 1 -> 0.62f; 3 -> 0.22f; else -> 0.40f }
+            if (PerfFlags.bakeBackdrop) {
+                BakedBackdrop(file, w, h, portrait, s, c.bg)
+                return@BoxWithConstraints
+            }
             // 按 256px 取整当缓存键（安卓按目标尺寸解码），窗口拖动的小抖动不重解
             val wPx = ((w + 255) / 256) * 256
             val hPx = ((h + 255) / 256) * 256
@@ -68,10 +73,9 @@ fun AppBackdrop(level: Int, modifier: Modifier = Modifier) {
                 value = b
             }
             bmp?.let { img ->
-                val painter = remember(img) { BitmapPainter(img, filterQuality = FilterQuality.High) }
+                val painter = remember(img) { BitmapPainter(img, filterQuality = PerfFlags.imageQuality) }
                 Image(painter, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.Center)
             }
-            val s = when (level) { 1 -> 0.62f; 3 -> 0.22f; else -> 0.40f }
             // 上下：顶部导航、底部行文字处略深；中间透出图
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                 0f to c.bg.copy(alpha = (s + 0.16f).coerceAtMost(0.92f)),
@@ -92,7 +96,17 @@ fun AppBackdrop(level: Int, modifier: Modifier = Modifier) {
  * @param left 左侧从透明到不透明的宽度占比；@param bottom 底部淡出高度占比；0.4.4 加 [top] / [right]
  */
 fun Modifier.fadeEdges(enabled: Boolean, left: Float = 0.35f, bottom: Float = 0.3f, top: Float = 0f, right: Float = 0f): Modifier =
-    if (!enabled || (left <= 0f && bottom <= 0f && top <= 0f && right <= 0f)) this else this
+    if (!enabled || !PerfFlags.fade || (left <= 0f && bottom <= 0f && top <= 0f && right <= 0f)) this
+    else if (!PerfFlags.fadeOffscreen) this.drawWithContent {
+        // 0.4.9：CPU（软件）渲染时不开整块离屏层（CI 实测一帧 ~20ms），改成往页面底色压渐变，样子接近
+        drawContent()
+        val bg = PerfFlags.scrim
+        if (left > 0f) drawRect(Brush.horizontalGradient(0f to bg, left to Color.Transparent))
+        if (right > 0f) drawRect(Brush.horizontalGradient((1f - right) to Color.Transparent, 1f to bg))
+        if (top > 0f) drawRect(Brush.verticalGradient(0f to bg, top to Color.Transparent))
+        if (bottom > 0f) drawRect(Brush.verticalGradient((1f - bottom) to Color.Transparent, 1f to bg))
+    }
+    else this
         .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
         .drawWithContent {
             drawContent()
@@ -101,3 +115,62 @@ fun Modifier.fadeEdges(enabled: Boolean, left: Float = 0.35f, bottom: Float = 0.
             if (top > 0f) drawRect(Brush.verticalGradient(0f to Color.Transparent, top to Color.Black), blendMode = BlendMode.DstIn)
             if (bottom > 0f) drawRect(Brush.verticalGradient((1f - bottom) to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
         }
+
+/**
+ * 0.4.9（桌面）：背景图「烤」成一张正好窗口像素大小的位图（Crop 缩放 + 两层暗罩一次画好），之后每帧 1:1 贴图、不缩放。
+ * 原因（CI 实测）：Windows 0.4.7 起默认 CPU（软件）渲染，CPU 渲染每帧整窗重画；0.4.8 的整窗背景每帧按三次插值放大
+ * + 两层整窗渐变，占了首页一帧的大半。窗口大小变了 120ms 后重烤，期间先拉伸旧图顶着。
+ */
+private object BakedCache { var key = ""; var img: ImageBitmap? = null }
+
+@OptIn(ExperimentalResourceApi::class)
+@Composable
+private fun BakedBackdrop(file: String, w: Int, h: Int, portrait: Boolean, s: Float, bg: Color) {
+    val key = "$file@${w}x$h@$s@${bg.value}"
+    val img by produceState(BakedCache.img, key) {
+        if (BakedCache.key == key && BakedCache.img != null) { value = BakedCache.img; return@produceState }
+        kotlinx.coroutines.delay(120)
+        val b = withContext(Dispatchers.Default) {
+            try {
+                val src = BackdropCache.get(file) ?: decodeBackdrop(Res.readBytes(file), w, h)?.also { BackdropCache.put(file, it) }
+                src?.let { bake(it, w, h, portrait, s, bg) }
+            } catch (_: Throwable) { null }
+        }
+        if (b != null) { BakedCache.key = key; BakedCache.img = b }
+        value = b ?: value
+    }
+    val im = img ?: return
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+        if (im.width == size.width.toInt() && im.height == size.height.toInt()) drawImage(im, filterQuality = FilterQuality.None)
+        else drawImage(im, dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt()), filterQuality = FilterQuality.Low)
+    }
+}
+
+private fun bake(src: ImageBitmap, w: Int, h: Int, portrait: Boolean, s: Float, bg: Color): ImageBitmap {
+    val out = ImageBitmap(w, h)
+    val canvas = androidx.compose.ui.graphics.Canvas(out)
+    val scope = androidx.compose.ui.graphics.drawscope.CanvasDrawScope()
+    val sz = androidx.compose.ui.geometry.Size(w.toFloat(), h.toFloat())
+    scope.draw(androidx.compose.ui.unit.Density(1f), androidx.compose.ui.unit.LayoutDirection.Ltr, canvas, sz) {
+        drawRect(bg)
+        // Crop：等比放大到盖住窗口，居中裁
+        val k = kotlin.math.max(w.toFloat() / src.width, h.toFloat() / src.height)
+        val cw = (w / k).toInt().coerceIn(1, src.width)
+        val ch = (h / k).toInt().coerceIn(1, src.height)
+        drawImage(
+            src,
+            srcOffset = androidx.compose.ui.unit.IntOffset((src.width - cw) / 2, (src.height - ch) / 2),
+            srcSize = androidx.compose.ui.unit.IntSize(cw, ch),
+            dstSize = androidx.compose.ui.unit.IntSize(w, h),
+            filterQuality = FilterQuality.High,
+        )
+        drawRect(Brush.verticalGradient(
+            0f to bg.copy(alpha = (s + 0.16f).coerceAtMost(0.92f)),
+            0.35f to bg.copy(alpha = s),
+            0.7f to bg.copy(alpha = s + 0.06f),
+            1f to bg.copy(alpha = (s + 0.22f).coerceAtMost(0.95f)),
+        ))
+        if (!portrait) drawRect(Brush.horizontalGradient(0f to bg.copy(alpha = 0.30f), 0.55f to Color.Transparent))
+    }
+    return out
+}

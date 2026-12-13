@@ -35,6 +35,10 @@ object ZxysAndroid {
         JarEngine.init(app)
         // 2b：直播用 LIVE 档 VLC；扫码推送导入的局域网小服务。
         com.linas.zxys.platform.PlayerEngines.factory = { live -> VlcPlayerEngine(if (live) VlcProfile.LIVE else VlcProfile.VOD) }
+        // 0.4.9：默认内核 = 系统原生 ExoPlayer（Media3）；libVLC 留作备用（出错 / 超时自动换，播放页可手动切）
+        com.linas.zxys.platform.NativePlayers.factory = { live -> ExoPlayerEngine(live) }
+        com.linas.zxys.platform.NativePlayers.nativeName = "ExoPlayer"
+        com.linas.zxys.platform.NativePlayers.backupName = "libVLC"
         com.linas.zxys.platform.ScanPush.start = { onText -> com.linas.zxys.platform.startScanPushServer(onText) }
         // 4期：设备名（投屏列表）、截图存相册
         com.linas.zxys.platform.DeviceInfo.name = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)

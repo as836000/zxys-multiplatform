@@ -10,14 +10,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.4.8"
-    const val VERSION_CODE = 21
+    const val VERSION_NAME = "0.4.9"
+    const val VERSION_CODE = 22
 }
 
 /** 播放器工厂：live=true 用直播档（安卓 VlcProfile.LIVE）。没注入就用 [createPlayerEngine]。 */
 object PlayerEngines {
     var factory: ((live: Boolean) -> PlayerEngine)? = null
-    fun create(live: Boolean): PlayerEngine = factory?.invoke(live) ?: createPlayerEngine()
+    /** 备用内核（原来的 VLC / MPV）。 */
+    fun createBackup(live: Boolean): PlayerEngine = factory?.invoke(live) ?: createPlayerEngine()
+    /** 0.4.9：平台有系统原生播放器就给双内核（默认系统原生，出错 / 超时自动换备用）；没有就是备用。 */
+    fun create(live: Boolean): PlayerEngine {
+        val nf = NativePlayers.factory ?: return createBackup(live)
+        return SwitchingPlayerEngine(live, nf, { createBackup(it) }, NativePlayers.preferred)
+    }
 }
 
 /** 手机手势用的亮度/音量（0..1）与播放时常亮。 */
@@ -66,9 +72,11 @@ object DeviceInfo {
     var name: String = ""
 }
 
-/** 4期：电视工具箱选本地 APK（安卓系统文件选择器 / 桌面文件对话框；iOS 不注入 → 只能一键装 ZXYS 或从链接装）。 */
+/** 4期 / 0.4.9：电视工具箱「安装本机 APK」（安卓系统文件选择器 / iOS 文件 App 选择器 / 桌面文件对话框 + 拖进窗口）。 */
 object FilePicker {
     var pickApk: (suspend () -> com.linas.zxys.adb.ApkSource?)? = null
+    /** 0.4.9：桌面把 .apk / .zip 拖进窗口 → 工具箱页登记的接收者（不在工具箱页时为 null，拖进来不处理）。 */
+    var onDropped: ((suspend () -> com.linas.zxys.adb.ApkSource?) -> Unit)? = null
 }
 
 /** 4期：存截图，返回给用户看的保存位置（安卓 相册/Pictures/ZXYS，桌面 图片/ZXYS）；不注入时存到 app 数据目录。 */

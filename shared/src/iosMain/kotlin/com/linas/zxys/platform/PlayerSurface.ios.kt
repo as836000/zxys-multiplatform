@@ -41,7 +41,20 @@ internal fun nativeInteropDensity(): Density {
  */
 @OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 @Composable
-actual fun PlayerSurface(engine: PlayerEngine, modifier: Modifier) {
+actual fun PlatformPlayerSurface(engine: PlayerEngine, modifier: Modifier) {
+    // 0.4.9：系统原生 AVPlayer（AVPlayerLayer 宿主视图），同样还原真实屏幕密度
+    if (engine is com.linas.zxys.engine.AvPlayerEngine) {
+        Box(modifier.background(Color.Black)) {
+            CompositionLocalProvider(LocalDensity provides nativeInteropDensity()) {
+                UIKitView(
+                    factory = { engine.view() },
+                    modifier = Modifier.matchParentSize(),
+                    properties = UIKitInteropProperties(isInteractive = false, isNativeAccessibilityEnabled = false)
+                )
+            }
+        }
+        return
+    }
     val mpv = engine as? MpvPlayerEngine
     if (mpv == null) {
         Box(modifier.background(Color.Black))

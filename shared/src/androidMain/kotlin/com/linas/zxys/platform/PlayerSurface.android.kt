@@ -14,7 +14,17 @@ import org.videolan.libvlc.util.VLCVideoLayout
  * 引擎侧（VlcPlayerEngine / VlcEngine）在 layout 还没进窗口时会先排队，进了窗口再起播。
  */
 @Composable
-actual fun PlayerSurface(engine: PlayerEngine, modifier: Modifier) {
+actual fun PlatformPlayerSurface(engine: PlayerEngine, modifier: Modifier) {
+    // 0.4.9：系统原生内核（ExoPlayer）用自己的 SurfaceView 画面
+    if (engine is com.linas.zxys.engine.ExoPlayerEngine) {
+        AndroidView(
+            factory = { ctx -> com.linas.zxys.engine.ExoVideoLayout(ctx) },
+            modifier = modifier,
+            onRelease = { engine.attachSurface(null) },
+            update = { engine.attachSurface(it) }
+        )
+        return
+    }
     AndroidView(
         factory = { ctx -> VLCVideoLayout(ctx) },
         modifier = modifier,

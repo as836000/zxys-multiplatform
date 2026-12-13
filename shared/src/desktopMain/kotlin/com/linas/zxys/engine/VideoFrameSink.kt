@@ -112,6 +112,28 @@ class VideoFrameSink {
         }
     }
 
+    /**
+     * 0.4.9：系统原生内核（Media Foundation / AVPlayer 帧服务）推帧：[fill] 往后备数组里写 BGRA（行宽 w*4），
+     * 之后同 vlcj 路径（三缓冲、界面线程来不及就丢帧）。
+     */
+    fun pushFrame(gen: Int, w: Int, h: Int, fill: (ByteArray) -> Unit) {
+        if (gen != generation || w <= 0 || h <= 0) return
+        synchronized(lock) {
+            val n = w * h * 4
+            if (width != w || height != h || back.size != n) {
+                width = w; height = h
+                back = ByteArray(n); ready = ByteArray(n); front = ByteArray(n)
+                hasNew = false
+            }
+            fill(back)
+            val t = ready; ready = back; back = t
+            readyW = w; readyH = h
+            hasNew = true
+        }
+        counter.incrementAndGet()
+        if (posted.compareAndSet(false, true)) SwingUtilities.invokeLater { publish(gen) }
+    }
+
     private fun publish(gen: Int) {
         posted.set(false)
         if (gen != generation) return

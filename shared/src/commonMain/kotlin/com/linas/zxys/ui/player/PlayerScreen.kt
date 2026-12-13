@@ -62,7 +62,7 @@ import kotlin.math.abs
 /** 截图测试注入的假引擎（非空时不起播，画面区画影片图）。 */
 val LocalPreviewEngine = androidx.compose.runtime.staticCompositionLocalOf<com.linas.zxys.platform.PlayerEngine?> { null }
 
-private enum class Panel { Episodes, Lines, Speed, Scale, Channels }
+private enum class Panel { Episodes, Lines, Speed, Scale, Channels, Kernel }
 
 private val RATES = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
 
@@ -250,6 +250,9 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
                     }
                     Panel.Speed -> ListPanel("倍速", "", RATES.map { formatSpeed(it) }, RATES.indexOf(ctl.speed), tv) { i -> ctl.changeSpeed(RATES[i]); panel = null }
                     Panel.Scale -> ListPanel("画面", "", VideoScale.entries.map { it.label }, ctl.scale.ordinal, tv) { i -> ctl.changeScale(VideoScale.entries[i]); panel = null }
+                    Panel.Kernel -> ListPanel("播放内核", "系统原生播不了会自动换备用；默认内核在「设置」里改", com.linas.zxys.platform.PlayerKernel.entries.map { it.label }, ctl.kernel.ordinal, tv) { i ->
+                        ctl.changeKernel(com.linas.zxys.platform.PlayerKernel.entries[i]); panel = null
+                    }
                     Panel.Channels -> ChannelDrawer(ctl, tv, onPick = { panel = null })
                     null -> {}
                 }
@@ -365,12 +368,14 @@ private fun ControlsOverlay(
                     QuickPill(Icons.Outlined.Route, "线路", ctl.currentLineName.ifBlank { "—" }, tv) { if (ctl.lines.size > 1) onPanel(Panel.Lines) else app.toast("这部片只有一条线路") }
                     QuickPill(Icons.Outlined.Speed, "倍速", formatSpeed(ctl.speed), tv) { onPanel(Panel.Speed) }
                     QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
+                    if (ctl.hasKernels) QuickPill(Icons.Outlined.Tune, "内核", ctl.kernel.label, tv) { onPanel(Panel.Kernel) }
                     QuickPill(Icons.Outlined.Shield, "去广告", if (ctl.adFilterOn) "已开" else "已关", tv, highlight = ctl.adFilterOn) { ctl.toggleAdFilter(); onPoke() }
                 } else {
                     QuickPill(Icons.Outlined.FormatListBulleted, "台单", "${ctl.curCh + 1} / ${ctl.channels.size}", tv, pillFocus) { onPanel(Panel.Channels) }
                     val n = ctl.currentChannel?.lines?.size ?: 0
                     QuickPill(Icons.Outlined.Route, "线路", if (n > 0) "${ctl.lineIdx + 1} / $n" else "—", tv) { if (n > 1) ctl.selectLiveLine((ctl.lineIdx + 1) % n) }
                     QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
+                    if (ctl.hasKernels) QuickPill(Icons.Outlined.Tune, "内核", ctl.kernel.label, tv) { onPanel(Panel.Kernel) }
                     var fav by remember(ctl.curCh, ctl.lineIdx) { mutableStateOf(ctl.isLiveFav()) }
                     QuickPill(if (fav) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, "收藏", if (fav) "已收藏" else "", tv, highlight = fav) {
                         fav = ctl.toggleLiveFav(); app.toast(if (fav) "已收藏" else "已取消收藏")

@@ -165,7 +165,7 @@ fun TvHome() {
 
     Box(Modifier.fillMaxSize()) {
         // ---- 背景大图：随焦点淡入淡出，右侧铺满，左/下渐暗 ----
-        Crossfade(targetState = hero?.pic.orEmpty(), animationSpec = tween(450), label = "heroBg") { pic ->
+        Crossfade(targetState = hero?.pic.orEmpty(), animationSpec = if (com.linas.zxys.ui.kit.PerfFlags.animations) tween(450) else androidx.compose.animation.core.snap(), label = "heroBg") { pic ->
             Box(Modifier.fillMaxSize()) {
                 if (pic.isNotBlank()) HeroImage(
                     pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight(0.78f),

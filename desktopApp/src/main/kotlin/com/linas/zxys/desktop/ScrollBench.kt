@@ -17,6 +17,7 @@ import com.linas.zxys.ui.AppModel
 import com.linas.zxys.ui.kit.LocalImageOverride
 import com.linas.zxys.ui.kit.ScrollTuning
 import com.linas.zxys.ui.kit.Toaster
+import com.linas.zxys.ui.kit.applySpec
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -115,6 +116,15 @@ fun main(args: Array<String>) {
 
     // 预热 JIT 一轮（不计）
     bench("warmup", true, 220)
+    System.getenv("ZX_PROFILE_ONLY")?.let { cfgs ->
+        // 0.4.9：逐项关掉量代价（; 分隔多组，每组是 PerfFlags.applySpec 的写法）
+        for (cfg in cfgs.split(';')) {
+            com.linas.zxys.ui.kit.PerfFlags.applySpec(cfg)
+            bench("perf[" + cfg.ifBlank { "default" } + "]", com.linas.zxys.ui.kit.ScrollTuning.rowWheelEnabled, 220)
+        }
+        File(out, "bench.txt").writeText(report.toString())
+        server.stop(0); kotlin.system.exitProcess(0)
+    }
     bench("0.4.7_behaviour", rowWheel = false, heroDelay = 0)
     bench("0.4.8", rowWheel = true, heroDelay = 220)
     bench("0.4.7_behaviour_2", rowWheel = false, heroDelay = 0)

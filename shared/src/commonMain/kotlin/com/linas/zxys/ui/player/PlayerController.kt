@@ -360,6 +360,14 @@ class PlayerController(
                 playing = false
                 if (isVod) onVodEnded() else autoLiveFallback()
             }
+            is PlayerEvent.KernelSwitched -> {
+                // 换内核 = 同一地址从同一进度重播：换线 / 死流计时从现在重新算
+                val now = nowMs()
+                liveWatchStart = now; lastAdvanceMs = now; lastPosChangeMs = now; lastStallFireMs = now
+                playing = false
+                kernel = dual?.kernel?.value ?: kernel
+                if (ev.auto) showHint("系统播放器播不了，已换${ev.kernel}内核", 3000)
+            }
             is PlayerEvent.Guard -> when (ev.action) {
                 // 点播起播判死（35s 无 Playing 且 20s 无动静 / 硬顶 75s）→ 兜底链
                 "START_FAILED" -> if (isVod && !vodSwitching && !vodDead) scope.launch { tryAltSource() }
@@ -666,6 +674,18 @@ class PlayerController(
         speed = v
         engine.setSpeed(v)
         stores.savePlaySpeed(v)
+    }
+
+    // ---------------- 0.4.9 播放内核 ----------------
+    private val dual = engine as? com.linas.zxys.platform.SwitchingPlayerEngine
+    val hasKernels: Boolean get() = dual != null
+    var kernel by mutableStateOf(dual?.kernel?.value ?: com.linas.zxys.platform.PlayerKernel.Backup)
+
+    fun changeKernel(k: com.linas.zxys.platform.PlayerKernel) {
+        val d = dual ?: return
+        if (k == d.kernel.value) return
+        showHint("正在切换到${k.label}内核…", 3000)
+        d.selectKernel(k)
     }
 
     fun changeScale(s: VideoScale) {

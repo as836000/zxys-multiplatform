@@ -7,6 +7,7 @@ import androidx.compose.ui.awt.ComposeWindow
 import com.linas.zxys.data.Stores
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.ui.kit.ScrollTuning
+import com.linas.zxys.ui.kit.applySpec
 import kotlinx.coroutines.delay
 import java.awt.EventQueue
 import java.awt.event.InputEvent
@@ -28,11 +29,17 @@ import kotlin.concurrent.thread
 internal object ScrollSmoke {
     val enabled = System.getenv("ZXYS_SMOKE_SCROLL") == "1"
     private val old = System.getenv("ZXYS_SMOKE_SCROLL_OLD") == "1"
+    /** 0.4.9：逐项开关（PerfFlags.applySpec 写法），量每一项在真窗口上的代价。 */
+    private val perf = System.getenv("ZXYS_PERF").orEmpty()
+    private var startProbe: EdtProbe? = null
 
     /** 窗口出来前：起假接口、写入片源。 */
     fun prepare(log: (String) -> Unit) {
         if (!enabled) return
         if (old) { ScrollTuning.rowWheelEnabled = false; ScrollTuning.heroDelayMs = 0 }
+        com.linas.zxys.ui.kit.PerfFlags.applySpec(perf)
+        if (old) ScrollTuning.rowWheelEnabled = false
+        startProbe = EdtProbe("startup")
         val posters = (0 until 8).map { i ->
             val img = BufferedImage(400, 600, BufferedImage.TYPE_INT_RGB)
             val g = img.createGraphics()
@@ -82,6 +89,8 @@ internal object ScrollSmoke {
         if (!enabled) return
         LaunchedEffect(Unit) {
             delay(9000) // 等首页 + 海报加载
+            startProbe?.finish(log, "startup9s")
+            val api = runCatching { window.renderApi.toString() }.getOrDefault("?")
             val root = window.contentPane
             val w = root.width; val h = root.height
             // TV 版式（宽窗）首页：下方「继续观看 / 热门推荐」行；没有继续观看时热门推荐是第一行，在窗口下部约 78% 高处
@@ -93,6 +102,7 @@ internal object ScrollSmoke {
             post(MouseEvent(c0, MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, p.x, p.y, 0, false))
             delay(1500)
             ScrollTuning.heroSwaps = 0
+            val probe = EdtProbe("scroll")
             val intervals = ArrayList<Double>()
             var last = withFrameNanos { it }
             val start = System.nanoTime()
@@ -112,10 +122,11 @@ internal object ScrollSmoke {
                 intervals += (now - last) / 1e6
                 last = now
             }
+            probe.finish(log, "scroll[$api|${perf.ifBlank { "default" }}]")
             val s = intervals.sorted()
             val line = String.format(
-                "SCROLL_BENCH mode=%s frames=%d mean=%.1fms p50=%.1f p95=%.1f p99=%.1f max=%.1f over25ms=%d over50ms=%d heroSwaps=%d events=%d",
-                if (old) "0.4.7" else "0.4.8", s.size, s.average(), s[s.size / 2], s[(s.size * 95) / 100], s[(s.size * 99) / 100], s.last(),
+                "SCROLL_BENCH api=$api perf=${perf.ifBlank { "default" }} bake=${com.linas.zxys.ui.kit.PerfFlags.bakeBackdrop} q=${com.linas.zxys.ui.kit.PerfFlags.imageQuality} mode=%s frames=%d mean=%.1fms p50=%.1f p95=%.1f p99=%.1f max=%.1f over25ms=%d over50ms=%d heroSwaps=%d events=%d",
+                if (old) "0.4.7" else "0.4.9", s.size, s.average(), s[s.size / 2], s[(s.size * 95) / 100], s[(s.size * 99) / 100], s.last(),
                 s.count { it > 25 }, s.count { it > 50 }, ScrollTuning.heroSwaps, sent
             )
             log(line)

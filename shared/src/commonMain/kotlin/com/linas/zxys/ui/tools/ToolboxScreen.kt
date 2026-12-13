@@ -181,7 +181,18 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     var step by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
     var reinstall by remember(d.key) { mutableStateOf(false) }
-    var url by remember { mutableStateOf("") }
+    var localApk by remember { mutableStateOf<ApkSource?>(null) }
+    val pickScope = rememberCoroutineScope()
+    // 拖进来的文件（桌面）
+    DisposableEffect(Unit) {
+        FilePicker.onDropped = { load ->
+            pickScope.launch {
+                val apk = try { load() } catch (e: CancellationException) { throw e } catch (e: Throwable) { app.toast(if (e is com.linas.zxys.adb.AdbException) e.message ?: "读不了这个文件" else "读不了这个文件：${e.message ?: ""}"); null }
+                if (apk != null) { localApk = apk; info = ""; step = "" }
+            }
+        }
+        onDispose { FilePicker.onDropped = null }
+    }
     var text by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<String>>(emptyList()) }
     var armed by remember { mutableStateOf("") }
@@ -260,33 +271,35 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                 installApk(cn, apk, "壳 ${rel.version}（${rel.abi ?: "通用包"}）")
             }
         })
+        // 0.4.9：「安装本机 APK」（替换原来的「从链接装」）：系统文件选择器 / 文件对话框选 .apk（或含 apk 的 .zip），
+        // 先显示文件名和大小，点「安装」再走同一条 WiFi ADB 快速推送 + 分步状态
         FilePicker.pickApk?.let { pick ->
-            ZxButton("选择 APK 安装", Icons.Outlined.FolderOpen, primary = false, onClick = {
-                act("安装") { cn ->
-                    info = ""
-                    val apk = pick() ?: return@act "没选文件"
-                    installApk(cn, apk)
+            ZxButton("安装本机 APK", Icons.Outlined.FolderOpen, primary = false, onClick = {
+                pickScope.launch {
+                    val apk = try { pick() } catch (e: CancellationException) { throw e } catch (e: Throwable) { app.toast(if (e is com.linas.zxys.adb.AdbException) e.message ?: "读不了这个文件" else "读不了这个文件：${e.message ?: ""}"); null }
+                    if (apk == null) return@launch
+                    if (!apk.name.endsWith(".apk", true)) { app.toast("请选 .apk 文件（或里面带 apk 的 .zip）"); return@launch }
+                    localApk = apk
+                    info = ""; step = ""
                 }
             })
         }
     }
-    Spacer(Modifier.height(10.dp))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        val act2: () -> Unit = act2@{
-            val u = url.trim()
-            if (!u.startsWith("http")) { app.toast("请输入 http(s) 链接"); return@act2 }
-            act("安装") { cn ->
-                info = ""
-                step = "正在下载…"
-                val meter = com.linas.zxys.adb.SpeedMeter()
-                val apk = TvToolbox.download(u, u.substringAfterLast('/').ifBlank { "app.apk" }) { s, t ->
-                    step = listOf("正在下载", pct(s, t), InstallText.speed(meter.add(com.linas.zxys.data.nowMs(), s))).filter { it.isNotBlank() }.joinToString(" · ")
+    // 0.4.9：电脑上也可以把 APK 直接拖到工具箱里（见 FilePicker.dropApk）
+    val la = localApk
+    if (la != null) {
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("将安装：${la.name}（${InstallText.mb(la.size)}）", color = c.text, fontSize = if (tv) 18.sp else 14.sp, modifier = Modifier.weight(1f))
+            ZxButton("安装", Icons.Outlined.SystemUpdateAlt, primary = true, onClick = {
+                localApk = null
+                act("安装") { cn ->
+                    info = ""
+                    installApk(cn, la)
                 }
-                installApk(cn, apk)
-            }
+            })
+            ZxButton("取消", primary = false, onClick = { localApk = null })
         }
-        GlassField(url, { url = it }, "APK / zip 下载链接", Modifier.weight(1f), onDone = act2)
-        ZxButton("从链接装", primary = false, onClick = act2)
     }
     if (info.isNotBlank()) Text(info, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 8.dp))
     if (step.isNotBlank()) Text(step, color = c.accent, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))

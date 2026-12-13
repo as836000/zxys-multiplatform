@@ -3,6 +3,7 @@ package com.linas.zxys.ui.kit
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -62,7 +63,7 @@ fun Modifier.zxFocusable(
             else -> 1f
         },
         // 约 180ms 落定、轻微回弹
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow * 2.4f),
+        animationSpec = if (PerfFlags.animations) spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow * 2.4f) else snap(),
         label = "zxFocusScale",
     )
     val outline = ZxTheme.prefs.focusOutline
@@ -70,7 +71,7 @@ fun Modifier.zxFocusable(
         .zIndex(if (lit) 2f else 0f)
         .graphicsLayer { scaleX = scale; scaleY = scale }
         .then(
-            if (lit && glow) Modifier
+            if (lit && glow && PerfFlags.shadows) Modifier
                 .shadow(30.dp, shape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
                 .shadow(22.dp, shape, clip = false, ambientColor = Color.White.copy(alpha = 0.55f), spotColor = Color.White.copy(alpha = 0.55f))
             else Modifier

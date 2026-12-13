@@ -16,10 +16,14 @@ import androidx.compose.ui.graphics.asComposeCanvas
 import androidx.compose.ui.graphics.asSkiaBitmap
 import okio.Path.Companion.toPath
 import androidx.compose.ui.window.Window
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.linas.zxys.App
+import com.linas.zxys.ui.kit.applySpec
 import com.linas.zxys.platform.BackBridge
 import com.linas.zxys.platform.DeviceControls
 import com.linas.zxys.platform.ZxysDesktop
@@ -40,11 +44,12 @@ private fun smoke(line: String) {
 }
 
 /**
- * 0.4.7：Windows 默认用 Skiko 软件渲染（同「ZXYS-软件渲染.bat」）。用户实测 0.4.6 用软件渲染画面明显更好；
- * GPU（Direct3D / OpenGL 回退）路径在部分显卡 / 驱动上（老 Intel 核显、Boot Camp 驱动、驱动强制 FXAA/抗锯齿）
- * 会把每帧上传成纹理再由驱动合成，画面发糊 / 有伪影。视频帧本来就是 CPU 拷贝出来的位图，软件渲染不多一次上传。
- * 用户或 .bat 显式设了 SKIKO_RENDER_API / -Dskiko.renderApi 时尊重用户（「ZXYS-硬件加速.bat」= DIRECT3D）。
- * macOS 不动（Metal）。
+ * 0.4.9：Windows 默认改回显卡渲染（OpenGL），显卡起不来时 Skiko 自动按 OpenGL → Direct3D → 软件 往下退。
+ * 0.4.7 改成默认软件渲染（CPU 光栅）后，CPU 每帧要把整窗重画一遍；0.4.8 的整窗背景图（每帧三次插值放大）+ 剧照淡出层
+ * 在 CPU 上一帧要几百毫秒（CI Windows 首页横滑 0.4.8 每帧 ~820ms，同一页 Mac Metal 33ms）→ 用户说的「卡成狗」。
+ * 选 OpenGL 不选 Direct3D：0.4.7 CI 量过 OpenGL 画面与 CPU 参考逐像素一致、视频 99% 帧画出；Direct3D 有约半像素采样偏移、只画出 80%。
+ * 用户或 .bat 显式设了 SKIKO_RENDER_API / -Dskiko.renderApi 时尊重用户（「ZXYS-软件渲染.bat」= SOFTWARE，「ZXYS-硬件加速.bat」= DIRECT3D）。
+ * 实际用上的渲染方式窗口出来后再读（window.renderApi）；落到软件渲染时图片缩放降到双线性（见 [applyActualRenderApi]）。macOS 不动（Metal）。
  */
 internal fun chooseRenderApi(): String {
     val env = System.getenv("SKIKO_RENDER_API")?.trim().orEmpty()
@@ -52,10 +57,22 @@ internal fun chooseRenderApi(): String {
     if (env.isNotEmpty() || prop.isNotEmpty()) return "user:" + prop.ifEmpty { env }
     val os = System.getProperty("os.name").orEmpty().lowercase()
     if (os.contains("win")) {
-        System.setProperty("skiko.renderApi", "SOFTWARE")
-        return "default:SOFTWARE"
+        System.setProperty("skiko.renderApi", "OPENGL")
+        return "default:OPENGL"
     }
     return "default:platform"
+}
+
+/** 0.4.9：窗口出来后看实际渲染方式；CPU（软件）渲染时把图片缩放从三次插值降到双线性（CPU 上三次插值每帧整窗重算最贵）。 */
+internal fun applyActualRenderApi(api: String) {
+    if (api.startsWith("SOFTWARE")) {
+        com.linas.zxys.ui.kit.PerfFlags.defaultImageQuality = androidx.compose.ui.graphics.FilterQuality.Low
+        com.linas.zxys.ui.kit.PerfFlags.imageQuality = androidx.compose.ui.graphics.FilterQuality.Low
+        com.linas.zxys.ui.kit.PerfFlags.defaultFadeOffscreen = false
+        com.linas.zxys.ui.kit.PerfFlags.fadeOffscreen = false
+    }
+    // 冒烟：逐项开关在默认值定好后再套一次
+    System.getenv("ZXYS_PERF")?.takeIf { it.isNotBlank() }?.let { com.linas.zxys.ui.kit.PerfFlags.applySpec(it) }
 }
 
 fun main() {
@@ -73,6 +90,9 @@ private fun zxysMain() = application {
     com.linas.zxys.data.installCrashHandler()
     // 3期：vlcj 播放器工厂、扫码推送、播放器音量
     ZxysDesktop.init()
+    // 0.4.9：桌面也记「会话还活着」，上次没正常退出（原生崩溃 / 被杀）下次启动能弹出来（带 hs_err 日志）
+    runCatching { com.linas.zxys.data.CrashLog.onAppStart(); com.linas.zxys.data.CrashLog.sessionForeground() }
+    Runtime.getRuntime().addShutdownHook(Thread { runCatching { com.linas.zxys.data.CrashLog.sessionBackground() } })
     // 0.4.8：CI 横向行滚动帧时冒烟（只在 ZXYS_SMOKE_SCROLL=1 时）
     ScrollSmoke.prepare(::smoke)
     val state = rememberWindowState(
@@ -100,7 +120,7 @@ private fun zxysMain() = application {
         }.getOrNull()
     }
     Window(
-        onCloseRequest = ::exitApplication,
+        onCloseRequest = { runCatching { com.linas.zxys.data.CrashLog.sessionBackground() }; exitApplication() },
         title = "壳",
         // 0.4.8：窗口 / 任务栏图标（统一图标）
         icon = appIcon,
@@ -113,6 +133,13 @@ private fun zxysMain() = application {
             } else false
         },
     ) {
+        // 0.4.9：实际渲染方式（Skiko 可能已从 OpenGL 自动退到 Direct3D / 软件）
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            val actual = runCatching { window.renderApi.toString() }.getOrDefault("?")
+            applyActualRenderApi(actual)
+            smoke("RENDER_API_ACTUAL $actual")
+            com.linas.zxys.data.CrashLog.trail("渲染 $actual")
+        }
         // 0.4.2：鼠标侧键「后退」（Windows XButton1 / Mac 第 4 键 = AWT button 4）= 返回
         DisposableEffect(Unit) {
             val listener = AWTEventListener { e ->
@@ -134,11 +161,36 @@ private fun zxysMain() = application {
                 smoke("WINDOW_OK vlc=${com.linas.zxys.engine.VlcjRuntime.bundledDirs().joinToString()}")
                 // 0.4.5：ZXYS_SMOKE_PLAY=1 → 真导入一个直播台单 + 一个采集接口，再用打包好的 VLC 播第一个台 12 秒，记帧数 / 缓冲 / 比例，存一帧画面
                 if (System.getenv("ZXYS_SMOKE_PLAY") == "1") runCatching { smokePlay(::smoke) }.onFailure { smoke("PLAY_EXCEPTION $it") }
+                // 0.4.9：系统原生内核冒烟（Media Foundation / AVPlayer）：直接用原生内核 + 双内核（看会不会自动换备用）
+                if (System.getenv("ZXYS_SMOKE_NATIVE") == "1") runCatching { nativeSmoke(::smoke) }.onFailure { smoke("NATIVE_EXCEPTION $it") }
                 if (System.getenv("ZXYS_SMOKE_EXIT") == "1") { kotlinx.coroutines.delay(3000); exitApplication() }
             }
         }
         ScrollSmoke.Driver(window, ::smoke) { exitApplication() }
-        App(isTv = false)
+        // 0.4.9：把 .apk / .zip 拖进窗口 → 工具箱页「安装本机 APK」（不在工具箱页时不处理）
+        val dropTarget = androidx.compose.runtime.remember {
+            object : androidx.compose.ui.draganddrop.DragAndDropTarget {
+                @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+                override fun onDrop(event: androidx.compose.ui.draganddrop.DragAndDropEvent): Boolean {
+                    val cb = com.linas.zxys.platform.FilePicker.onDropped ?: return false
+                    val t = runCatching { event.awtTransferable }.getOrNull() ?: return false
+                    if (!t.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor)) return false
+                    val files = runCatching { t.getTransferData(java.awt.datatransfer.DataFlavor.javaFileListFlavor) as List<*> }.getOrNull() ?: return false
+                    val f = files.filterIsInstance<java.io.File>().firstOrNull { it.name.endsWith(".apk", true) || it.name.endsWith(".zip", true) } ?: return false
+                    cb {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.linas.zxys.adb.TvToolbox.fromFile(f.absolutePath.toPath()) }
+                    }
+                    return true
+                }
+            }
+        }
+        @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().dragAndDropTarget(
+            shouldStartDragAndDrop = { com.linas.zxys.platform.FilePicker.onDropped != null },
+            target = dropTarget,
+        )) {
+            App(isTv = false)
+        }
     }
 }
 
@@ -304,5 +356,50 @@ private fun RenderSmoke(window: androidx.compose.ui.awt.ComposeWindow, log: (Str
         eng.release()
         kotlinx.coroutines.delay(500)
         exit()
+    }
+}
+
+
+/** 0.4.9 CI：系统原生内核冒烟。每个测试地址：① 只用系统原生内核播 15 秒；② 用播放页同款双内核播 15 秒（原生不行会自动换备用）。 */
+private suspend fun nativeSmoke(log: (String) -> Unit) {
+    log("NATIVE_LIB ${if (com.linas.zxys.engine.ZxNative.get() != null) "loaded" else "missing: " + com.linas.zxys.engine.ZxNative.loadError} factory=${com.linas.zxys.platform.NativePlayers.factory != null}")
+    val urls = (System.getenv("ZXYS_SMOKE_NATIVE_URLS") ?: (
+        "hls|https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8;" +
+        "mp4|https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4;" +
+        "flv|http://127.0.0.1:9/sample.flv"
+    )).split(';').mapNotNull { it.split('|').takeIf { p -> p.size == 2 } }
+    for ((tag, url) in urls) {
+        if (tag != "flv" && com.linas.zxys.engine.ZxNative.get() != null) {
+            val e = com.linas.zxys.engine.DesktopNativePlayerEngine(false)
+            val t0 = System.currentTimeMillis()
+            var first = -1L; var err = ""
+            val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                e.events.collect { ev -> if (ev is com.linas.zxys.platform.PlayerEvent.Error) err = ev.detail }
+            }
+            e.play(com.linas.zxys.platform.PlayRequest(url = url, vod = true, adFilter = false))
+            for (i in 0 until 30) {
+                kotlinx.coroutines.delay(500)
+                if (first < 0 && e.hasStarted) first = System.currentTimeMillis() - t0
+                if (err.isNotBlank()) break
+            }
+            log("NATIVE_ONLY[$tag] firstFrameMs=${if (first < 0) "none" else first} frames=${e.frames.frameCount} img=${e.frames.image?.width}x${e.frames.image?.height} pos=${e.positionMs} dur=${e.durationMs} info=${e.info} err=${err.ifBlank { "-" }}")
+            job.cancel()
+            e.release()
+        }
+        val sw = com.linas.zxys.platform.PlayerEngines.create(false)
+        val t1 = System.currentTimeMillis()
+        var switched = ""
+        val job2 = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            sw.events.collect { ev -> if (ev is com.linas.zxys.platform.PlayerEvent.KernelSwitched) switched = "${ev.kernel}(${ev.reason})" }
+        }
+        sw.play(com.linas.zxys.platform.PlayRequest(url = url, vod = true, adFilter = false))
+        var first2 = -1L
+        for (i in 0 until 40) {
+            kotlinx.coroutines.delay(500)
+            if (first2 < 0 && sw.hasStarted) { first2 = System.currentTimeMillis() - t1; break }
+        }
+        log("DUAL[$tag] kernel=${sw.name} switched=${switched.ifBlank { "no" }} firstFrameMs=${if (first2 < 0) "none" else first2} frames=${(sw as? com.linas.zxys.data.WatchdogTarget)?.displayedFrames() ?: -1}")
+        job2.cancel()
+        sw.release()
     }
 }

@@ -51,6 +51,18 @@ object HeaderProxy {
         return proxied(base, url, packHeaders(headers, ua, ref), adFilter)
     }
 
+    /**
+     * 0.4.9：给系统原生播放器（Media Foundation / AVPlayer）用的代理地址：路径带上原地址的扩展名（/proxy/zx.m3u8?…），
+     * 系统播放器按扩展名 / 类型挑解析器，没有扩展名会认不出 HLS。
+     */
+    fun wrapNamed(url: String, headers: Map<String, String>, ua: String, ref: String, adFilter: Boolean): String? {
+        val base = LocalProxyServer.address().ifBlank { return null }
+        val path = UrlUtil.pathOf(url).lowercase()
+        val ext = path.substringAfterLast('/').substringAfterLast('.', "").takeIf { it.length in 2..5 && it.all { c -> c.isLetterOrDigit() } }
+            ?: if (url.lowercase().contains("m3u8")) "m3u8" else "bin"
+        return "$base/proxy/zx.$ext?do=zx&af=${if (adFilter) 1 else 0}&h=${enc(packHeaders(headers, ua, ref))}&u=${enc(url)}"
+    }
+
     private fun proxied(base: String, url: String, packed: String, adFilter: Boolean): String =
         "$base/proxy?do=zx&af=${if (adFilter) 1 else 0}&h=${enc(packed)}&u=${enc(url)}"
 

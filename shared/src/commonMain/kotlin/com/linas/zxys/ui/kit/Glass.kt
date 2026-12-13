@@ -41,6 +41,7 @@ private val Amber = Color(0xFFE9B872)
 /** 底色 + 高光 + 琥珀回光（不含描边）。 */
 fun Modifier.glassFill(level: GlassLevel = GlassLevel.Regular, alpha: Float = level.fill): Modifier {
     val a = alpha.coerceIn(0f, 1f)
+    if (!PerfFlags.glass) return this.background(GlassBottom.copy(alpha = (a + 0.04f).coerceAtMost(1f)))
     return this
         .background(Brush.verticalGradient(listOf(GlassTop.copy(alpha = a * 0.9f), GlassBottom.copy(alpha = (a + 0.08f).coerceAtMost(1f)))))
         .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.085f), 0.42f to Color.White.copy(alpha = 0.015f), 0.55f to Color.Transparent))

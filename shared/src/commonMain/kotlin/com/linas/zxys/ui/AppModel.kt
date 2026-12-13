@@ -78,6 +78,16 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     var backdropLevel by mutableStateOf(prefsObj().optInt("backdrop", 2).coerceIn(0, 3))
         private set
 
+    /** 0.4.9：默认播放内核（系统原生 / 备用）。 */
+    var playerKernel by mutableStateOf(com.linas.zxys.platform.PlayerKernel.of(prefsObj().optString("kernel", "native")))
+        private set
+    init { com.linas.zxys.platform.NativePlayers.preferred = playerKernel }
+    fun changePlayerKernel(k: com.linas.zxys.platform.PlayerKernel) {
+        playerKernel = k
+        com.linas.zxys.platform.NativePlayers.preferred = k
+        savePrefs()
+    }
+
     fun changeFocusOutline(on: Boolean) { focusOutline = on; savePrefs() }
     fun changeBackdrop(level: Int) { backdropLevel = level.coerceIn(0, 3); savePrefs() }
     fun changeAdFilter(on: Boolean) { adFilterOn = on; savePrefs() }
@@ -86,6 +96,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             put("focusOutline", focusOutline)
             put("adFilter", adFilterOn)
             put("backdrop", backdropLevel)
+            put("kernel", playerKernel.id)
         })
     }
 

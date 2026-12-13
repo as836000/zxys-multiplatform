@@ -18,6 +18,8 @@ sealed interface PlayerEvent {
     data object Ended : PlayerEvent
     /** fix13–16 看门狗动作（SOFT=暂停→继续，REOPEN=同地址从当前进度重开，GIVE_UP=额度用完，START_FAILED=起播判死）。 */
     data class Guard(val action: String, val message: String) : PlayerEvent
+    /** 0.4.9：双内核换了内核（auto = 系统原生出错 / 超时自动换备用；否则是用户手动切）。 */
+    data class KernelSwitched(val kernel: String, val reason: String, val auto: Boolean) : PlayerEvent
 }
 
 /** 播放请求（点播传 vod=true 才启用去广告和点播看门狗；直播走 5 秒死流判定由播放页处理）。 */

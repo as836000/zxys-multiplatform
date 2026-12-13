@@ -44,6 +44,16 @@ jobs:
           rm -f "$P/plugins.dat"
           ls "$DST/lib"; du -sh "$DST"
           test -f "$P/libvmem_plugin.dylib" || { echo "缺 libvmem（vlcj 回调画面要它）"; exit 1; }
+      - name: 0.4.9 编译系统原生播放组件 libzxnative.dylib（AVPlayer；失败只是少了原生内核，自动全用 VLC）
+        id: zxnative
+        continue-on-error: true
+        run: |
+          set -e
+          mkdir -p desktopApp/resources/macos/zxnative
+          clang -fobjc-arc -O2 -dynamiclib -arch x86_64 -mmacosx-version-min=10.15 desktopApp/native/mac/zxnative.m \
+            -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework QuartzCore \
+            -install_name @rpath/libzxnative.dylib -o desktopApp/resources/macos/zxnative/libzxnative.dylib
+          nm -gU desktopApp/resources/macos/zxnative/libzxnative.dylib | grep zx_
       - name: packageDmg（未签名，x86_64）
         run: |
           chmod +x gradlew
@@ -53,9 +63,9 @@ jobs:
           name: zxys-macos-x86_64-dmg
           path: desktopApp/build/compose/binaries/main/dmg/*.dmg
           retention-days: 14
-      - name: 0.4.8 自查（只报告）：Info.plist 显示名 / 图标；真窗口（Metal）横向行滚动帧时，0.4.7 行为 / 0.4.8 各 2 次
+      - name: 0.4.9 自查（只报告）：Info.plist 显示名 / ATS；真窗口（Metal）首页横滑帧时（0.4.8 行为 / 0.4.9）；系统原生内核（AVPlayer）冒烟
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: |
           APP=$(find desktopApp/build/compose/binaries/main/app -maxdepth 1 -name "*.app" | head -1)
           BIN="$APP/Contents/MacOS/ZXYS"
@@ -65,14 +75,23 @@ jobs:
           ICON=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP/Contents/Info.plist" 2>/dev/null || true); echo "CFBundleIconFile=$ICON"
           ls -la "$APP/Contents/Resources/" | head -20
           sips -s format png "$APP/Contents/Resources/${ICON%.icns}.icns" --out "$OUT/app-icon.png" >/dev/null 2>&1 || sips -s format png "$APP/Contents/Resources/"*.icns --out "$OUT/app-icon.png" || true
+          /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$APP/Contents/Info.plist" || true
+          ls -la "$APP/Contents/app/resources/zxnative" 2>/dev/null || find "$APP" -name "libzxnative.dylib"
           for run in old1 new1 old2 new2; do
-            if [ "${run#old}" != "$run" ]; then export ZXYS_SMOKE_SCROLL_OLD=1; else unset ZXYS_SMOKE_SCROLL_OLD; fi
+            if [ "${run#old}" != "$run" ]; then export ZXYS_PERF="nobake,q=high,layerfade"; else export ZXYS_PERF=""; fi
             ZXYS_SMOKE_FILE="$OUT/scroll-$run.txt" ZXYS_SMOKE_SCROLL=1 "$BIN" > "$OUT/scroll-$run-out.txt" 2>&1 &
             P=$!
             for i in $(seq 1 60); do sleep 1; grep -q SCROLL_BENCH "$OUT/scroll-$run.txt" 2>/dev/null && break; kill -0 $P 2>/dev/null || break; done
             sleep 1; kill -9 $P 2>/dev/null || true; sleep 2
-            echo "== $run"; grep -E "SCROLL|RENDER_API" "$OUT/scroll-$run.txt" 2>/dev/null || { echo "no log"; tail -5 "$OUT/scroll-$run-out.txt"; }
+            echo "== $run"; grep -E "SCROLL|RENDER_API|EDT_" "$OUT/scroll-$run.txt" 2>/dev/null || { echo "no log"; tail -5 "$OUT/scroll-$run-out.txt"; }
           done
+          unset ZXYS_PERF
+          echo "===== native（AVPlayer）"
+          ZXYS_SMOKE_FILE="$OUT/native.txt" ZXYS_SMOKE_EXIT=1 ZXYS_SMOKE_NATIVE=1 "$BIN" > "$OUT/native-out.txt" 2>&1 &
+          P=$!
+          for i in $(seq 1 240); do sleep 1; kill -0 $P 2>/dev/null || break; done
+          kill -9 $P 2>/dev/null || true
+          cat "$OUT/native.txt" 2>/dev/null || { echo "no log"; tail -20 "$OUT/native-out.txt"; }
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true

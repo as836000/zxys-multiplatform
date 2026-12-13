@@ -1,0 +1,226 @@
+package com.linas.zxys.platform
+
+import com.linas.zxys.data.WatchdogTarget
+import com.linas.zxys.data.nowMs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+/** 0.4.9：播放内核。系统原生（安卓 ExoPlayer / iOS·Mac AVPlayer / Windows Media Foundation）是默认，备用 = 原来的 VLC / MPV。 */
+enum class PlayerKernel(val id: String, val label: String) {
+    Native("native", "系统原生"), Backup("backup", "备用");
+
+    companion object {
+        fun of(id: String?): PlayerKernel = entries.firstOrNull { it.id == id } ?: Native
+    }
+}
+
+/**
+ * 0.4.9：平台注入的系统原生播放器（没注入 = 本平台只有备用内核）。
+ * [canPlay]：明知系统播放器不认的地址（rtmp / rtsp / udp 等）直接用备用，不白等。
+ */
+object NativePlayers {
+    var factory: ((live: Boolean) -> PlayerEngine)? = null
+    var canPlay: (url: String) -> Boolean = { u ->
+        val l = u.trim().lowercase()
+        l.startsWith("http://") || l.startsWith("https://") || l.startsWith("file:") || l.startsWith("/")
+    }
+    /** 按扩展名判断系统播放器认不认（AVPlayer / Media Foundation 不认的容器直接用备用）。 */
+    fun httpOrFileWithout(badExt: Set<String>): (String) -> Boolean = { u ->
+        val l = u.trim().lowercase()
+        val ok = l.startsWith("http://") || l.startsWith("https://") || l.startsWith("file:") || l.startsWith("/")
+        val ext = l.substringBefore('?').substringBefore('#').substringAfterLast('/').substringAfterLast('.', "")
+        ok && ext !in badExt
+    }
+    /** 设置里选的默认内核（AppModel 启动时读 ui_prefs.json 写进来）。 */
+    var preferred: PlayerKernel = PlayerKernel.Native
+    /** 系统播放器多久还没出画面就换备用（点播 / 直播）。直播比播放页 5 秒换线早一点。 */
+    var vodTimeoutMs = 10_000L
+    var liveTimeoutMs = 4_500L
+    var nativeName = "系统播放器"
+    var backupName = "VLC"
+}
+
+/**
+ * 0.4.9：双内核播放器。对播放页它就是一个 [PlayerEngine]；里面先用系统原生，出错 / 超时没画面就自动换备用内核从同一进度重播
+ * （发 [PlayerEvent.KernelSwitched]，播放页提示一句并重置换线计时）。本播放页里换过一次就一直用备用（同一片源格式通常一样）。
+ * 播放页「内核」也能手动切。画面：[current] 变了 PlayerSurface 会换成新内核的画面。
+ */
+class SwitchingPlayerEngine(
+    private val live: Boolean,
+    private val nativeFactory: (Boolean) -> PlayerEngine,
+    private val backupFactory: (Boolean) -> PlayerEngine,
+    initial: PlayerKernel,
+) : PlayerEngine, WatchdogTarget {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val _kernel = MutableStateFlow(initial)
+    val kernel: StateFlow<PlayerKernel> = _kernel
+    private val _current = MutableStateFlow(make(initial))
+    /** 当前真正在播的内核（PlayerSurface 跟着它换画面）。 */
+    val current: StateFlow<PlayerEngine> = _current
+    private val inner: PlayerEngine get() = _current.value
+
+    private val _state = MutableStateFlow(PlayState.Idle)
+    override val state: StateFlow<PlayState> = _state
+    private val _events = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 32)
+    override val events: SharedFlow<PlayerEvent> = _events
+
+    private var lastRequest: PlayRequest? = null
+    private var pipeJob: Job? = null
+    private var watchJob: Job? = null
+    /** 本播放页里系统原生失败过（之后都用备用）。 */
+    private var nativeFailed = false
+    private var released = false
+    private var scaleNow = VideoScale.Fit
+    private var speedNow = 1f
+    private var switchingFlag = false
+
+    init { pipe() }
+
+    private fun make(k: PlayerKernel): PlayerEngine = if (k == PlayerKernel.Native) nativeFactory(live) else backupFactory(live)
+
+    override val name: String get() = _kernel.value.label + "（" + inner.name + "）"
+
+    /** 把当前内核的状态 / 事件接到自己身上；系统原生的出错在这里拦下换备用。 */
+    private fun pipe() {
+        pipeJob?.cancel()
+        val e = inner
+        pipeJob = scope.launch {
+            launch { e.state.collect { if (e === inner) _state.value = it } }
+            launch {
+                e.events.collect { ev ->
+                    if (e !== inner) return@collect
+                    if (_kernel.value == PlayerKernel.Native && (ev is PlayerEvent.Error || (ev is PlayerEvent.Ended && !e.hasStarted))) {
+                        val why = (ev as? PlayerEvent.Error)?.detail ?: "没出画面就结束了"
+                        fallback("系统播放器播不了（$why）")
+                        return@collect
+                    }
+                    if (ev is PlayerEvent.Playing) watchJob?.cancel()
+                    _events.tryEmit(ev)
+                }
+            }
+        }
+    }
+
+    /** 系统原生 → 备用，从当前进度（没出画面就从起播进度）重播。 */
+    private fun fallback(reason: String) {
+        if (released || _kernel.value != PlayerKernel.Native) return
+        nativeFailed = true
+        switchTo(PlayerKernel.Backup, reason, auto = true)
+    }
+
+    private fun switchTo(k: PlayerKernel, reason: String, auto: Boolean) {
+        watchJob?.cancel()
+        val old = inner
+        val pos = if (old.hasStarted && old.positionMs > 0) old.positionMs else (lastRequest?.startMs ?: 0L)
+        runCatching { old.stop() }
+        runCatching { old.release() }
+        _kernel.value = k
+        val e = make(k)
+        e.switching = switchingFlag
+        runCatching { e.setVideoScale(scaleNow) }
+        _current.value = e
+        pipe()
+        _events.tryEmit(PlayerEvent.KernelSwitched(k.label, reason, auto))
+        lastRequest?.let { r -> e.play(r.copy(startMs = pos, speed = speedNow, newEpisode = false)) }
+    }
+
+    /** 播放页「内核」手动切换（会记住为本页内核；默认值在设置里改）。 */
+    fun selectKernel(k: PlayerKernel) {
+        if (k == _kernel.value || released) return
+        if (k == PlayerKernel.Native) nativeFailed = false
+        switchTo(k, "手动切换", auto = false)
+    }
+
+    private fun armWatch(r: PlayRequest) {
+        watchJob?.cancel()
+        if (_kernel.value != PlayerKernel.Native) return
+        val e = inner
+        val timeout = if (live || !r.vod) NativePlayers.liveTimeoutMs else NativePlayers.vodTimeoutMs
+        watchJob = scope.launch {
+            val t0 = nowMs()
+            while (nowMs() - t0 < timeout) {
+                delay(250)
+                if (e !== inner || e.hasStarted) return@launch
+                // 用户暂停中 / 去广告预取还没真正起播：不计时
+                if (e.userPaused) return@launch
+            }
+            if (e === inner && !e.hasStarted) fallback("${timeout / 1000} 秒没出画面")
+        }
+    }
+
+    // ---- PlayerEngine ----
+    override val positionMs: Long get() = inner.positionMs
+    override val durationMs: Long get() = inner.durationMs
+    override val isBuffering: Boolean get() = inner.isBuffering
+    override val userPaused: Boolean get() = inner.userPaused
+    override val isPlaying: Boolean get() = inner.isPlaying
+    override val hasStarted: Boolean get() = inner.hasStarted
+    override val lastStartMs: Long get() = inner.lastStartMs
+    override val playCalledWallMs: Long get() = inner.playCalledWallMs
+    override val lastActivityMs: Long get() = inner.lastActivityMs
+    override var switching: Boolean
+        get() = switchingFlag
+        set(v) { switchingFlag = v; inner.switching = v }
+    override fun looksStalled(): Boolean = inner.looksStalled()
+    override fun setVideoScale(scale: VideoScale) { scaleNow = scale; inner.setVideoScale(scale) }
+
+    // ---- WatchdogTarget（播放页读帧数判断画面在不在动）----
+    override fun displayedFrames(): Int = (inner as? WatchdogTarget)?.displayedFrames() ?: -1
+    override fun nudge() { (inner as? WatchdogTarget)?.nudge() }
+    override fun reopenAtCurrent(keepPosition: Boolean): Boolean = (inner as? WatchdogTarget)?.reopenAtCurrent(keepPosition) ?: false
+
+    override fun attachSurface(surface: Any?) = inner.attachSurface(surface)
+    override fun open(url: String, headers: Map<String, String>) = play(PlayRequest(url, headers))
+
+    override fun play(request: PlayRequest) {
+        if (released) return
+        lastRequest = request
+        speedNow = request.speed
+        // 本页系统原生失败过 / 地址系统播放器不认 → 直接备用（不白等超时）
+        if (_kernel.value == PlayerKernel.Native && (nativeFailed || !NativePlayers.canPlay(request.url))) {
+            watchJob?.cancel()
+            val old = inner
+            runCatching { old.stop() }; runCatching { old.release() }
+            _kernel.value = PlayerKernel.Backup
+            val e = make(PlayerKernel.Backup)
+            e.switching = switchingFlag
+            runCatching { e.setVideoScale(scaleNow) }
+            _current.value = e
+            pipe()
+            if (!nativeFailed) _events.tryEmit(PlayerEvent.KernelSwitched(PlayerKernel.Backup.label, "系统播放器不支持这种地址", true))
+            e.play(request)
+            return
+        }
+        inner.play(request)
+        if (!request.audioOnly) armWatch(request)
+    }
+
+    override fun play() = inner.play()
+    override fun pause() = inner.pause()
+    override fun togglePause(): Boolean = inner.togglePause()
+    override fun seekTo(positionMs: Long) = inner.seekTo(positionMs)
+    override fun seekBy(deltaMs: Long) = inner.seekBy(deltaMs)
+    override fun setSpeed(speed: Float) { speedNow = speed; inner.setSpeed(speed) }
+    override fun stop() { watchJob?.cancel(); inner.stop() }
+    override fun release() {
+        if (released) return
+        released = true
+        watchJob?.cancel()
+        pipeJob?.cancel()
+        runCatching { inner.release() }
+        scope.cancel()
+    }
+}
+
+/** 设置页显示用的内核名（平台注入时一起写）。 */
+fun nativePlayerName(): String = NativePlayers.nativeName
+fun backupPlayerName(): String = NativePlayers.backupName

@@ -14,6 +14,23 @@ object ZxysDesktop {
         if (!System.getProperty("os.name").lowercase().contains("mac")) com.linas.zxys.ui.kit.ScrollTuning.wheelStepDp = 120f
         else com.linas.zxys.ui.kit.ScrollTuning.wheelStepDp = 56f
         PlayerEngines.factory = { live -> VlcjPlayerEngine(if (live) VlcjProfile.LIVE else VlcjProfile.VOD) }
+        // 0.4.9：背景图按窗口像素预先烤好（CPU 渲染时每帧不再整窗缩放）
+        // 0.4.9：系统原生内核（zxnative：Windows Media Foundation / macOS AVPlayer）；组件缺失 / 加载失败就只有 vlcj
+        if (System.getenv("ZXYS_NO_NATIVE") != "1" && com.linas.zxys.engine.ZxNative.get() != null) {
+            NativePlayers.factory = { live -> com.linas.zxys.engine.DesktopNativePlayerEngine(live) }
+            val mac = System.getProperty("os.name").lowercase().contains("mac")
+            NativePlayers.nativeName = if (mac) "AVPlayer" else "Media Foundation"
+            // 系统播放器不认的容器直接用 VLC（Media Foundation 不认 FLV / RMVB；AVPlayer 另外不认 MKV / AVI / WMV / 裸 TS）
+            NativePlayers.canPlay = NativePlayers.httpOrFileWithout(
+                if (mac) setOf("flv", "f4v", "mkv", "avi", "wmv", "rm", "rmvb", "webm", "ts", "mpg", "mpeg", "vob")
+                else setOf("flv", "f4v", "rm", "rmvb", "webm", "vob")
+            )
+        }
+        NativePlayers.backupName = "VLC"
+        com.linas.zxys.ui.kit.PerfFlags.defaultBake = true
+        com.linas.zxys.ui.kit.PerfFlags.bakeBackdrop = true
+        // 0.4.9：原生崩溃（JVM 写的 hs_err_pid*.log）下次启动读出来
+        com.linas.zxys.data.CrashLog.nativeLogProvider = { findHsErr() }
         ScanPush.start = { onText -> startScanPushServer(onText) }
         // 4期：设备名（投屏列表里显示）、工具箱选 APK、存截图
         DeviceInfo.name = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull()?.takeIf { it.isNotBlank() && it != "localhost" }
@@ -31,6 +48,7 @@ object ZxysDesktop {
         DeviceControls.setVolume = { v ->
             VlcjPlayerEngine.volume = v.coerceIn(0f, 1f)
             VlcjPlayerEngine.current?.applyVolume()
+            com.linas.zxys.engine.DesktopNativePlayerEngine.current_?.applyVolume()
         }
     }
 }
@@ -48,3 +66,18 @@ private suspend fun pickApkDesktop(): com.linas.zxys.adb.ApkSource? {
         com.linas.zxys.adb.TvToolbox.fromFile(path.toPath())
     }
 }
+
+/** 0.4.9：找最近 3 天内的 JVM 原生崩溃日志（程序目录 / 当前目录 / 用户目录 / 临时目录），取前 80 行。 */
+private fun findHsErr(): String? = runCatching {
+    val dirs = listOfNotNull(
+        System.getProperty("compose.application.resources.dir")?.let { java.io.File(it).parentFile },
+        System.getProperty("compose.application.resources.dir")?.let { java.io.File(it).parentFile?.parentFile },
+        java.io.File(System.getProperty("user.dir") ?: "."),
+        java.io.File(System.getProperty("user.home") ?: "."),
+        java.io.File(System.getProperty("java.io.tmpdir") ?: "."),
+    ).distinct()
+    val cutoff = System.currentTimeMillis() - 3L * 24 * 3600 * 1000
+    val f = dirs.flatMap { d -> d.listFiles { x -> x.name.startsWith("hs_err_pid") && x.name.endsWith(".log") }?.toList() ?: emptyList() }
+        .filter { it.lastModified() > cutoff }.maxByOrNull { it.lastModified() } ?: return@runCatching null
+    "JVM 原生崩溃日志 ${f.absolutePath}\n" + f.readLines().take(80).joinToString("\n")
+}.getOrNull()
