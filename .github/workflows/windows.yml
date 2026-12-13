@@ -215,7 +215,7 @@ jobs:
           if (Test-Path $log) { Get-Content $log } else { Write-Host "没有冒烟日志" }
           Get-ChildItem $dir | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 
-      - name: 0.4.7 渲染冒烟（只报告）：整窗播放 20 秒，默认（0.4.9 起 OpenGL）/ SOFTWARE / DIRECT3D 各一次，记实际渲染 API、收到帧数、画了几帧、CPU，截屏
+      - name: 0.4.7 渲染冒烟（只报告）：整窗播放 20 秒，默认（0.4.9 起 Direct3D）/ SOFTWARE / DIRECT3D 各一次，记实际渲染 API、收到帧数、画了几帧、CPU，截屏
         shell: pwsh
         continue-on-error: true
         run: |

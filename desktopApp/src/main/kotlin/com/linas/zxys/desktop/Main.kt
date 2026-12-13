@@ -44,10 +44,12 @@ private fun smoke(line: String) {
 }
 
 /**
- * 0.4.9：Windows 默认改回显卡渲染（OpenGL），显卡起不来时 Skiko 自动按 OpenGL → Direct3D → 软件 往下退。
+ * 0.4.9：Windows 默认改回显卡渲染（Direct3D），显卡起不来时 Skiko 自动按 Direct3D → OpenGL → 软件 往下退。
  * 0.4.7 改成默认软件渲染（CPU 光栅）后，CPU 每帧要把整窗重画一遍；0.4.8 的整窗背景图（每帧三次插值放大）+ 剧照淡出层
  * 在 CPU 上一帧要几百毫秒（CI Windows 首页横滑 0.4.8 每帧 ~820ms，同一页 Mac Metal 33ms）→ 用户说的「卡成狗」。
- * 选 OpenGL 不选 Direct3D：0.4.7 CI 量过 OpenGL 画面与 CPU 参考逐像素一致、视频 99% 帧画出；Direct3D 有约半像素采样偏移、只画出 80%。
+ * 0.4.9 先选了 OpenGL（0.4.7 量过画面逐像素一致），但 CI 首页横滑实测 OpenGL 窗口一滚就被 Skiko 退成软件渲染（~280–320ms/帧），
+ * 同一页 Direct3D 31ms/帧、界面线程基本空闲 → 默认改 Direct3D（= Skiko 在 Windows 上的原生默认）。Direct3D 已知：约半像素采样偏移、
+ * 视频冒烟画出帧比例低于 OpenGL（CI 69%，Hyper-V 虚拟显卡），真机待确认；想用 OpenGL / 软件可设 SKIKO_RENDER_API。
  * 用户或 .bat 显式设了 SKIKO_RENDER_API / -Dskiko.renderApi 时尊重用户（「ZXYS-软件渲染.bat」= SOFTWARE，「ZXYS-硬件加速.bat」= DIRECT3D）。
  * 实际用上的渲染方式窗口出来后再读（window.renderApi）；落到软件渲染时图片缩放降到双线性（见 [applyActualRenderApi]）。macOS 不动（Metal）。
  */
@@ -57,8 +59,8 @@ internal fun chooseRenderApi(): String {
     if (env.isNotEmpty() || prop.isNotEmpty()) return "user:" + prop.ifEmpty { env }
     val os = System.getProperty("os.name").orEmpty().lowercase()
     if (os.contains("win")) {
-        System.setProperty("skiko.renderApi", "OPENGL")
-        return "default:OPENGL"
+        System.setProperty("skiko.renderApi", "DIRECT3D")
+        return "default:DIRECT3D"
     }
     return "default:platform"
 }
@@ -133,7 +135,7 @@ private fun zxysMain() = application {
             } else false
         },
     ) {
-        // 0.4.9：实际渲染方式（Skiko 可能已从 OpenGL 自动退到 Direct3D / 软件）
+        // 0.4.9：实际渲染方式（Skiko 可能已从 Direct3D 自动退到 OpenGL / 软件）
         androidx.compose.runtime.LaunchedEffect(Unit) {
             val actual = runCatching { window.renderApi.toString() }.getOrDefault("?")
             applyActualRenderApi(actual)
