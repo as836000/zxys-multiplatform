@@ -275,15 +275,53 @@ object TvToolbox {
      *  - 推送：maxData 小（老盒子 4K）就 4 条 sync 流并行推，盒子上拼回；否则单流、每个 WRTE 装满 maxData；
      *  - pm 报错翻成一句话 + 下一步；包损坏就删缓存。
      */
-    suspend fun install(conn: AdbConnection, apk: ApkSource, onProgress: (Progress) -> Unit = {}): String {
+    suspend fun install(conn: AdbConnection, apk: ApkSource, onProgress: (Progress) -> Unit = {}): String = withContext(ioDispatcher) {
+        installImpl(conn, apk, onProgress)
+    }
+
+    /** 0.4.10 测试 / 诊断用：最近一次安装读本地文件的次数、进度回调次数。 */
+    var lastReadCalls = 0
+        private set
+    var lastProgressCalls = 0
+        private set
+
+    /**
+     * 0.4.10「iPhone 上安装本机 APK 变慢」：0.4.9 每次只从文件读 8 KB（okio BufferedSource.read(ByteArray) 一次最多给一个 8K segment），
+     * 每 8 KB 一次线程切换（withContext）+ 一次进度回调（界面重拼一行字、Compose 状态写一次），装 43 MB 是 ~5,300 次；
+     * 安装协程本身跑在主线程（工具箱的 act 用界面 scope），所以每 8 KB 主线程 ↔ IO 来回两趟。iOS（Kotlin/Native）上这几样都更贵，
+     * 主线程还要画界面 —— 传输被读文件这头拖慢，而不是 WiFi。现在：整个安装在 IO 线程跑；每次把缓冲读满（流式安装一次读满 maxData = 一个 WRTE，
+     * 推送一次读满 64K = 一条 sync DATA）；进度最多 10 次 / 秒。
+     */
+    private suspend fun installImpl(conn: AdbConnection, apk: ApkSource, onProgress: (Progress) -> Unit): String {
         val opened = mutableListOf<okio.BufferedSource>()
+        var reads = 0
+        var cbs = 0
+        val plock = kotlinx.atomicfu.locks.reentrantLock()
         fun readerAt(offset: Long): suspend (ByteArray) -> Int {
             val src = apk.open().buffer().also { opened += it }
             if (offset > 0) src.skip(offset)
-            return { buf -> withContext(ioDispatcher) { src.read(buf, 0, buf.size) } }
+            return { buf ->
+                plock.withLockA { reads++ }
+                var got = 0
+                while (got < buf.size) {
+                    val r = src.read(buf, got, buf.size - got)
+                    if (r < 0) break
+                    got += r
+                }
+                if (got == 0) -1 else got
+            }
         }
         val meter = SpeedMeter()
-        val transfer: (Long, Long) -> Unit = { s, t -> onProgress(Progress(Stage.Transfer, s, t, meter.add(nowMs(), s))) }
+        var lastCb = 0L
+        // 安装现在在 IO 线程池跑，4K 老盒子 4 条流并行时进度回调来自不同线程：测速器 / 计数要加锁（plock）
+        val transfer: (Long, Long) -> Unit = { s, t ->
+            val p = plock.withLockA {
+                val now = nowMs()
+                val speed = meter.add(now, s)
+                if (now - lastCb >= 100 || s >= t) { lastCb = now; cbs++; Progress(Stage.Transfer, s, t, speed) } else null
+            }
+            if (p != null) onProgress(p)
+        }
         val installing = { onProgress(Progress(Stage.Installing)) }
         try {
             if (conn.canStreamInstall) {
@@ -303,6 +341,8 @@ object TvToolbox {
             throw AdbException(InstallText.explainFailure(e.raw))
         } finally {
             opened.forEach { runCatching { it.close() } }
+            lastReadCalls = reads
+            lastProgressCalls = cbs
         }
     }
 

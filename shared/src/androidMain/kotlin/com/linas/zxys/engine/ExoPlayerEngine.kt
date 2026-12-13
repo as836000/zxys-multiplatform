@@ -21,6 +21,11 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.datasource.HttpDataSource
 import com.linas.zxys.data.AdFilter
 import com.linas.zxys.data.PlaybackGuard
 import com.linas.zxys.data.VodWatchdog
@@ -59,6 +64,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     private var host: ExoVideoLayout? = null
     private var pending: PlayRequest? = null
     private var startJob: Job? = null
+    private var memJob: Job? = null
     private var current: PlayRequest? = null
     private var triedHls = false
 
@@ -127,9 +133,38 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
                 prepare(req, current?.url ?: req.url, forceHls = true)
                 return
             }
+            // 0.4.10：播起来之后网断 / 直播掉出直播窗口 → 原地重连（同 VLC 的 --http-reconnect），
+            // 不立刻报错让外层换内核 / 换线。60 秒内最多 [MAX_RECONNECT] 次，超过才报错。
+            if (req != null && started && tryReconnect(error)) return
             _state.value = PlayState.Error
             _events.tryEmit(PlayerEvent.Error("ExoPlayer ${error.errorCodeName}" + (error.cause?.message?.let { "：" + it.take(120) } ?: "")))
         }
+    }
+
+    private val reconnectTimes = ArrayDeque<Long>()
+
+    private fun tryReconnect(error: PlaybackException): Boolean {
+        val p = player ?: return false
+        val code = error.errorCode
+        val behindLive = code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+        val network = code in 2000..2999 // IO_*：网络断开 / 超时 / HTTP 错误 / 读错
+        val parsingLive = live && code in 3000..3999 // 直播流中途切片坏了：重拉列表
+        if (!behindLive && !network && !parsingLive) return false
+        val now = SystemClock.elapsedRealtime()
+        while (reconnectTimes.isNotEmpty() && now - reconnectTimes.first() > 60_000) reconnectTimes.removeFirst()
+        if (!behindLive && reconnectTimes.size >= MAX_RECONNECT) return false
+        reconnectTimes.addLast(now)
+        _events.tryEmit(PlayerEvent.Guard("RECONNECT", "网络不稳，正在重连…"))
+        scope.launch {
+            kotlinx.coroutines.delay(if (behindLive) 0L else 800L * reconnectTimes.size)
+            val pp = player ?: return@launch
+            if (pp !== p) return@launch
+            if (live || behindLive) pp.seekToDefaultPosition()
+            pp.prepare()
+            pp.playWhenReady = !userPausedFlag
+            activity = SystemClock.elapsedRealtime()
+        }
+        return true
     }
 
     private inline fun <reified T : Throwable> hasCause(e: Throwable): Boolean {
@@ -141,13 +176,39 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
 
     private fun ensurePlayer(): ExoPlayer {
         player?.let { return it }
+        // 0.4.10「卡 / 断」：0.4.9 点播只缓冲 15–50 s、直播 3–20 s，每次卡顿后 2 s 就续播（又马上卡）。
+        // 对齐旧 VLC 档（点播 --network-caching=5000 + http-reconnect，直播 1000）且更宽：
+        // 点播 30–120 s（低内存盒子 20–60 s），直播 8–30 s；起播 1.5 s，卡过之后攒够 4 s 再续，免得一卡一顿。
+        val lowRam = try { (ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice } catch (_: Throwable) { false }
         val load = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(if (live) 3_000 else 15_000, if (live) 20_000 else 50_000, 1_000, 2_000)
+            .setBufferDurationsMs(
+                if (live) 8_000 else if (lowRam) 20_000 else 30_000,
+                if (live) 30_000 else if (lowRam) 60_000 else 120_000,
+                1_500,
+                if (live) 3_000 else 4_000
+            )
             .build()
+        // 0.4.10「不清晰」：0.4.9 用 ExoPlayer 默认自适应码率——起步按「国家平均网速」估（国内估得低）从低档开始，
+        // 网一抖又降回去，一直糊。改成跟旧版 fix14/15 一样锁最高清：强制最高码率，>1080p 降权（盒子硬解吃不消，
+        // 只有 4K 一档时仍会选它），初始带宽估计给高。
+        val selector = DefaultTrackSelector(ctx).apply {
+            setParameters(
+                buildUponParameters()
+                    .setForceHighestSupportedBitrate(true)
+                    .setMaxVideoSize(1920, 1088)
+                    .setExceedVideoConstraintsIfNecessary(true)
+                    .setExceedRendererCapabilitiesIfNecessary(true)
+            )
+        }
+        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(20_000_000L).build()
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-        val p = ExoPlayer.Builder(ctx, renderers).setLoadControl(load).build()
+        val p = ExoPlayer.Builder(ctx, renderers)
+            .setLoadControl(load)
+            .setTrackSelector(selector)
+            .setBandwidthMeter(meter)
+            .build()
         p.addListener(listener)
         host?.attach(p)
         player = p
@@ -164,7 +225,8 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         headers.keys.filter { it.equals("User-Agent", true) }.forEach { headers.remove(it) }
         val b = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
         val sf = TlsTrust.socketFactory()
@@ -176,6 +238,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     }
 
     private fun prepare(req: PlayRequest, url: String, forceHls: Boolean = false) {
+        com.linas.zxys.data.CrashLog.trail("ExoPlayer 起播（${if (live) "直播" else "点播"}${if (NativeLibGuard.nativeBridge) "，转译机" else ""}）· " + ZxysAndroid.memLine())
         val p = ensurePlayer()
         val low = url.substringBefore('?').lowercase()
         val item = MediaItem.Builder().setUri(Uri.parse(url)).apply {
@@ -184,7 +247,9 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
                 low.endsWith(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD)
             }
         }.build()
-        val source = DefaultMediaSourceFactory(dataSourceFactory(req)).createMediaSource(item)
+        val source = DefaultMediaSourceFactory(dataSourceFactory(req))
+            .setLoadErrorHandlingPolicy(RetryPolicy(live))
+            .createMediaSource(item)
         p.setMediaSource(source, if (req.startMs > 0) req.startMs else C.TIME_UNSET)
         p.playbackParameters = PlaybackParameters(req.speed.coerceIn(0.25f, 4f))
         p.playWhenReady = true
@@ -246,12 +311,18 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         started = false
         userPausedFlag = false
         triedHls = false
+        reconnectTimes.clear()
         startMs = request.startMs
         if (request.vod && !request.audioOnly) {
             if (request.newEpisode) PlaybackGuard.onNewEpisode()
             watchdog.markStart()
             watchdog.start(scope)
         } else watchdog.stop()
+        memJob?.cancel()
+        memJob = scope.launch {
+            // 0.4.10：播放中每 30 秒记一行内存足迹（只留最近 20 行），原生崩溃 / 被杀后下次启动能看到走势
+            while (true) { kotlinx.coroutines.delay(30_000); com.linas.zxys.data.CrashLog.trail("播放中 · " + ZxysAndroid.memLine()) }
+        }
         startJob = scope.launch {
             val ua = request.ua.ifBlank { request.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: "" }
             val ref = request.referer.ifBlank { request.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "" }
@@ -287,6 +358,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     override fun setSpeed(speed: Float) { player?.playbackParameters = PlaybackParameters(speed.coerceIn(0.25f, 4f)) }
 
     override fun stop() {
+        memJob?.cancel()
         pending = null
         startJob?.cancel()
         watchdog.stop()
@@ -306,6 +378,26 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         scope.cancel()
     }
 }
+
+/**
+ * 0.4.10：分片 / 列表加载重试。ExoPlayer 默认每个分片只重试 3 次（间隔 1、2、3 s），一次 WiFi 抖动或 CDN 偶发 5xx
+ * 就报错 → 外层换内核 / 换线（用户看到「卡 / 断」）。改成点播 8 次、直播 12 次，间隔 0.7 s 递增、最长 4 s；
+ * 明确不会好的（403/404/410、解析错）照默认策略不重试。
+ */
+@OptIn(UnstableApi::class)
+internal class RetryPolicy(private val live: Boolean) : DefaultLoadErrorHandlingPolicy(if (live) 12 else 8) {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val base = super.getRetryDelayMsFor(loadErrorInfo)
+        if (base == C.TIME_UNSET) return base
+        val e = loadErrorInfo.exception
+        if (e is HttpDataSource.InvalidResponseCodeException && e.responseCode in setOf(403, 404, 410)) return C.TIME_UNSET
+        return minOf(700L * loadErrorInfo.errorCount, 4_000L)
+    }
+
+    override fun getMinimumLoadableRetryCount(dataType: Int): Int = if (live) 12 else 8
+}
+
+private const val MAX_RECONNECT = 4
 
 /**
  * ExoPlayer 的画面：FrameLayout 里放一个 SurfaceView（电视上比 TextureView 省电、走硬件合成），

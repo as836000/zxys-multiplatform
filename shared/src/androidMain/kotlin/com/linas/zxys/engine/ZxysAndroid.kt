@@ -25,6 +25,17 @@ object ZxysAndroid {
 
     val isInitialized: Boolean get() = ctx != null
 
+    /**
+     * 0.4.10：一行内存读数（崩溃足迹用）：Java 堆已用 / 上限、原生堆已用、系统可用内存（低内存标记）。
+     * 蓝叠转译机上直播中途无 Java 堆栈地退出，下次启动的崩溃日志里能看出是不是内存涨上去被杀。
+     */
+    fun memLine(): String = try {
+        val rt = Runtime.getRuntime()
+        val mi = android.app.ActivityManager.MemoryInfo()
+        (appContext.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
+        "内存 Java ${(rt.totalMemory() - rt.freeMemory()) shr 20}/${rt.maxMemory() shr 20}M · 原生 ${android.os.Debug.getNativeHeapAllocatedSize() shr 20}M · 系统可用 ${mi.availMem shr 20}M${if (mi.lowMemory) "（低内存）" else ""}"
+    } catch (_: Throwable) { "内存读数失败" }
+
     fun init(context: Context) {
         if (ctx != null) return
         val app = context.applicationContext

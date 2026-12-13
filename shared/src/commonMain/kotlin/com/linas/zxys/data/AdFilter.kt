@@ -27,13 +27,17 @@ object AdFilter {
         if (r.code !in 200..299) null else r.bytes.decodeToString() to r.finalUrl
     }
 
-    suspend fun prepare(url: String, ua: String, referer: String): String {
+    /**
+     * @param lockTopVariant 0.4.10：多码率主列表时，即使没广告可删也把选好的最高清子列表（≤1080p 优先，fix14/15）写成本地列表交给播放器，
+     * 不让系统播放器（AVPlayer）自己从低码率起步、网一抖就一直糊着。只对点播（有 ENDLIST）生效。
+     */
+    suspend fun prepare(url: String, ua: String, referer: String, lockTopVariant: Boolean = false): String {
         if (!url.startsWith("http", true)) return url
         val low = url.substringBefore("?").lowercase()
         if (!low.endsWith(".m3u8") && !low.contains(".m3u8")) return url
         return withContext(ioDispatcher) {
             withTimeoutOrNull(6000) {
-                try { filterToFile(url, ua, referer) } catch (_: Throwable) { null }
+                try { filterToFile(url, ua, referer, lockTopVariant) } catch (_: Throwable) { null }
             } ?: url
         }
     }
@@ -43,7 +47,10 @@ object AdFilter {
     internal fun feature(u: String): String {
         val path = UrlUtil.pathOf(u)
         val dir = path.substringBeforeLast('/')
-        val file = path.substringAfterLast('/').replace(Regex("[0-9]+"), "#")
+        // 0.4.10：随机哈希文件名（≥8 位十六进制 / ≥12 位字母数字）收成一个记号，别一片一个特征
+        val file = path.substringAfterLast('/')
+            .replace(Regex("[0-9a-fA-F]{8,}|[0-9A-Za-z]{12,}")) { m -> if (m.value.any { it.isDigit() }) "%" else m.value }
+            .replace(Regex("[0-9]+"), "#")
         return "${UrlUtil.hostOrNull(u)}$dir/$file"
     }
 
@@ -67,6 +74,41 @@ object AdFilter {
         return bestSub
     }
 
+    interface SegView { val tags: List<String>; val uri: String; val dur: Double; val key: String?; val map: String? }
+
+    /** 0.4.10：「域名 + 目录」特征（文件名对不上时的退路）。 */
+    internal fun dirFeature(u: String): String = "${UrlUtil.hostOrNull(u)}" + UrlUtil.pathOf(u).substringBeforeLast('/')
+
+    /**
+     * 0.4.10：主列表只留 [pickVariant] 选中的那一档（其他 #EXT-X-STREAM-INF + 地址行去掉，#EXT-X-MEDIA 等其余行原样）。
+     * 桌面本地代理给系统原生内核（Media Foundation / AVPlayer）用：它们从第一档 / 低档起步、网一抖就一直糊。
+     * 只有一档或认不出时原样返回。
+     */
+    fun topVariantOnly(text: String): String {
+        if (!text.contains("#EXT-X-STREAM-INF")) return text
+        val best = pickVariant(text)?.trim() ?: return text
+        val lines = text.lines()
+        val out = StringBuilder()
+        var i = 0
+        var kept = 0
+        while (i < lines.size) {
+            val ln = lines[i]
+            if (ln.startsWith("#EXT-X-STREAM-INF")) {
+                var j = i + 1
+                while (j < lines.size && (lines[j].isBlank() || lines[j].startsWith("#"))) j++
+                val uri = lines.getOrNull(j)?.trim()
+                if (uri == best && kept == 0) {
+                    out.append(ln).append('\n').append(uri).append('\n'); kept++
+                }
+                i = j + 1
+                continue
+            }
+            if (ln.isNotBlank()) out.append(ln).append('\n')
+            i++
+        }
+        return if (kept == 1) out.toString() else text
+    }
+
     /** 结果：去广告后的 m3u8 文本 + 删掉的切片数（0 = 没东西可删，调用方原样播）。 */
     data class Filtered(val text: String, val removed: Int)
 
@@ -78,7 +120,7 @@ object AdFilter {
         if (!text.contains("#EXTM3U")) return null
         if (!text.contains("#EXT-X-ENDLIST")) return null // 直播不动
 
-        data class Seg(val tags: List<String>, val uri: String, val dur: Double, val key: String?, val map: String?)
+        class Seg(override val tags: List<String>, override val uri: String, override val dur: Double, override val key: String?, override val map: String?) : SegView
         var curKey: String? = null
         var curMap: String? = null
         val header = mutableListOf<String>()
@@ -107,27 +149,71 @@ object AdFilter {
         }
         val all = blocks.flatten()
         if (all.isEmpty()) return null
+        val nonEmpty = blocks.filter { it.isNotEmpty() }
+        val total = all.sumOf { it.dur }
 
-        // 正片特征 = 总时长最大的特征
+        // 0.4.10：「正片」认定改保守。fix16 的做法 = 时长最大的「域名+目录+文件名数字换#」；但切片名是随机哈希
+        //（如 7a2bc9e1f0.ts）时数字换 # 后几乎每片一个特征，「正片特征」只覆盖一两片，再遇上每隔几片一个 DISCONTINUITY
+        // 的列表（每段都 ≤3 分钟），整集只剩一小段（用户《牧神记》只剩 22 秒）。现在：
+        //  1. 文件名先把长哈希收成一个记号，特征覆盖不到总时长 60% 就退到「域名+目录」，再不够 60% 就不按段删；
+        //  2. 最长的一段永远不按段删；
+        //  3. 删完剩下的必须 ≥ 总时长的一半，否则一片不删、原样播。
         val featDur = HashMap<String, Double>()
-        all.forEach { featDur[feature(it.uri)] = (featDur[feature(it.uri)] ?: 0.0) + it.dur }
-        val main = featDur.maxByOrNull { it.value }?.key ?: return null
+        all.forEach { val f = feature(it.uri); featDur[f] = (featDur[f] ?: 0.0) + it.dur }
+        val dirDur = HashMap<String, Double>()
+        all.forEach { val f = dirFeature(it.uri); dirDur[f] = (dirDur[f] ?: 0.0) + it.dur }
+        val mainFeat = featDur.maxByOrNull { it.value }
+        val mainDir = dirDur.maxByOrNull { it.value }
+        val half = total * 0.5
+        // 正片特征要明显占多数（≥60%），一半对一半（前后半集换了 CDN）认不出谁是正片 → 不按段删
+        val majority = total * 0.6
+        val isMain: ((Seg) -> Boolean)? = when {
+            total <= 0.0 -> null
+            mainFeat != null && mainFeat.value >= majority -> { s -> feature(s.uri) == mainFeat.key }
+            mainDir != null && mainDir.value >= majority -> { s -> dirFeature(s.uri) == mainDir.key }
+            else -> null
+        }
+        val longest = nonEmpty.maxByOrNull { b -> b.sumOf { it.dur } }
 
-        var removed = 0
+        // 先定哪些切片删（按段 + 内置正则），再整体核对安全线
+        val drop = HashSet<SegView>()
+        if (isMain != null && nonEmpty.size > 1) {
+            for (b in nonEmpty) {
+                if (b === longest) continue
+                val bDur = b.sumOf { it.dur }
+                if (bDur <= MAX_AD_BLOCK_SEC && b.none(isMain)) drop.addAll(b)
+            }
+        }
+        for (sg in all) if (BUILTIN.any { it.containsMatchIn(sg.uri) }) drop.add(sg)
+        if (drop.isEmpty()) return Filtered(rebuild(header, nonEmpty, drop), 0)
+        val kept = total - drop.sumOf { it.dur }
+        val safe = kept >= half && drop.size < all.size
+        if (!safe) {
+            lastVerdict = "去广告放弃：删完只剩 ${kept.toInt()} 秒 / 共 ${total.toInt()} 秒，原样播"
+            return Filtered(rebuild(header, nonEmpty, emptySet()), 0)
+        }
+        lastVerdict = "去广告：删 ${drop.size} 片（${(total - kept).toInt()} 秒），剩 ${kept.toInt()} / ${total.toInt()} 秒"
+        return Filtered(rebuild(header, nonEmpty, drop), drop.size)
+    }
+
+    /** 最近一次 [filterPlaylist] 的判断（诊断 / 日志用）。 */
+    var lastVerdict: String = ""
+        private set
+
+    private const val MAX_AD_BLOCK_SEC = 180.0
+
+    private fun rebuild(header: List<String>, bl: List<List<SegView>>, drop: Set<SegView>): String {
         val out = StringBuilder()
         header.forEach { out.append(it).append('\n') }
         var first = true
         var emittedKey: String? = null
         var emittedMap: String? = null
-        for (b in blocks) {
+        for (b in bl) {
             if (b.isEmpty()) continue
-            val bDur = b.sumOf { it.dur }
-            val isAdBlock = blocks.size > 1 && bDur <= 180 && b.none { feature(it.uri) == main }
-            if (isAdBlock) { removed += b.size; continue }
             var needDisc = !first
             for (sg in b) {
-                if (BUILTIN.any { it.containsMatchIn(sg.uri) }) {
-                    removed++
+                if (drop.contains(sg)) {
+                    // 段内删切片：时间戳会跳，补一个 DISCONTINUITY（fix13）
                     if (!first) needDisc = true
                     continue
                 }
@@ -144,24 +230,26 @@ object AdFilter {
             }
         }
         out.append("#EXT-X-ENDLIST\n")
-        return Filtered(out.toString(), removed)
+        return out.toString()
     }
 
     /** 最近一次去广告删掉的切片数（播放页顶部小胶囊“已去除 N 段插播广告”用）。 */
     var lastRemoved: Int = 0
         private set
 
-    private suspend fun filterToFile(url: String, ua: String, referer: String): String? {
+    private suspend fun filterToFile(url: String, ua: String, referer: String, lockTopVariant: Boolean = false): String? {
+        lastRemoved = 0
         var (text, base) = fetcher(url, ua, referer) ?: return null
         if (!text.contains("#EXTM3U")) return null
-        if (text.contains("#EXT-X-STREAM-INF")) {
+        val wasMaster = text.contains("#EXT-X-STREAM-INF")
+        if (wasMaster) {
             val sub = pickVariant(text) ?: return null
             val r = fetcher(abs(base, sub.trim()), ua, referer) ?: return null
             text = r.first; base = r.second
         }
         val f = filterPlaylist(text, base) ?: return null
-        if (f.removed == 0) return null
         lastRemoved = f.removed
+        if (f.removed == 0 && !(lockTopVariant && wasMaster)) return null
         // fix13：按地址取文件名（换源/重开时上一份还在被读，别互相覆盖）；6 小时前的旧文件顺手清掉。
         val fs = platformFileSystem()
         val dir = platformCacheDir()

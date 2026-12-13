@@ -3,6 +3,7 @@ package com.linas.zxys.adb
 import com.linas.zxys.net.Bytes
 import kotlinx.coroutines.runBlocking
 import okio.FileSystem
+import okio.buffer
 import okio.Path.Companion.toOkioPath
 import java.io.DataInputStream
 import java.io.File
@@ -237,6 +238,78 @@ class AdbThroughputTest {
         assertTrue(k4.wrte > 10_000)
         assertTrue(k4p.ms * 2 < k4.ms, "4 流并行 ${k4p.ms}ms 应明显快于单流 ${k4.ms}ms")
     }
+
+    /**
+     * 0.4.10：「iPhone 安装本机 APK 变慢」对照。0.4.9 的读法：安装协程在主线程（工具箱 act 的界面 scope，这里用 runBlocking 的单线程模拟），
+     * 每次 okio read 只拿 8K、每次 withContext(IO) 来回一趟、每次都回调进度（界面重拼字符串）。0.4.10：整段在 IO 线程、一次读满缓冲、进度 ≤10 次/秒。
+     * 两种来源都测：一键装下载到缓存的 zip 解出的 apk（fromFile(zip)）和「本机 APK」（fromFile(apk)）—— 两条路现在走同一个 install。
+     */
+    private suspend fun install049(conn: AdbConnection, apk: ApkSource, onCb: () -> Unit) {
+        val opened = mutableListOf<okio.BufferedSource>()
+        fun readerAt(offset: Long): suspend (ByteArray) -> Int {
+            val src = apk.open().buffer().also { opened += it }
+            if (offset > 0) src.skip(offset)
+            return { buf -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readCalls049++; src.read(buf, 0, buf.size) } }
+        }
+        val transfer: (Long, Long) -> Unit = { s, t -> onCb(); "正在传输 · ${s * 100 / t}% · ${s / 1e6} MB".length }
+        try {
+            if (conn.canStreamInstall) { conn.installStreaming(apk.size, readerAt(0), transfer, {}); return }
+            val remote = "/data/local/tmp/zxys_install.apk"
+            conn.pushParallel(remote, apk.size, if (conn.writeChunk < 64 * 1024) 4 else 1, ::readerAt, transfer)
+            conn.installPushed(remote, {})
+        } finally { opened.forEach { runCatching { it.close() } } }
+    }
+    private var readCalls049 = 0
+
+    @Test
+    fun localApkVsDownloadReadPath() {
+        val want = sha(apk.readBytes())
+        val dir = java.nio.file.Files.createTempDirectory("tb").toFile()
+        val local = File(dir, "picked.apk").apply { writeBytes(apk.readBytes()) }
+        val zip = File(dir, "ZXYS-Next-0.4.10-android-armeabi-v7a.zip").apply {
+            java.util.zip.ZipOutputStream(outputStream()).use { z -> z.putNextEntry(java.util.zip.ZipEntry("ZXYS-Next-0.4.10.apk")); z.write(apk.readBytes()); z.closeEntry() }
+        }
+        val sources = listOf("本机 APK" to { TvToolbox.fromFile(local.toOkioPath()) }, "一键装缓存" to { TvToolbox.fromFile(zip.toOkioPath()) })
+        val fast = Link(2, 50e6)
+        val slow = Link(1, 50e6)
+        val sb = StringBuilder("ZXYS 0.4.10 local-APK read path bench, APK $size bytes\n")
+        for ((srcName, mk) in sources) {
+            for ((boxName, md, feat, link) in listOf(
+                listOf("256K 新盒子 流式", 256 * 1024, "shell_v2,cmd", fast),
+                listOf("4K 老盒子 4 流", 4096, "", slow),
+            ).map { Quad(it[0] as String, it[1] as Int, it[2] as String, it[3] as Link) }) {
+                var cbOld = 0
+                readCalls049 = 0
+                val dev1 = FakeAdbd(md, feat, link)
+                val key = platformRsaGenerate(2048)!!
+                val (msOld, okOld) = runBlocking {
+                    val c = AdbConnection.connect("127.0.0.1", dev1.ss.localPort, key, "zxys@bench", timeoutMs = 10_000)
+                    val a = mk()
+                    val t0 = System.nanoTime(); install049(c, a) { cbOld++ }; val ms = (System.nanoTime() - t0) / 1_000_000
+                    c.close(); ms to sha((dev1.installed["stream"] ?: dev1.installed["pm"])!!)
+                }
+                dev1.close()
+                val readsOld = readCalls049
+                val dev2 = FakeAdbd(md, feat, link)
+                var cbNew = 0
+                val (msNew, okNew) = runBlocking {
+                    val c = AdbConnection.connect("127.0.0.1", dev2.ss.localPort, key, "zxys@bench", timeoutMs = 10_000)
+                    val a = mk()
+                    val t0 = System.nanoTime(); TvToolbox.install(c, a) { cbNew++ }; val ms = (System.nanoTime() - t0) / 1_000_000
+                    c.close(); ms to sha((dev2.installed["stream"] ?: dev2.installed["pm"])!!)
+                }
+                dev2.close()
+                assertEquals(want, okOld); assertEquals(want, okNew)
+                assertTrue(TvToolbox.lastReadCalls * 3 < readsOld, "$srcName/$boxName reads ${TvToolbox.lastReadCalls} vs $readsOld")
+                assertTrue(cbNew * 5 < cbOld, "$srcName/$boxName callbacks $cbNew vs $cbOld")
+                sb.append(String.format("%-8s %-14s 0.4.9: reads=%6d progress=%6d time=%6d ms | 0.4.10: reads=%5d progress=%4d time=%6d ms\n",
+                    srcName, boxName, readsOld, cbOld, msOld, TvToolbox.lastReadCalls, cbNew, msNew))
+            }
+        }
+        println(sb)
+        File("build").mkdirs(); File("build/zxys-adb-bench-0410.txt").writeText(sb.toString())
+    }
+    private data class Quad(val a: String, val b: Int, val c: String, val d: Link)
 
     @Test
     fun tvInfoAndAbiPick() {

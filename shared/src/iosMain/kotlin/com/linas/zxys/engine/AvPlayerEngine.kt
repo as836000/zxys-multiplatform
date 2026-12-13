@@ -165,6 +165,9 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         val opts: Map<Any?, Any?> = if (headers.isEmpty()) emptyMap() else mapOf("AVURLAssetHTTPHeaderFieldsKey" to headers)
         val asset = AVURLAsset.URLAssetWithURL(nsUrl, opts)
         val itm = AVPlayerItem.playerItemWithAsset(asset)
+        // 0.4.10「卡 / 断」：点播往前多缓冲 30 秒（默认由系统定，通常只有几秒）；不限码率上限（0 = 不限），让它能升到最高清
+        if (!live && !req.audioOnly) itm.preferredForwardBufferDuration = 30.0
+        itm.preferredPeakBitRate = 0.0
         item = itm
         val p = player ?: AVPlayer().also { np -> player = np; host.playerLayer.player = np }
         p.automaticallyWaitsToMinimizeStalling = true

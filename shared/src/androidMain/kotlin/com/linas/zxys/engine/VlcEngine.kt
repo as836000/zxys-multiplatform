@@ -258,8 +258,8 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         lastBufferPct = -1f
         // 0.2.2：原生崩溃哨兵——挂画面 + 硬解起播这段死了，下次启动自动进兼容模式。
         armRisky()
-        step("建 LibVLC")
-        val lib = libVlc ?: LibVLC(appContext, libVlcOptions()).also { libVlc = it }
+        step("取 LibVLC · " + ZxysAndroid.memLine())
+        val lib = libVlc ?: sharedLibVlc(appContext, libVlcOptions()).also { libVlc = it }
         step("建 MediaPlayer")
         val mp = MediaPlayer(lib)
         mediaPlayer = mp
@@ -328,7 +328,7 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
     /** 12.38：纯音频（音乐/KTV/云盘音频）——不贴画面，没有起播看门狗（没有 surface 可等）。 */
     fun playAudio(url: String, headers: Map<String, String> = emptyMap(), startMs: Long = 0L, speed: Float = 1f) {
         stop()
-        val lib = libVlc ?: LibVLC(appContext, libVlcOptions()).also { libVlc = it }
+        val lib = libVlc ?: sharedLibVlc(appContext, libVlcOptions()).also { libVlc = it }
         val mp = MediaPlayer(lib)
         mediaPlayer = mp
         pendingSeekMs = startMs
@@ -571,20 +571,16 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         CrashLog.endRisky(SAFE_KEY)
     }
 
+    /**
+     * 0.4.10：LibVLC 实例进程内共用（按选项分档：直播 / 点播 / 音乐 / 兼容模式），这里不再 release。
+     * 0.4.9 每开一个播放页（以及系统原生内核失败换 VLC 时）都新建一个 LibVLC，退出时在后台线程释放；
+     * 蓝叠（x86 + houdini 转译 ARM）上日志里点播 → 直播每次都「建 LibVLC」，一边新建一边在后台销毁上一个，
+     * 进 libvlc 的模块表 / 转译层是并发的，而且每个实例都要重新加载一遍插件（转译下慢且吃内存），
+     * 直播 85 秒后进程无 Java 堆栈地死掉。共用后整个进程同一档只建一次，MediaPlayer 照旧每路新建、后台释放。
+     */
     fun release() {
         stop()
-        val lib = libVlc
         libVlc = null
-        // 同一个单线程执行器排在 MediaPlayer 释放之后，保证先放播放器、后放 LibVLC。
-        if (lib != null) {
-            try {
-                releaseExecutor.execute {
-                    try { lib.release() } catch (_: Throwable) { }
-                }
-            } catch (_: Throwable) {
-                try { lib.release() } catch (_: Throwable) { }
-            }
-        }
     }
 
     private fun releaseInBackground(mp: MediaPlayer) {
@@ -605,6 +601,17 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
     }
 
     private companion object {
+        private val sharedLibs = HashMap<String, LibVLC>()
+
+        /** 0.4.10：同一组选项共用一个 LibVLC（见 [release]）。只在主线程调。 */
+        fun sharedLibVlc(ctx: Context, opts: ArrayList<String>): LibVLC = synchronized(sharedLibs) {
+            val key = opts.joinToString("\u0001")
+            sharedLibs[key] ?: LibVLC(ctx, opts).also {
+                sharedLibs[key] = it
+                CrashLog.trail("建 LibVLC（进程内第 ${sharedLibs.size} 个，之后共用）")
+            }
+        }
+
         /** 原生崩溃哨兵 key：命中后此机进兼容模式（设置里「解除停用」可恢复）。 */
         const val SAFE_KEY = "vlc:hw"
         // 审查第 4 条：所有引擎共用一个后台线程做 stop()/release()，按提交顺序串行执行

@@ -470,7 +470,7 @@ class AdbConnection private constructor(
         val s = try { open("exec:cmd package install -r -S $size") } catch (e: AdbException) { throw AdbStreamUnsupported(e.message ?: "") }
         try {
             val w = PacketWriter(s, writeChunk)
-            val buf = ByteArray(Adb.SYNC_DATA_MAX)
+            val buf = ByteArray(writeChunk) // 0.4.10：一次读满一个 WRTE
             var sent = 0L
             try {
                 while (sent < size) {

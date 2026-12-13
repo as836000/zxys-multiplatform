@@ -34,6 +34,7 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var layout: VLCVideoLayout? = null
     private var startJob: Job? = null
+    private var memJob: Job? = null
     // 0.2.2：画面还没挂上时来的起播请求先排队，attachSurface 拿到画面后再起播（不再直接报错）。
     private var pendingRequest: PlayRequest? = null
 
@@ -126,6 +127,11 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
             watchdog.markStart() // 起表含去广告预取（fix13）
             watchdog.start(scope)
         } else watchdog.stop()
+        memJob?.cancel()
+        memJob = scope.launch {
+            // 0.4.10：播放中每 30 秒记一行内存足迹（只留最近 20 行），原生崩溃 / 被杀后下次启动能看到走势
+            while (true) { kotlinx.coroutines.delay(30_000); com.linas.zxys.data.CrashLog.trail("播放中 · " + ZxysAndroid.memLine()) }
+        }
         startJob = scope.launch {
             val ua = request.ua.ifBlank { request.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: "" }
             val ref = request.referer.ifBlank { request.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "" }
@@ -147,6 +153,7 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
     override fun setSpeed(speed: Float) = vlc.setRate(speed)
 
     override fun stop() {
+        memJob?.cancel()
         pendingRequest = null
         startJob?.cancel()
         watchdog.stop()

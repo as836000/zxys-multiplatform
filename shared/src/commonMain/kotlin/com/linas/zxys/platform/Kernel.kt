@@ -146,12 +146,17 @@ class SwitchingPlayerEngine(
         val e = inner
         val timeout = if (live || !r.vod) NativePlayers.liveTimeoutMs else NativePlayers.vodTimeoutMs
         watchJob = scope.launch {
-            val t0 = nowMs()
+            // 0.4.10：计时从内核真正起播（去广告预取拉 m3u8 结束、playCalledWallMs 变了）开始算，预取最多让 15 秒；
+            // 0.4.9 从 play() 就开始算，预取 + 慢机器（蓝叠转译）起播加起来常超过 10 s / 4.5 s，被误判失败换成 VLC。
+            val p0 = e.playCalledWallMs
+            val armed = nowMs()
+            var t0 = armed
             while (nowMs() - t0 < timeout) {
                 delay(250)
                 if (e !== inner || e.hasStarted) return@launch
-                // 用户暂停中 / 去广告预取还没真正起播：不计时
+                // 用户暂停中：不计时
                 if (e.userPaused) return@launch
+                if (e.playCalledWallMs == p0 && nowMs() - armed < 15_000) t0 = nowMs()
             }
             if (e === inner && !e.hasStarted) fallback("${timeout / 1000} 秒没出画面")
         }

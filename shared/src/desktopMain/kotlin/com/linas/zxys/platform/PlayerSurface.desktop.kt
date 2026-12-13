@@ -68,7 +68,9 @@ actual fun PlatformPlayerSurface(engine: PlayerEngine, modifier: Modifier) {
             dstOffset = IntOffset(((cw - w) / 2f).roundToInt(), ((ch - h) / 2f).roundToInt()),
             dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
             // 0.4.9：正好 1:1 时不插值（不糊、也没有半像素偏移）
-            filterQuality = if (w.roundToInt() == srcW && h.roundToInt() == srcH) FilterQuality.None else FilterQuality.Low
+            // 0.4.10「不清晰」：缩放时 0.4.9 一律双线性（Low）；显卡渲染（Direct3D / Metal / OpenGL）改三次插值（High，放大更锐、
+            // 缩小不发虚），只有 CPU 软件渲染时（PerfFlags.imageQuality 被降成 Low）才保留双线性
+            filterQuality = if (w.roundToInt() == srcW && h.roundToInt() == srcH) FilterQuality.None else com.linas.zxys.ui.kit.PerfFlags.imageQuality
         )
         SurfaceStats.draws++
         SurfaceStats.drawNanos += System.nanoTime() - t0

@@ -43,6 +43,13 @@ object NativeLibGuard {
         val ctx = context.applicationContext ?: context
         appCtx = ctx
         nativeBridge = try { detectNativeBridge(ctx) } catch (_: Throwable) { false }
+        // 0.4.10：转译机（蓝叠等）上系统原生 ExoPlayer（纯 Java + 系统 MediaCodec，不经过转译）是更稳的默认，
+        // 但机器慢，0.4.9 的 10 s / 4.5 s 没出画面就换 libVLC（ARM 原生库全程跑在 houdini 里）——日志里就是这么换过去的。
+        // 放宽到点播 25 s、直播 15 s；真报错仍会换 VLC。
+        if (nativeBridge) {
+            com.linas.zxys.platform.NativePlayers.vodTimeoutMs = 25_000L
+            com.linas.zxys.platform.NativePlayers.liveTimeoutMs = 15_000L
+        }
         CrashLog.onJarNativePolicyChanged = { refresh() }
         CrashLog.onUnblockAll = { clearLearned() }
         CrashLog.hasPlatformBlocked = { learned().isNotEmpty() }

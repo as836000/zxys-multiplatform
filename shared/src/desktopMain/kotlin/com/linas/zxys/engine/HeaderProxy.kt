@@ -92,7 +92,10 @@ object HeaderProxy {
             if (text.contains("#EXTM3U")) {
                 val base = LocalProxyServer.address()
                 val filtered = if (adFilter && !text.contains("#EXT-X-STREAM-INF")) AdFilter.filterPlaylist(text, finalUrl)?.takeIf { it.removed > 0 }?.text else null
-                val out = rewrite(filtered ?: text, finalUrl) { proxied(base, it, packed, adFilter) }
+                // 0.4.10「不清晰」：主列表只留最高清一档（≤1080p 优先，同 fix14/15 / 安卓 AdFilter.pickVariant），
+                // Media Foundation / AVPlayer 不再从低码率起步、网一抖就一直糊着
+                val src = filtered ?: if (text.contains("#EXT-X-STREAM-INF")) AdFilter.topVariantOnly(text) else text
+                val out = rewrite(src, finalUrl) { proxied(base, it, packed, adFilter) }
                 return arrayOf(200, "application/vnd.apple.mpegurl", out, null)
             }
             return arrayOf(code, type.ifBlank { "application/octet-stream" }, text, null)
