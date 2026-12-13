@@ -83,6 +83,8 @@ interface PlayerEngine {
     fun looksStalled(): Boolean = false
     /** 画面比例。 */
     fun setVideoScale(scale: VideoScale) {}
+    /** 0.4.11 进度条：已缓冲到的位置（毫秒）；内核给不出时 -1（缓冲轨不画，不再画假的 +8%）。 */
+    val bufferedMs: Long get() = -1L
 }
 
 /** 画面：适应 / 填充 / 16:9 / 4:3 / 原始。 */

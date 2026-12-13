@@ -27,6 +27,10 @@ object ZxysDesktop {
             )
         }
         NativePlayers.backupName = "VLC"
+        // 0.4.11：下集预载 / 段落磁盘缓存（本机代理里）
+        com.linas.zxys.data.MediaPrefetch.impl = { r -> com.linas.zxys.engine.SegmentPrefetcher.prefetchNext(r) }
+        com.linas.zxys.data.MediaPrefetch.clear = { com.linas.zxys.engine.SegmentDiskCache.clear() }
+        com.linas.zxys.data.MediaPrefetch.usedBytes = { com.linas.zxys.engine.SegmentDiskCache.usedBytes() }
         com.linas.zxys.ui.kit.PerfFlags.defaultBake = true
         com.linas.zxys.ui.kit.PerfFlags.bakeBackdrop = true
         // 0.4.9：原生崩溃（JVM 写的 hs_err_pid*.log）下次启动读出来

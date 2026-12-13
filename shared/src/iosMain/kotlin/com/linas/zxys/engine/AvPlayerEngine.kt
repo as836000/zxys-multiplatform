@@ -98,6 +98,23 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         val s = CMTimeGetSeconds(it.duration)
         return if (s.isFinite() && s > 0) (s * 1000).toLong() else 0L
     }
+    /** 0.4.11：真实缓冲位置（loadedTimeRanges 里包含当前进度的那一段的结尾）。 */
+    override val bufferedMs: Long get() {
+        val it = item ?: return -1L
+        if (durationMs <= 0L) return -1L
+        val pos = positionMs / 1000.0
+        var best = -1.0
+        try {
+            it.loadedTimeRanges.forEach { v ->
+                (v as? platform.Foundation.NSValue)?.CMTimeRangeValue?.useContents {
+                    val st = CMTimeGetSeconds(start.readValue())
+                    val en = st + CMTimeGetSeconds(duration.readValue())
+                    if (st.isFinite() && en.isFinite() && st <= pos + 0.5 && en >= pos && en > best) best = en
+                }
+            }
+        } catch (_: Throwable) { }
+        return if (best >= 0) (best * 1000).toLong() else -1L
+    }
     override val isBuffering: Boolean get() = player?.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
     override val isPlaying: Boolean get() = player?.timeControlStatus == AVPlayerTimeControlStatusPlaying
     override val hasStarted: Boolean get() = started
@@ -163,10 +180,12 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         if (req.ua.isNotBlank() && headers.keys.none { it.equals("User-Agent", true) }) headers["User-Agent"] = req.ua
         if (req.referer.isNotBlank() && headers.keys.none { it.equals("Referer", true) }) headers["Referer"] = req.referer
         val opts: Map<Any?, Any?> = if (headers.isEmpty()) emptyMap() else mapOf("AVURLAssetHTTPHeaderFieldsKey" to headers)
-        val asset = AVURLAsset.URLAssetWithURL(nsUrl, opts)
+        // 0.4.11 下集预载：预载时已建好并开始加载列表的 AVURLAsset（同地址同头）直接用，起播少一轮列表请求
+        val asset = takeWarm(url, headers) ?: AVURLAsset.URLAssetWithURL(nsUrl, opts)
         val itm = AVPlayerItem.playerItemWithAsset(asset)
         // 0.4.10「卡 / 断」：点播往前多缓冲 30 秒（默认由系统定，通常只有几秒）；不限码率上限（0 = 不限），让它能升到最高清
-        if (!live && !req.audioOnly) itm.preferredForwardBufferDuration = 30.0
+        // 0.4.11 预缓存：点播往前缓冲 60 秒（内存里；AVPlayer 的 HLS 不能接磁盘缓存，见 notes）
+        if (!live && !req.audioOnly) itm.preferredForwardBufferDuration = 60.0
         itm.preferredPeakBitRate = 0.0
         item = itm
         val p = player ?: AVPlayer().also { np -> player = np; host.playerLayer.player = np }
@@ -255,6 +274,38 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         closeItem()
         started = false
         _state.value = PlayState.Idle
+    }
+
+    companion object {
+        private var warmUrl: String? = null
+        private var warmHeaders: Map<String, String> = emptyMap()
+        private var warmAsset: AVURLAsset? = null
+
+        /** 下集预载：建 AVURLAsset 并异步加载 playable / duration（AVFoundation 去拉主列表 / 媒体列表）。主线程调。 */
+        fun warm(url: String, headers: Map<String, String>) {
+            val nsUrl = (if (url.startsWith("/")) NSURL.fileURLWithPath(url) else NSURL.URLWithString(url)) ?: return
+            val opts: Map<Any?, Any?> = if (headers.isEmpty()) emptyMap() else mapOf("AVURLAssetHTTPHeaderFieldsKey" to headers)
+            val a = AVURLAsset.URLAssetWithURL(nsUrl, opts)
+            a.loadValuesAsynchronouslyForKeys(listOf("playable", "duration"), null)
+            warmUrl = url; warmHeaders = headers; warmAsset = a
+        }
+
+        private fun takeWarm(url: String, headers: Map<String, String>): AVURLAsset? {
+            if (warmUrl != url || warmHeaders != headers) return null
+            val a = warmAsset
+            warmUrl = null; warmAsset = null
+            return a
+        }
+
+        /** 屏幕能力 → DisplayCaps（HDR = 有 EDR 余量，iPhone 13 Pro 等 XDR 屏；广色域 = P3）。 */
+        fun refreshDisplayCaps() {
+            try {
+                val sc = UIScreen.mainScreen
+                com.linas.zxys.data.DisplayCaps.hdr = sc.potentialEDRHeadroom > 1.0
+                com.linas.zxys.data.DisplayCaps.wideColor = sc.traitCollection.displayGamut == platform.UIKit.UIDisplayGamutP3
+                sc.nativeBounds.useContents { com.linas.zxys.data.DisplayCaps.maxPixels = (size.width * size.height).toLong() }
+            } catch (_: Throwable) { }
+        }
     }
 
     override fun release() {

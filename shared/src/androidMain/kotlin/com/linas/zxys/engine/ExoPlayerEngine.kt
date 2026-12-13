@@ -65,8 +65,11 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     private var pending: PlayRequest? = null
     private var startJob: Job? = null
     private var memJob: Job? = null
-    private var current: PlayRequest? = null
+    @Volatile private var current: PlayRequest? = null
     private var triedHls = false
+    private var curHttp: androidx.media3.datasource.DataSource.Factory? = null
+    private var curHeaders: Map<String, String> = emptyMap()
+    private val video = ExoVideoPolicy(this)
 
     override val name: String = "ExoPlayer · Media3（安卓系统原生）"
     private val _state = MutableStateFlow(PlayState.Idle)
@@ -87,6 +90,8 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         onAction = { act, msg -> _events.tryEmit(PlayerEvent.Guard(act.name, msg)) },
         onStartFailed = { msg -> _events.tryEmit(PlayerEvent.Guard("START_FAILED", msg)) }
     )
+
+    internal fun emitGuard(action: String, msg: String) { _events.tryEmit(PlayerEvent.Guard(action, msg)) }
 
     override var switching: Boolean
         get() = watchdog.switching
@@ -123,6 +128,13 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             host?.setVideoSize(videoSize.width, videoSize.height, videoSize.pixelWidthHeightRatio)
+            player?.let { video.onVideoFormat(it, host) }
+        }
+
+        override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+            val p = player ?: return
+            video.applyHdrPolicy(p, tracks)
+            video.onVideoFormat(p, host)
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -201,6 +213,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             )
         }
         val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(20_000_000L).build()
+        // 硬解优先（MediaCodecSelector.DEFAULT 先列硬件解码器）；硬解初始化失败才退软解
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
@@ -208,33 +221,24 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             .setLoadControl(load)
             .setTrackSelector(selector)
             .setBandwidthMeter(meter)
+            // 0.4.11：播放器加载时预缓存 / 下集预载让路（同一个 PriorityTaskManager，预取优先级更低）
+            .setPriorityTaskManager(MediaCache.priority)
             .build()
+        // 帧率：系统支持无缝切换刷新率时（安卓 11+ Surface.setFrameRate）按片源帧率切（ExoPlayer 默认就是这个策略，这里写明）
+        p.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
         p.addListener(listener)
         host?.attach(p)
         player = p
         return p
     }
 
-    private fun dataSourceFactory(req: PlayRequest): DefaultDataSource.Factory {
-        val headers = LinkedHashMap<String, String>()
-        req.headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) headers[k] = v }
-        fun has(n: String) = headers.keys.any { it.equals(n, true) }
-        if (req.ua.isNotBlank() && !has("User-Agent")) headers["User-Agent"] = req.ua
-        if (req.referer.isNotBlank() && !has("Referer")) headers["Referer"] = req.referer
-        val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
-        headers.keys.filter { it.equals("User-Agent", true) }.forEach { headers.remove(it) }
-        val b = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .followSslRedirects(true)
-        val sf = TlsTrust.socketFactory()
-        val tm = TlsTrust.trustManager()
-        if (sf != null && tm != null) b.sslSocketFactory(sf, tm)
-        val http = OkHttpDataSource.Factory(b.build()).setDefaultRequestProperties(headers)
-        if (!ua.isNullOrBlank()) http.setUserAgent(ua)
-        return DefaultDataSource.Factory(ctx, http)
+    /** 0.4.11：OkHttp（全部请求头）+ 段落磁盘缓存（点播分片；列表 / 本地去广告列表 / 直播直连）。 */
+    private fun dataSourceFactory(req: PlayRequest): androidx.media3.datasource.DataSource.Factory {
+        val (headers, ua) = AndroidPrefetch.normalize(req.headers, req.ua, req.referer)
+        val http = AndroidPrefetch.httpFactory(headers, ua)
+        curHttp = http
+        curHeaders = headers
+        return MediaCache.playbackFactory(ctx, http, headers, live || !req.vod)
     }
 
     private fun prepare(req: PlayRequest, url: String, forceHls: Boolean = false) {
@@ -250,6 +254,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         val source = DefaultMediaSourceFactory(dataSourceFactory(req))
             .setLoadErrorHandlingPolicy(RetryPolicy(live))
             .createMediaSource(item)
+        video.reset(p)
         p.setMediaSource(source, if (req.startMs > 0) req.startMs else C.TIME_UNSET)
         p.playbackParameters = PlaybackParameters(req.speed.coerceIn(0.25f, 4f))
         p.playWhenReady = true
@@ -258,9 +263,58 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         activity = playWall
     }
 
+    private var aheadJob: Job? = null
+    @Volatile private var aheadFuture: java.util.concurrent.Future<*>? = null
+    private val aheadDone = HashSet<String>()
+    private var aheadFor: String? = null
+
+    /**
+     * 0.4.11 预缓存：播放器缓冲健康（≥20 秒）且此刻没在加载时，把缓冲之后、窗口以内（10 分钟；低内存盒子 3 分钟、转译机 2 分钟，
+     * 且不超过缓存上限的 1/3）的分片按顺序写进磁盘缓存。一次最多 3 片，在低优先级单线程里跑；播放器一开始加载，
+     * 预取上游就被 PriorityTaskManager 拦下让路。之后播放器读这些分片直接从磁盘拿，网络抖一下也不卡。
+     */
+    private fun readAhead(p: ExoPlayer) {
+        val req = current ?: return
+        val http = curHttp ?: return
+        if (MediaCache.get() == null) return
+        if (aheadFuture?.isDone == false) return
+        if (p.playbackState != Player.STATE_READY || p.isLoading) return
+        val pos = p.currentPosition
+        val buf = p.bufferedPosition
+        if (buf - pos < 20_000L) return
+        val m = p.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest ?: return
+        val pl = m.mediaPlaylist
+        if (!pl.hasEndTag) return
+        if (aheadFor != req.url) { aheadFor = req.url; aheadDone.clear() }
+        val bitrate = (p.videoFormat?.bitrate?.takeIf { it > 0 } ?: 4_000_000).toLong()
+        val byCap = MediaCache.capBytes / 3 * 8 * 1000 / bitrate
+        val windowMs = minOf(
+            when { NativeLibGuard.nativeBridge -> 120_000L; MediaCache.lowRam -> 180_000L; else -> 600_000L },
+            byCap
+        )
+        val todo = pl.segments.asSequence()
+            .filter { val st = it.relativeStartTimeUs / 1000; st + it.durationUs / 1000 > buf && st < pos + windowMs }
+            .map { seg -> Triple(androidx.media3.common.util.UriUtil.resolve(pl.baseUri, seg.url), seg.byteRangeOffset, seg.byteRangeLength) }
+            .filter { it.first.startsWith("http") && (it.first + "@" + it.second) !in aheadDone }
+            .take(3).toList()
+        if (todo.isEmpty()) return
+        val headers = curHeaders
+        val myUrl = req.url
+        aheadFuture = MediaCache.prefetchExecutor.submit {
+            for ((u, off, len) in todo) {
+                if (Thread.currentThread().isInterrupted || current?.url != myUrl) return@submit
+                val r = MediaCache.cacheBlocking(http, headers, u, off, len, { Thread.currentThread().isInterrupted || current?.url != myUrl })
+                if (r < 0 && Thread.currentThread().isInterrupted) return@submit
+                scope.launch { aheadDone.add("$u@$off") }
+            }
+        }
+    }
+
     // ---- WatchdogTarget / 读数 ----
     override val positionMs: Long get() = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
     override val durationMs: Long get() = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+    /** 0.4.11：真实缓冲位置（进度条缓冲轨）。 */
+    override val bufferedMs: Long get() = player?.let { p -> if (p.duration == C.TIME_UNSET) -1L else p.bufferedPosition.coerceAtLeast(0L) } ?: -1L
     override val isBuffering: Boolean get() = player?.playbackState == Player.STATE_BUFFERING
     override val isPlaying: Boolean get() = player?.isPlaying == true
     override val hasStarted: Boolean get() = started
@@ -294,6 +348,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         host?.detach()
         host = h
         if (h != null) {
+            ExoVideoPolicy.refreshDisplayCaps(h)
             h.setScale(scale)
             player?.let { h.attach(it) }
             pending?.let { pending = null; play(it) }
@@ -323,6 +378,16 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             // 0.4.10：播放中每 30 秒记一行内存足迹（只留最近 20 行），原生崩溃 / 被杀后下次启动能看到走势
             while (true) { kotlinx.coroutines.delay(30_000); com.linas.zxys.data.CrashLog.trail("播放中 · " + ZxysAndroid.memLine()) }
         }
+        aheadJob?.cancel()
+        if (request.vod && !live && !request.audioOnly) aheadJob = scope.launch {
+            // 0.4.11：每 2 秒看一次——预缓存（读到播放器缓冲之后的分片进磁盘）+ HDR 掉帧检测
+            while (true) {
+                kotlinx.coroutines.delay(2_000)
+                val p = player ?: continue
+                video.checkDrops(p, host)
+                readAhead(p)
+            }
+        }
         startJob = scope.launch {
             val ua = request.ua.ifBlank { request.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: "" }
             val ref = request.referer.ifBlank { request.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "" }
@@ -348,7 +413,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         if (userPausedFlag) play() else pause()
         return userPausedFlag
     }
-    override fun seekTo(positionMs: Long) { player?.seekTo(positionMs.coerceAtLeast(0L)) }
+    override fun seekTo(positionMs: Long) { video.markSeek(); player?.seekTo(positionMs.coerceAtLeast(0L)) }
     override fun seekBy(deltaMs: Long) {
         val p = player ?: return
         val d = durationMs
@@ -359,6 +424,9 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
 
     override fun stop() {
         memJob?.cancel()
+        aheadJob?.cancel()
+        aheadFuture?.cancel(true)
+        aheadFuture = null
         pending = null
         startJob?.cancel()
         watchdog.stop()
@@ -370,6 +438,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
 
     override fun release() {
         stop()
+        video.restoreWindow(host)
         host?.detach()
         host = null
         player?.removeListener(listener)

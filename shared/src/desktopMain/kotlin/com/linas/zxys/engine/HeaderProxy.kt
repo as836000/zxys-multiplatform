@@ -1,6 +1,7 @@
 package com.linas.zxys.engine
 
 import com.linas.zxys.data.AdFilter
+import com.linas.zxys.data.CacheKeys
 import com.linas.zxys.data.UrlUtil
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -55,16 +56,17 @@ object HeaderProxy {
      * 0.4.9：给系统原生播放器（Media Foundation / AVPlayer）用的代理地址：路径带上原地址的扩展名（/proxy/zx.m3u8?…），
      * 系统播放器按扩展名 / 类型挑解析器，没有扩展名会认不出 HLS。
      */
-    fun wrapNamed(url: String, headers: Map<String, String>, ua: String, ref: String, adFilter: Boolean): String? {
+    fun wrapNamed(url: String, headers: Map<String, String>, ua: String, ref: String, adFilter: Boolean, vod: Boolean = adFilter): String? {
         val base = LocalProxyServer.address().ifBlank { return null }
         val path = UrlUtil.pathOf(url).lowercase()
         val ext = path.substringAfterLast('/').substringAfterLast('.', "").takeIf { it.length in 2..5 && it.all { c -> c.isLetterOrDigit() } }
             ?: if (url.lowercase().contains("m3u8")) "m3u8" else "bin"
-        return "$base/proxy/zx.$ext?do=zx&af=${if (adFilter) 1 else 0}&h=${enc(packHeaders(headers, ua, ref))}&u=${enc(url)}"
+        return "$base/proxy/zx.$ext?do=zx&af=${if (adFilter) 1 else 0}&c=${if (vod) 1 else 0}&h=${enc(packHeaders(headers, ua, ref))}&u=${enc(url)}"
     }
 
-    private fun proxied(base: String, url: String, packed: String, adFilter: Boolean): String =
-        "$base/proxy?do=zx&af=${if (adFilter) 1 else 0}&h=${enc(packed)}&u=${enc(url)}"
+    /** c=1：点播会话（分片可进段落磁盘缓存 / 预缓存）。 */
+    private fun proxied(base: String, url: String, packed: String, adFilter: Boolean, cache: Boolean = false): String =
+        "$base/proxy?do=zx&af=${if (adFilter) 1 else 0}&c=${if (cache) 1 else 0}&h=${enc(packed)}&u=${enc(url)}"
 
     /** LocalProxyServer 的 handler：回 {code, mime, body, headers}。 */
     fun handle(params: MutableMap<String, String>): Array<Any?>? {
@@ -73,6 +75,15 @@ object HeaderProxy {
         val packed = params["h"] ?: ""
         val adFilter = params["af"] == "1"
         val hdr = unpackHeaders(packed)
+        val cacheOn = params["c"] == "1"
+        // 0.4.11 段落磁盘缓存：点播分片 / 文件先查缓存（预缓存线程下好的、或之前看过的），命中直接从硬盘回（Range 由 writeResult 补 206）
+        val cacheKey = if (cacheOn && CacheKeys.cacheable(url, false) && SegmentDiskCache.enabled) CacheKeys.of(url, hdr) else null
+        if (cacheKey != null) {
+            SegmentPrefetcher.onSegmentRequested(url)
+            val f = SegmentDiskCache.file(cacheKey)
+                ?: if (SegmentPrefetcher.awaitInflight(cacheKey, 15_000)) SegmentDiskCache.file(cacheKey) else null
+            if (f != null) return arrayOf(200, guessType(url), java.io.FileInputStream(f), mapOf("Content-Length" to f.length().toString()))
+        }
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             connectTimeout = 10_000
@@ -95,14 +106,23 @@ object HeaderProxy {
                 // 0.4.10「不清晰」：主列表只留最高清一档（≤1080p 优先，同 fix14/15 / 安卓 AdFilter.pickVariant），
                 // Media Foundation / AVPlayer 不再从低码率起步、网一抖就一直糊着
                 val src = filtered ?: if (text.contains("#EXT-X-STREAM-INF")) AdFilter.topVariantOnly(text) else text
-                val out = rewrite(src, finalUrl) { proxied(base, it, packed, adFilter) }
+                // 0.4.11 预缓存：点播媒体列表记下分片表（绝对地址），播放器读到哪片就往后预取
+                if (cacheOn && SegmentDiskCache.enabled && !src.contains("#EXT-X-STREAM-INF")) SegmentPrefetcher.onPlaylist(url, SegmentPrefetcher.parse(src, finalUrl), hdr)
+                val out = rewrite(src, finalUrl) { proxied(base, it, packed, adFilter, cacheOn) }
                 return arrayOf(200, "application/vnd.apple.mpegurl", out, null)
             }
             return arrayOf(code, type.ifBlank { "application/octet-stream" }, text, null)
         }
         val extra = LinkedHashMap<String, String>()
         listOf("Content-Length", "Content-Range", "Accept-Ranges").forEach { h -> conn.getHeaderField(h)?.let { extra[h] = it } }
-        return arrayOf(code, type.ifBlank { "application/octet-stream" }, stream, extra)
+        val range = params["range"]?.trim()
+        val whole = range == null || range == "bytes=0-"
+        // 整段 200 → 边转发边写缓存；播放器正在走网络时预取线程让路（clientDownloads）
+        val body: InputStream? = if (cacheKey != null && code == 200 && whole && stream != null && !looksList) {
+            SegmentPrefetcher.clientDownloads.incrementAndGet()
+            SegmentDiskCache.Tee(stream, cacheKey, conn.contentLengthLong) { SegmentPrefetcher.clientDownloads.decrementAndGet() }
+        } else stream
+        return arrayOf(code, type.ifBlank { "application/octet-stream" }, body, extra)
     }
 
     /** m3u8 逐行改写：分片/子列表行、#EXT-X-KEY / #EXT-X-MAP / #EXT-X-MEDIA 的 URI= 都换成代理地址（先转绝对）。 */
@@ -122,6 +142,14 @@ object HeaderProxy {
             }
         }
         return sb.toString()
+    }
+
+    private fun guessType(url: String): String = when (UrlUtil.pathOf(url).substringAfterLast('.', "").lowercase()) {
+        "ts" -> "video/mp2t"
+        "mp4", "m4s", "m4v" -> "video/mp4"
+        "aac" -> "audio/aac"
+        "key" -> "application/octet-stream"
+        else -> "application/octet-stream"
     }
 
     private fun abs(base: String, ref: String): String = try { UrlUtil.resolve(base, ref) } catch (_: Exception) { ref }

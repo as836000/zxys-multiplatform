@@ -299,4 +299,24 @@ ZX_API void zx_close(void* h) {
     { std::lock_guard<std::mutex> g(p->mu); }
     freePlayer(p);
 }
-ZX_API int zx_version() { return 1; }
+// 0.4.11：已缓冲到的位置（ms，取包含当前进度的那一段的结尾）；不知道返回 -1。
+ZX_API int64_t zx_buffered(void* h) {
+    Player* p = (Player*)h;
+    if (!p) return -1;
+    ensureCom();
+    std::lock_guard<std::mutex> g(p->mu);
+    if (!p->engine) return -1;
+    IMFMediaTimeRange* r = nullptr;
+    if (FAILED(p->engine->GetBuffered(&r)) || !r) return -1;
+    double pos = p->engine->GetCurrentTime();
+    double best = -1;
+    DWORD n = r->GetLength();
+    for (DWORD i = 0; i < n; i++) {
+        double s = 0, e = 0;
+        if (FAILED(r->GetStart(i, &s)) || FAILED(r->GetEnd(i, &e))) continue;
+        if (s <= pos + 0.5 && e >= pos && e > best) best = e;
+    }
+    r->Release();
+    return (best >= 0 && std::isfinite(best)) ? (int64_t)(best * 1000.0) : -1;
+}
+ZX_API int zx_version() { return 2; }

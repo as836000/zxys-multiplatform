@@ -1,5 +1,6 @@
 package com.linas.zxys.data
 
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -35,11 +36,65 @@ object AdFilter {
         if (!url.startsWith("http", true)) return url
         val low = url.substringBefore("?").lowercase()
         if (!low.endsWith(".m3u8") && !low.contains(".m3u8")) return url
-        return withContext(ioDispatcher) {
+        // 0.4.11 下集预载：预载时已经处理过这一集（30 分钟内、同一档 HDR 偏好）→ 直接用，起播省掉最多 6 秒的拉列表
+        memoLock.withLock { prepared[memoKey(url, lockTopVariant)] }?.let { m ->
+            if (nowMs() - m.at < PREPARED_TTL_MS && (m.result == url || fileStillThere(m.result))) {
+                lastRemoved = m.removed
+                lastDurationMs = m.durationMs
+                return m.result
+            }
+        }
+        var completed = false
+        val r = withContext(ioDispatcher) {
             withTimeoutOrNull(6000) {
-                try { filterToFile(url, ua, referer, lockTopVariant) } catch (_: Throwable) { null }
+                try { filterToFile(url, ua, referer, lockTopVariant).also { completed = true } } catch (_: Throwable) { null }
             } ?: url
         }
+        // 超时 / 出错不记（下次再试，免得广告回来）；正常处理完（含「没东西可删」）记 30 分钟
+        if (completed) memoLock.withLock { remember(url, lockTopVariant, r) }
+        return r
+    }
+
+    /** 0.4.11：只预处理不起播（下集预载用），结果留给下一次 [prepare]。不动 lastRemoved（当前集的胶囊还在用）。 */
+    suspend fun preparePrefetch(url: String, ua: String, referer: String, lockTopVariant: Boolean = false): String {
+        val keepRemoved = lastRemoved
+        val keepDur = lastDurationMs
+        return try { prepare(url, ua, referer, lockTopVariant) } finally { lastRemoved = keepRemoved; lastDurationMs = keepDur }
+    }
+
+    private class Memo(val result: String, val removed: Int, val durationMs: Long, val at: Long)
+    private val prepared = LinkedHashMap<String, Memo>()
+    private val memoLock = kotlinx.coroutines.sync.Mutex()
+    private const val PREPARED_TTL_MS = 30 * 60_000L
+    private fun memoKey(url: String, lock: Boolean) = url + "|" + lock + "|" + DisplayCaps.preferHdr
+
+    private fun remember(url: String, lock: Boolean, result: String) {
+        if (prepared.size > 16) prepared.remove(prepared.keys.first())
+        prepared[memoKey(url, lock)] = Memo(result, lastRemoved, lastDurationMs, nowMs())
+    }
+
+    private fun fileStillThere(u: String): Boolean = try {
+        var p = u.removePrefix("file://")
+        if (p.length > 3 && p[0] == '/' && p[2] == ':') p = p.substring(1) // file:///C:/…
+        with(okio.Path.Companion) { platformFileSystem().exists(p.toPath()) }
+    } catch (_: Throwable) { false }
+
+    /**
+     * 0.4.11 进度条：最近一次处理的媒体列表（去广告后）的总时长（EXTINF 相加），内核还没报时长时播放页用它。
+     * 0 = 不知道（没处理 / 直播）。
+     */
+    var lastDurationMs: Long = 0L
+        private set
+
+    /** 媒体列表 EXTINF 相加（毫秒）；不是点播媒体列表返回 0。 */
+    fun playlistDurationMs(text: String): Long {
+        if (!text.contains("#EXT-X-ENDLIST")) return 0L
+        var sum = 0.0
+        for (l in text.lineSequence()) {
+            val t = l.trim()
+            if (t.startsWith("#EXTINF:")) sum += t.substringAfter(':').substringBefore(',').trim().toDoubleOrNull() ?: 0.0
+        }
+        return (sum * 1000).toLong()
     }
 
     private fun abs(base: String, ref: String): String = try { UrlUtil.resolve(base, ref) } catch (_: Exception) { ref }
@@ -54,19 +109,21 @@ object AdFilter {
         return "${UrlUtil.hostOrNull(u)}$dir/$file"
     }
 
-    /** fix14/15：多码率主列表选最高清（>1080p 降权）。返回子列表的相对/绝对地址。 */
-    internal fun pickVariant(text: String): String? {
+    /**
+     * fix14/15：多码率主列表选最高清（>1080p 降权）。返回子列表的相对/绝对地址。
+     * 0.4.11：HDR 感知（[HdrInfo.score]）——屏幕支持 HDR 时 HDR 档优先、可到屏幕分辨率；不支持时优先 SDR 档。
+     */
+    internal fun pickVariant(text: String, preferHdr: Boolean = DisplayCaps.preferHdr, hdrCap: Long = DisplayCaps.hdrPixelCap): String? {
         val lines = text.lines()
         var bestSub: String? = null
         var bestScore = -1L
         lines.forEachIndexed { idx, ln ->
             if (ln.startsWith("#EXT-X-STREAM-INF")) {
                 val bw = Regex("(?<![A-Z-])BANDWIDTH=(\\d+)").find(ln)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-                val res = Regex("RESOLUTION=(\\d+)x(\\d+)").find(ln)?.let {
-                    (it.groupValues[1].toLongOrNull() ?: 0L) * (it.groupValues[2].toLongOrNull() ?: 0L)
-                } ?: 0L
-                val cap = if (res > 1920L * 1088L) -1_000_000_000_000L else 0L
-                val score = cap + res * 1000L + bw / 1000L
+                val wh = Regex("RESOLUTION=(\\d+)x(\\d+)").find(ln)?.let {
+                    (it.groupValues[1].toLongOrNull() ?: 0L) to (it.groupValues[2].toLongOrNull() ?: 0L)
+                } ?: (0L to 0L)
+                val score = HdrInfo.score(wh.first, wh.second, bw, HdrInfo.isHdrStreamInf(ln), preferHdr, hdrCap)
                 val u = lines.drop(idx + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }
                 if (u != null && score > bestScore) { bestScore = score; bestSub = u }
             }
@@ -239,6 +296,7 @@ object AdFilter {
 
     private suspend fun filterToFile(url: String, ua: String, referer: String, lockTopVariant: Boolean = false): String? {
         lastRemoved = 0
+        lastDurationMs = 0L
         var (text, base) = fetcher(url, ua, referer) ?: return null
         if (!text.contains("#EXTM3U")) return null
         val wasMaster = text.contains("#EXT-X-STREAM-INF")
@@ -249,6 +307,7 @@ object AdFilter {
         }
         val f = filterPlaylist(text, base) ?: return null
         lastRemoved = f.removed
+        lastDurationMs = playlistDurationMs(f.text)
         if (f.removed == 0 && !(lockTopVariant && wasMaster)) return null
         // fix13：按地址取文件名（换源/重开时上一份还在被读，别互相覆盖）；6 小时前的旧文件顺手清掉。
         val fs = platformFileSystem()

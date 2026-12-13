@@ -95,6 +95,12 @@ class PlayerController(
     var epName by mutableStateOf("")
     var positionMs by mutableLongStateOf(0L)
     var durationMs by mutableLongStateOf(0L)
+    /** 0.4.11：真实缓冲位置（-1 = 内核给不出）。 */
+    var bufferedMs by mutableLongStateOf(-1L)
+    private val seekHold = com.linas.zxys.data.SeekHold()
+    /** 0.4.11 下集预载：已为哪一集（代次 + 下标）发过预载。 */
+    private var preloadedFor = -1 to -1
+    private var preloadJob: Job? = null
     var playing by mutableStateOf(false)
     var buffering by mutableStateOf(true)
     var userPaused by mutableStateOf(false)
@@ -293,6 +299,8 @@ class PlayerController(
         lastStallFireMs = 0L
         liveWatchStart = now
         buffering = true
+        seekHold.clear()
+        bufferedMs = -1L
     }
 
     /** 换到某条直链立即起播、从原进度续播（换线路与换源共用，只换当前集）。 */
@@ -373,6 +381,8 @@ class PlayerController(
                 "START_FAILED" -> if (isVod && !vodSwitching && !vodDead) scope.launch { tryAltSource() }
                 // 原地重开额度用完：本集没真正播起来过才算真失败
                 "GIVE_UP" -> if (isVod && !PlaybackGuard.startedOk && !vodSwitching && !vodDead) scope.launch { tryAltSource(allowAfterFirstFrame = true) }
+                // 0.4.11：HDR / 10 bit 掉帧自动回 SDR（丝滑优先），提示一句
+                "HDR_SDR" -> showHint(ev.message, 3500)
                 else -> {}
             }
         }
@@ -630,14 +640,25 @@ class PlayerController(
         if (userPaused) playing = false
     }
 
+    /**
+     * 0.4.11 进度条不准：以前 seekBy 交给内核按「内核当前读数 + delta」算——连按时内核还没跳过去，读数是旧的，
+     * 3 下只跳 1 下；而且 500ms 轮询会把进度条拉回旧读数再跳到新位置（来回跳）。现在播放页自己记目标：
+     * 连按从上一次目标累加，内核跳到目标附近（或 6 秒超时）前进度条一直显示目标。
+     */
     fun seekBy(delta: Long) {
-        engine.seekBy(delta)
-        positionMs = (positionMs + delta).coerceIn(0, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+        val now = nowMs()
+        val base = seekHold.base(engine.positionMs.takeIf { it > 0 } ?: positionMs)
+        val target = com.linas.zxys.data.ProgressMath.clampSeek(base + delta, durationMs)
+        seekHold.begin(target, now)
+        engine.seekTo(target)
+        positionMs = target
     }
 
     fun seekTo(ms: Long) {
-        engine.seekTo(ms)
-        positionMs = ms
+        val target = com.linas.zxys.data.ProgressMath.clampSeek(ms, durationMs)
+        seekHold.begin(target, nowMs())
+        engine.seekTo(target)
+        positionMs = target
     }
 
     fun selectEpisode(i: Int) {
@@ -820,8 +841,11 @@ class PlayerController(
     private fun tick() {
         val now = nowMs()
         val pos = engine.positionMs
-        positionMs = pos
-        durationMs = engine.durationMs
+        // 0.4.11：拖动 / 快进后内核跳过去之前显示目标位置（不来回跳）；时长内核没报时用去广告列表的总时长
+        positionMs = seekHold.display(pos, now)
+        durationMs = if (isVod) com.linas.zxys.data.ProgressMath.duration(engine.durationMs, if (firstFrameMs != 0L && adFilterOn) AdFilter.lastDurationMs else 0L) else engine.durationMs
+        bufferedMs = engine.bufferedMs
+        if (isVod && !userPaused && firstFrameMs != 0L) maybePreloadNext()
         val engPlaying = engine.isPlaying
         if (engPlaying && !userPaused) playing = true
         if (pos != lastPosMs) {
@@ -861,6 +885,56 @@ class PlayerController(
     // =========================================================================
     // 断点 / 前后台
     // =========================================================================
+
+    /**
+     * 0.4.11 下集预载：片尾前 3 分钟 / 85% 起，后台把下一集解析成直链（引擎源 resolvePlay、CMS 解析页抓直链），
+     * 换进列表（换集时不再现解析），再交给平台预取：拉列表 + 去广告预处理（下集起播省掉最多 6 秒）+ 开头分片进磁盘缓存。
+     * 只发一次；不在播放线程；平台层在缓冲不够时不预取（丝滑优先）。
+     */
+    private fun maybePreloadNext() {
+        val next = com.linas.zxys.data.NextEpisode.nextIndex(playList.size, curIdx)
+        if (next < 0) return
+        if (preloadedFor == (generation to next)) return
+        if (!com.linas.zxys.data.NextEpisode.shouldPreload(positionMs, durationMs)) return
+        preloadedFor = generation to next
+        val gen = generation
+        preloadJob?.cancel()
+        preloadJob = scope.launch {
+            try {
+                val url = resolveForPreload(next) ?: return@launch
+                if (gen != generation) return@launch
+                val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: ""
+                val ref = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: ""
+                com.linas.zxys.data.MediaPrefetch.prefetch(
+                    com.linas.zxys.data.PrefetchRequest(url = url, headers = headers, ua = ua, referer = ref, adFilter = adFilterOn)
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** 下集直链（解析到了就换进列表，换集时 playAt 不再解析）。 */
+    private suspend fun resolveForPreload(idx: Int): String? {
+        val ep = playList.getOrNull(idx) ?: return null
+        val src = vodArgs?.src ?: return null
+        var url = ep.url
+        if (src.isEngineKind && idx !in resolvedIdx && !MediaUrls.isLocalProxyUrl(url) && !(url.startsWith("http") && MediaUrls.looksLikeMediaUrl(url))) {
+            val r = withTimeoutOrNull(PlayerConfig.resolveTimeoutMs) { app.repo.resolvePlay(src, currentLineName, url) }
+            val (u, h) = r?.getOrNull() ?: return null
+            if (h.isNotEmpty() && h != headers) return null // 下集要另一套头：不预载，起播时照常解析
+            url = u
+            if (idx !in switchedIndices) { replaceSlot(idx, Episode(ep.name, u)); resolvedIdx += idx }
+        } else if (!src.isEngineKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
+            val u = sniffIfPage(url)
+            if (u == url || !MediaUrls.isPlayableMediaUrl(u)) return null
+            url = u
+            if (idx !in switchedIndices) replaceSlot(idx, Episode(ep.name, u))
+        }
+        if (MediaUrls.isLocalProxyUrl(url) || !url.startsWith("http")) return null
+        return url
+    }
 
     fun saveProgressNow() {
         try {

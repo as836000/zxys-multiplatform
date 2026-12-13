@@ -428,8 +428,8 @@ private fun SeekBar(ctl: PlayerController, tv: Boolean, modifier: Modifier, seek
             },
         contentAlignment = Alignment.CenterStart
     ) {
-        // 缓冲轨：当前进度往后一段（读不到真实缓冲量，播放中画 +8%）
-        val buf = if (ctl.playing && dur > 0) (frac + 0.08f).coerceAtMost(1f) else frac
+        // 0.4.11：缓冲轨 = 内核报的真实缓冲位置（ExoPlayer / AVPlayer / MPV / 桌面系统播放器）；给不出（VLC）就不画，不再画假的 +8%
+        val buf = if (dragFrac != null) frac else com.linas.zxys.data.ProgressMath.bufferedFraction(ctl.positionMs, ctl.bufferedMs, dur).coerceAtLeast(frac)
         GoldProgress(frac, Modifier.fillMaxWidth(), buffered = buf, height = if (focused || dragFrac != null) 8.dp else if (tv) 6.dp else 4.dp)
         val knob = if (tv) (if (focused) 30.dp else 24.dp) else if (dragFrac != null) 24.dp else 16.dp
         BoxWithConstraints(Modifier.fillMaxWidth()) {

@@ -165,6 +165,7 @@ class SwitchingPlayerEngine(
     // ---- PlayerEngine ----
     override val positionMs: Long get() = inner.positionMs
     override val durationMs: Long get() = inner.durationMs
+    override val bufferedMs: Long get() = inner.bufferedMs
     override val isBuffering: Boolean get() = inner.isBuffering
     override val userPaused: Boolean get() = inner.userPaused
     override val isPlaying: Boolean get() = inner.isPlaying

@@ -50,6 +50,10 @@ object ZxysAndroid {
         com.linas.zxys.platform.NativePlayers.factory = { live -> ExoPlayerEngine(live) }
         com.linas.zxys.platform.NativePlayers.nativeName = "ExoPlayer"
         com.linas.zxys.platform.NativePlayers.backupName = "libVLC"
+        // 0.4.11：下集预载 / 段落磁盘缓存
+        com.linas.zxys.data.MediaPrefetch.impl = { r -> AndroidPrefetch.prefetch(r) }
+        com.linas.zxys.data.MediaPrefetch.clear = { MediaCache.clear() }
+        com.linas.zxys.data.MediaPrefetch.usedBytes = { MediaCache.usedBytes() }
         com.linas.zxys.platform.ScanPush.start = { onText -> com.linas.zxys.platform.startScanPushServer(onText) }
         // 4期：设备名（投屏列表）、截图存相册
         com.linas.zxys.platform.DeviceInfo.name = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)

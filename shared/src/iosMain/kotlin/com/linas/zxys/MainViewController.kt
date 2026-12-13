@@ -1,5 +1,7 @@
 package com.linas.zxys
 
+import kotlinx.coroutines.launch
+
 import androidx.compose.ui.window.ComposeUIViewController
 import com.linas.zxys.platform.AppLifecycle
 import com.linas.zxys.platform.DeviceControls
@@ -31,6 +33,18 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
     com.linas.zxys.platform.NativePlayers.canPlay = com.linas.zxys.platform.NativePlayers.httpOrFileWithout(setOf("flv", "f4v", "mkv", "avi", "wmv", "rm", "rmvb", "webm", "ts", "mpg", "mpeg", "vob"))
     com.linas.zxys.platform.NativePlayers.nativeName = "AVPlayer"
     com.linas.zxys.platform.NativePlayers.backupName = "MPV"
+    // 0.4.11：屏幕 HDR / 广色域能力；下集预载 = 去广告预处理 + AVURLAsset 预热（AVPlayer 的 HLS 接不了磁盘缓存）
+    com.linas.zxys.engine.AvPlayerEngine.refreshDisplayCaps()
+    com.linas.zxys.data.MediaPrefetch.impl = { r ->
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            val headers = LinkedHashMap<String, String>()
+            r.headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) headers[k] = v }
+            if (r.ua.isNotBlank() && headers.keys.none { it.equals("User-Agent", true) }) headers["User-Agent"] = r.ua
+            if (r.referer.isNotBlank() && headers.keys.none { it.equals("Referer", true) }) headers["Referer"] = r.referer
+            val u = if (r.adFilter) com.linas.zxys.data.AdFilter.preparePrefetch(r.url, r.ua, r.referer) else r.url
+            com.linas.zxys.engine.AvPlayerEngine.warm(u, headers)
+        }
+    }
     // 0.4.9：工具箱「安装本机 APK」用「文件」App 选择器
     com.linas.zxys.platform.IosFilePicker.install()
     DeviceControls.keepScreenOn = { on -> UIApplication.sharedApplication.idleTimerDisabled = on }

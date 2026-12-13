@@ -48,7 +48,7 @@ static NSString *describeError(NSError *e) {
     return m;
 }
 
-ZX_API int zx_version(void) { return 1; }
+ZX_API int zx_version(void) { return 2; }
 
 ZX_API void *zx_open(const char *url, const char *headers, int64_t startMs, int audioOnly) {
     @autoreleasepool {
@@ -87,6 +87,23 @@ ZX_API void *zx_open(const char *url, const char *headers, int64_t startMs, int 
         }];
         [p.player play];
         return (__bridge_retained void *)p;
+    }
+}
+
+// 0.4.11：已缓冲到的位置（ms，包含当前进度的那一段 loadedTimeRanges 的结尾）；不知道返回 -1。
+ZX_API int64_t zx_buffered(void *h) {
+    if (!h) return -1;
+    @autoreleasepool {
+        ZXPlayer *p = (__bridge ZXPlayer *)h;
+        double pos = CMTimeGetSeconds(p.player.currentTime);
+        if (!isfinite(pos)) pos = 0;
+        double best = -1;
+        for (NSValue *v in p.item.loadedTimeRanges) {
+            CMTimeRange r = [v CMTimeRangeValue];
+            double s = CMTimeGetSeconds(r.start), e = CMTimeGetSeconds(CMTimeRangeGetEnd(r));
+            if (isfinite(s) && isfinite(e) && s <= pos + 0.5 && e >= pos && e > best) best = e;
+        }
+        return best >= 0 ? (int64_t)(best * 1000.0) : -1;
     }
 }
 

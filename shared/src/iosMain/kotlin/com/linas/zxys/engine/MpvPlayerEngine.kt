@@ -97,6 +97,9 @@ class MpvPlayerEngine(
         get() = dbl("time-pos").let { if (it.isNaN() || it < 0) 0L else (it * 1000).toLong() }
     override val durationMs: Long
         get() = if (live) 0L else dbl("duration").let { if (it.isNaN() || it < 0) 0L else (it * 1000).toLong() }
+    /** 0.4.11：真实缓冲位置（mpv demuxer-cache-time = 缓存读到的绝对时间）。 */
+    override val bufferedMs: Long
+        get() = if (live) -1L else dbl("demuxer-cache-time").let { if (it.isNaN() || it <= 0) -1L else (it * 1000).toLong() }
     override val isBuffering: Boolean
         get() = loaded && !paused && (flag("paused-for-cache") || flag("seeking") || (!everPlayed))
     override val isPlaying: Boolean

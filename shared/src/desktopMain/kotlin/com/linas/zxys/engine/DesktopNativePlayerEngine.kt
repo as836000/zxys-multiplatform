@@ -43,6 +43,8 @@ interface ZxNativeLib : Library {
     fun zx_rate(h: Pointer, rate: Double)
     fun zx_volume(h: Pointer, v: Double)
     fun zx_close(h: Pointer)
+    /** 0.4.11（zx_version ≥ 2）：已缓冲到的位置 ms，-1 不知道。 */
+    fun zx_buffered(h: Pointer): Long
 }
 
 object ZxNative {
@@ -130,6 +132,10 @@ class DesktopNativePlayerEngine(private val live: Boolean) : PlayerEngine, Watch
     // ---- 读数（轮询线程每 100ms 更新一次缓存）----
     override val positionMs: Long get() = synchronized(st) { st[3] }
     override val durationMs: Long get() = synchronized(st) { st[4].coerceAtLeast(0L) }
+    @Volatile private var buffered = -1L
+    private val hasBuffered: Boolean by lazy { try { (lib?.zx_version() ?: 0) >= 2 } catch (_: Throwable) { false } }
+    /** 0.4.11：真实缓冲位置（Media Foundation GetBuffered / AVPlayer loadedTimeRanges）。 */
+    override val bufferedMs: Long get() = if (handle == null) -1L else buffered
     override val isBuffering: Boolean get() = synchronized(st) { st[1] != 0L } && handle != null
     override val isPlaying: Boolean get() = synchronized(st) { st[0] == 1L } && !userPausedFlag && handle != null
     override val hasStarted: Boolean get() = started
@@ -170,7 +176,7 @@ class DesktopNativePlayerEngine(private val live: Boolean) : PlayerEngine, Watch
         val u = request.url
         val url = if (u.startsWith("http", true)) {
             HeaderProxy.ensureInstalled()
-            HeaderProxy.wrapNamed(u, request.headers, request.ua, request.referer, request.vod && request.adFilter) ?: u
+            HeaderProxy.wrapNamed(u, request.headers, request.ua, request.referer, request.vod && request.adFilter, vod = request.vod && !live) ?: u
         } else u
         playUrl = url
         openNative(request, url, request.startMs)
@@ -209,6 +215,7 @@ class DesktopNativePlayerEngine(private val live: Boolean) : PlayerEngine, Watch
         val wh = IntArray(2)
         val tmp = LongArray(8)
         var lastStatus = 0L
+        var lastBuf = 0L
         var lastPos = -1L
         var reported = false
         try {
@@ -232,6 +239,7 @@ class DesktopNativePlayerEngine(private val live: Boolean) : PlayerEngine, Watch
                     lastStatus = now
                     l.zx_status(h, tmp)
                     synchronized(st) { System.arraycopy(tmp, 0, st, 0, 8) }
+                    if (hasBuffered && now - lastBuf >= 500) { lastBuf = now; buffered = try { l.zx_buffered(h) } catch (_: Throwable) { -1L } }
                     if (tmp[3] != lastPos) { lastPos = tmp[3]; activity = now }
                     if (!started && tmp[2] != 0L) {
                         started = true
@@ -268,6 +276,7 @@ class DesktopNativePlayerEngine(private val live: Boolean) : PlayerEngine, Watch
         // 轮询线程看到 handle 变了就退出并在它自己的线程里 zx_close；没有轮询线程才在这里关
         if (p == null || !p.isAlive) runCatching { lib?.zx_close(h) }
         synchronized(st) { st.fill(0) }
+        buffered = -1L
     }
 
     private fun applyRate(speed: Float) { handle?.let { lib?.zx_rate(it, speed.toDouble().coerceIn(0.25, 4.0)) } }
