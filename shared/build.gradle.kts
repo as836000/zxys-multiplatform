@@ -83,6 +83,7 @@ kotlin {
                 implementation(libs.libvlc.all)
                 // 0.4.9：默认内核改系统原生 Media3 / ExoPlayer（HLS、DASH、按源带请求头走 OkHttp）；libVLC 留作备用内核
                 implementation(libs.media3.exoplayer)
+                implementation(libs.media3.ui)
                 implementation(libs.media3.exoplayer.hls)
                 implementation(libs.media3.exoplayer.dash)
                 implementation(libs.media3.datasource.okhttp)

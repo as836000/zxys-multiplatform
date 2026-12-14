@@ -36,6 +36,17 @@ fun SettingsScreen(standalone: Boolean) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val first = remember { FocusRequester() }
+    val liveFirst = remember { FocusRequester() }
+    // 导入弹窗关掉后把焦点送回打开它的那一行（弹窗本身在 App 根部叠层，设置行一直在下面组合里、能直接 requestFocus）
+    var opener by remember { mutableStateOf<FocusRequester?>(null) }
+    var sheetWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(app.importSheet) {
+        if (app.importSheet != null) sheetWasOpen = true
+        else if (sheetWasOpen) {
+            sheetWasOpen = false
+            if (tv) { delay(150); runCatching { opener?.requestFocus() } }
+        }
+    }
     val pad = if (tv) 96.dp else 18.dp
     val scroll = rememberScrollState()
     Column(
@@ -62,13 +73,13 @@ fun SettingsScreen(standalone: Boolean) {
         val liveUrl = remember(tick, app.importSheet) { currentConfigOf(app.stores, live = true) }
         Group("源与导入") {
             OkImportRow("点播", vodUrl, first,
-                onOpen = { app.openImport(ImportSheetKind.Import, ImportMode.VOD) },
-                onHome = { app.openImport(ImportSheetKind.Home, ImportMode.VOD) },
-                onHistory = { app.openImport(ImportSheetKind.History, ImportMode.VOD) })
-            OkImportRow("直播", liveUrl,
-                onOpen = { app.openImport(ImportSheetKind.Import, ImportMode.LIVE) },
-                onHome = { app.openImport(ImportSheetKind.Home, ImportMode.LIVE) },
-                onHistory = { app.openImport(ImportSheetKind.History, ImportMode.LIVE) })
+                onOpen = { opener = first; app.openImport(ImportSheetKind.Import, ImportMode.VOD) },
+                onHome = { opener = first; app.openImport(ImportSheetKind.Home, ImportMode.VOD) },
+                onHistory = { opener = first; app.openImport(ImportSheetKind.History, ImportMode.VOD) })
+            OkImportRow("直播", liveUrl, liveFirst,
+                onOpen = { opener = liveFirst; app.openImport(ImportSheetKind.Import, ImportMode.LIVE) },
+                onHome = { opener = liveFirst; app.openImport(ImportSheetKind.Home, ImportMode.LIVE) },
+                onHistory = { opener = liveFirst; app.openImport(ImportSheetKind.History, ImportMode.LIVE) })
         }
         // 0.4.9：播放内核（用户要求加回这一项）：系统原生默认，播不了自动换备用
         if (com.linas.zxys.platform.NativePlayers.factory != null) Group("播放") {
@@ -80,6 +91,54 @@ fun SettingsScreen(standalone: Boolean) {
                 val next = if (app.playerKernel == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.PlayerKernel.Backup else com.linas.zxys.platform.PlayerKernel.Native
                 app.changePlayerKernel(next)
                 app.toast("默认播放内核：${next.label}")
+            }
+        }
+        // 本期：配置导出/导入（一个 JSON：源+订阅、收藏、历史/断点、设置；不含钥匙串秘密）
+        Group("备份") {
+            val scope = rememberCoroutineScope()
+            SettingRow(
+                "导出配置到文件",
+                "源地址/订阅地址都在里面，请妥善保管、不要外传",
+                "导出",
+            ) {
+                val saver = com.linas.zxys.platform.BackupFiles.saveText
+                if (saver == null) app.toast("此平台暂未接入系统保存入口（安卓可用）")
+                else scope.launch {
+                    val ok = runCatching { saver("zxys-backup.json", app.stores.exportBackupJson()) }.getOrDefault(false)
+                    app.toast(if (ok) "配置已导出" else "导出已取消")
+                }
+            }
+            SettingRow(
+                "导入配置（合并）",
+                "默认：把文件里的源/收藏/历史并进来，同键以文件为准，其余保留",
+                "导入",
+            ) {
+                val opener = com.linas.zxys.platform.BackupFiles.openText
+                if (opener == null) app.toast("此平台暂未接入系统打开入口（安卓可用）")
+                else scope.launch {
+                    val text = runCatching { opener() }.getOrNull()
+                    if (text != null) {
+                        val msg = runCatching { app.stores.importBackupJson(text, replace = false) }
+                        app.toast(msg.getOrElse { "导入失败：${it.message ?: "文件不对"}" })
+                        if (msg.isSuccess) app.importTick++
+                    }
+                }
+            }
+            SettingRow(
+                "导入配置（替换）",
+                "用文件覆盖本机同类数据（文件里没有的项不动）",
+                "替换",
+            ) {
+                val opener = com.linas.zxys.platform.BackupFiles.openText
+                if (opener == null) app.toast("此平台暂未接入系统打开入口（安卓可用）")
+                else scope.launch {
+                    val text = runCatching { opener() }.getOrNull()
+                    if (text != null) {
+                        val msg = runCatching { app.stores.importBackupJson(text, replace = true) }
+                        app.toast(msg.getOrElse { "导入失败：${it.message ?: "文件不对"}" })
+                        if (msg.isSuccess) app.importTick++
+                    }
+                }
             }
         }
         Group("投屏与电视") {

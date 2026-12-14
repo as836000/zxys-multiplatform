@@ -3,7 +3,7 @@ package com.linas.zxys.ui.cast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +25,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -366,17 +367,20 @@ internal fun SheetFrame(onClose: () -> Unit, widthTv: Float = 0.62f, content: @C
     val density = androidx.compose.ui.platform.LocalDensity.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
     fun hideKeyboard() { focus.clearFocus(); kb?.hide() }
+    val imeOpenNow by rememberUpdatedState(imeOpen)
     // TV / 宽屏：居中玻璃卡；手机：底部抽屉（效果图 ph_cast）
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
-            .clickable(remember { MutableInteractionSource() }, null) { if (imeOpen) hideKeyboard() else onClose() }
+            // 触摸点遮罩关闭保留，但不用 clickable：clickable 本身是焦点目标，电视上方向键会落到这块看不见的遮罩上（导入弹窗遥控无落点的成因之一）
+            .pointerInput(Unit) { detectTapGestures { if (imeOpenNow) hideKeyboard() else onClose() } }
             .imePadding(),
         contentAlignment = if (tv) Alignment.Center else Alignment.BottomCenter
     ) {
         Column(
             Modifier.fillMaxWidth(if (tv) widthTv else 1f).heightIn(max = if (tv) 900.dp else 720.dp)
                 .liquidGlass(if (tv) RoundedCornerShape(22.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), GlassLevel.Thick, 0.94f)
-                .clickable(remember { MutableInteractionSource() }, null) { hideKeyboard() }
+                // 同上：整卡 clickable 会抢遥控焦点（OK 只会收键盘）；改 pointerInput 只处理触摸，不进焦点链
+                .pointerInput(Unit) { detectTapGestures { hideKeyboard() } }
                 .verticalScroll(rememberScrollState())
                 .padding(if (tv) 32.dp else 18.dp).then(if (tv) Modifier else Modifier.navigationBarsPadding()),
             content = content,

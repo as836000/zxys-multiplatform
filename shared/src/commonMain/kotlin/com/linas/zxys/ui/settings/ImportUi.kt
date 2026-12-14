@@ -17,6 +17,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -176,7 +181,9 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     var selected by remember { mutableStateOf(history.firstOrNull()) }
     var push by remember { mutableStateOf<ScanPushHandle?>(null) }
     var lastPush by remember { mutableStateOf("") }
+    var pushRestart by remember { mutableStateOf(0) }
     val inputFocus = remember { FocusRequester() }
+    val confirmFocus = remember { FocusRequester() }
     val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
     ZxBackHandler(enabled = true) { onClose() }
@@ -187,7 +194,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     }
 
     // 扫码推送：弹窗开着时起局域网小服务，关掉就停（fix16 同款；iOS 没有这项）
-    DisposableEffect(Unit) {
+    DisposableEffect(pushRestart) {
         push = try {
             ScanPush.start?.invoke { raw ->
                 val r = importAndRefresh(app, raw)
@@ -198,11 +205,16 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
         onDispose { push?.stop() }
     }
 
-    fun doImport(raw: String) {
+    fun doImport(rawInput: String) {
         // 0.4.4：点「确定」/ 键盘「完成」先收键盘（iOS 上键盘会盖住结果提示）
-        kb?.hide(); focusMgr.clearFocus()
+        // TV：不能 clearFocus（遥控器焦点会被收走、再也找不到落点）；输入框为空时导入下面选中的已导配置
+        if (!tv) { kb?.hide(); focusMgr.clearFocus() }
         if (busy) return
-        if (raw.isBlank()) { msg = "先粘贴点东西"; msgOk = false; return }
+        val raw = if (rawInput.isBlank() && tv) selected.orEmpty() else rawInput
+        if (raw.isBlank()) {
+            msg = if (tv) "先在下面选一条已导配置导入，或用手机扫码推送一条" else "先粘贴点东西"
+            msgOk = false; return
+        }
         busy = true
         msg = "导入中…"
         msgOk = true
@@ -223,36 +235,62 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
         if (p != null && p.url.isNotBlank()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 12.dp)) {
                 val m = remember(p) { p.qrMatrix() }
-                if (m != null) QrCode(m, Modifier.size(if (tv) 150.dp else 120.dp))
+                // TV 上二维码要够大（沙发上 2~3 米手机相机扫）：300dp（原 150dp 在电视设计宽 1920 下只有约 150 物理像素，扫不动）
+                if (m != null) QrCode(m, Modifier.size(if (tv) 300.dp else 120.dp))
                 Column(Modifier.padding(start = 16.dp)) {
-                    Text("用手机扫码，或在浏览器打开", color = c.text, fontSize = if (tv) 17.sp else 13.sp)
-                    Text(p.url.trimEnd('/'), color = c.text, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                    Text("手机和本机须在同一个 WiFi", color = c.text3, fontSize = if (tv) 14.sp else 11.sp, modifier = Modifier.padding(top = 6.dp))
-                    if (lastPush.isNotBlank()) Text("手机刚推来一条：$lastPush", color = Color(0xFF7BD88F), fontSize = if (tv) 14.sp else 11.sp, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
+                    Text(
+                        if (tv) "用手机相机扫上面的二维码，网页里粘贴源地址再点提交，不用遥控器打字" else "用手机扫码，或在浏览器打开",
+                        color = c.text, fontSize = if (tv) 18.sp else 13.sp
+                    )
+                    Text(p.url.trimEnd('/'), color = c.text, fontSize = if (tv) 20.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text("手机和本机须在同一个 WiFi", color = c.text3, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 6.dp))
+                    if (lastPush.isNotBlank()) Text("手机刚推来一条：$lastPush", color = Color(0xFF7BD88F), fontSize = if (tv) 16.sp else 11.sp, maxLines = 3, modifier = Modifier.padding(top = 6.dp))
+                    else if (tv) Text("推送成功后这里会显示结果；本弹窗关着时服务就停了", color = c.text3, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(top = 6.dp))
                 }
+            }
+        } else if (ScanPush.start != null) {
+            // 扫码服务起不来 / 拿不到局域网 IP 时不能静默把二维码藏掉：电视上只剩粘贴框就等于没法导入。
+            // 明说原因、给重试，并提示下面的已导列表可用遥控器直接导入。
+            Column(Modifier.padding(bottom = 12.dp)) {
+                Text(
+                    if (p == null) "扫码推送服务没起来（端口被占或启动失败）。切到别的网络/关掉占用端口的程序后可重试；" +
+                        "也可以直接在下面已导列表里选一条，用遥控器按 OK 导入。"
+                    else "拿不到本机局域网地址，扫码推送用不了。先确认已连 WiFi/网络，再重试；" +
+                        "也可以直接在下面已导列表里选一条，用遥控器按 OK 导入。",
+                    color = c.text, fontSize = if (tv) 17.sp else 13.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                ZxButton("重新启动扫码服务", primary = false, onClick = { pushRestart++ })
             }
         }
         Text(
-            "粘贴链接或 JSON：点播源 JSON、直播订阅、采集接口都认；一行一个可批量导入，行首可写名字，如：非凡,https://api.ffzyapi.com/api.php/provide/vod/",
+            if (tv) "导入方式：① 手机扫码推送（上面，推荐）② 在下面已导列表里选一条按 OK 直接导入 ③ 输入框里手动输（需电视自带键盘，多数电视不可靠，仅作备用）"
+            else "粘贴链接或 JSON：点播源 JSON、直播订阅、采集接口都认；一行一个可批量导入，行首可写名字，如：非凡,https://api.ffzyapi.com/api.php/provide/vod/",
             color = c.text2, fontSize = if (tv) 16.sp else 12.sp
         )
         Spacer(Modifier.height(10.dp))
         var focused by remember { mutableStateOf(false) }
         BasicTextField(
             input, { input = it },
+            // TV 上单行：多行输入框会把遥控方向键吃成移光标，焦点出不去、也找不到「确定」。
+            // 单行时上下键不被文本编辑消费，焦点能正常在 输入框→按钮→已导列表 间移动；批量导入走手机网页。
+            singleLine = tv,
             textStyle = TextStyle(color = c.text, fontSize = if (tv) 19.sp else 14.sp, fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily),
             cursorBrush = SolidColor(c.accent),
             // 0.4.4：键盘回车键 =「完成」→ 直接导入（粘贴多行批量不受影响；手打换行用不上）
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { doImport(input) }),
-            modifier = Modifier.fillMaxWidth().heightIn(min = if (tv) 110.dp else 88.dp, max = if (tv) 220.dp else 180.dp)
+            modifier = Modifier.onPreviewKeyEvent {
+                    // TV：遥控「下」直接落到「确定」（预览拦截先于输入框自己的光标移动）；单行下输入框本身也不吃上下键
+                    if (tv && it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) { confirmFocus.requestFocus(); true } else false
+                }.fillMaxWidth().heightIn(min = if (tv) 64.dp else 88.dp, max = if (tv) 96.dp else 180.dp)
                 .liquidGlass(RoundedCornerShape(16.dp), GlassLevel.Regular)
                 .then(if (focused) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)
                 .focusRequester(inputFocus)
                 .onFocusChanged { focused = it.isFocused }.padding(14.dp),
             decorationBox = { inner ->
                 Box {
-                    if (input.isEmpty()) Text("粘贴链接或 JSON（可多行批量）", color = c.text3, fontSize = if (tv) 19.sp else 14.sp)
+                    if (input.isEmpty()) Text(if (tv) "备用手动输入：链接或 JSON（一行）" else "粘贴链接或 JSON（可多行批量）", color = c.text3, fontSize = if (tv) 19.sp else 14.sp)
                     inner()
                 }
             }
@@ -265,13 +303,21 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             // 选择：把已导列表里选中的那条（默认最新一条）填进输入框
             ZxButton("选择", primary = false, onClick = { selected?.let { input = it } })
-            ZxButton(if (busy) "导入中…" else "确定", primary = true, onClick = { doImport(input) })
+            ZxButton(
+                if (busy) "导入中…" else "确定", primary = true,
+                modifier = Modifier.onPreviewKeyEvent {
+                    if (tv && it.type == KeyEventType.KeyDown && it.key == Key.DirectionUp) { inputFocus.requestFocus(); true } else false
+                },
+                focusRequester = confirmFocus,
+                onClick = { doImport(input) }
+            )
             ZxButton("取消", primary = false, onClick = onClose)
         }
         Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
         Text(
             if (history.isEmpty()) "还没有已导配置"
-            else if (mode == ImportMode.VOD) "已导列表（点一条填进输入框；“删”只删该配置的点播源，直播订阅不动）"
+            else if (mode == ImportMode.VOD) if (tv) "已导列表（遥控器选一条按 OK 直接导入；“删”只删该配置的点播源，直播订阅不动）" else "已导列表（点一条填进输入框；“删”只删该配置的点播源，直播订阅不动）"
+            else if (tv) "已导列表（遥控器选一条按 OK 直接导入；“删”只删该配置的直播订阅，点播源不动）"
             else "已导列表（点一条填进输入框；“删”只删该配置的直播订阅，点播源不动）",
             color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold
         )
@@ -283,7 +329,8 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             configDisplay(h), color = c.text, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).zxFocusable(shape, { input = h; selected = h }, 1.02f, glow = false)
+                            // TV：选一条按 OK 就直接导入（不用再回头找「确定」、更不用打字）；手机仍是填进输入框
+                            modifier = Modifier.weight(1f).zxFocusable(shape, { selected = h; if (tv) doImport(h) else input = h }, 1.02f, glow = false)
                                 .then(if (h == selected) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Clear))
                                 .padding(horizontal = 12.dp, vertical = if (tv) 12.dp else 9.dp)
                         )
@@ -303,7 +350,15 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             }
         }
     }
-    LaunchedEffect(Unit) { if (!tv) { delay(200); runCatching { inputFocus.requestFocus() } } }
+    // 原断点：旧写法是 `if (!tv) requestFocus()`——电视上弹窗不给任何初始焦点，焦点留在弹窗背后的设置页，
+    // 遥控方向键还会落到 SheetFrame 的遮罩/整列 clickable 上，表现就是「导入弹窗里遥控没落点」。
+    // 修法与站内其它弹窗一致（PairDialog/QrSheet/CrashDialog 的 TV 初始焦点）：弹窗一出就把焦点落到输入框；
+    // 电视上再显式调起输入法（仅靠 requestFocus 不一定拉起 Leanback 输入法）；关弹窗后回焦由设置页按打开行恢复。
+    LaunchedEffect(Unit) {
+        delay(200)
+        runCatching { inputFocus.requestFocus() }
+        if (tv) kb?.show()
+    }
 }
 
 /* ---------------- 🏠：点播源 / 直播订阅（收纳在这里） ---------------- */
@@ -314,6 +369,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val scope = rememberCoroutineScope()
+    val firstFocus = remember { FocusRequester() }
     val test = remember { mutableStateMapOf<String, SourceTestState>() }
     var testing by remember { mutableStateOf(false) }
     ZxBackHandler(enabled = true) { onClose() }
@@ -324,8 +380,8 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
         SheetFrame(onClose, widthTv = 0.66f) {
             SheetTitle("点播首页源 · ${sources.size}", "点一个设为点播页默认打开的源；删除要按两下")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-                SmallAction("聚合搜索：" + if (agg) "开" else "关", highlight = agg) { agg = !agg; app.stores.saveAggSearch(agg) }
-                SmallAction(if (testing) "测速中…" else "一键测速") {
+                SmallAction("聚合搜索：" + if (agg) "开" else "关", highlight = agg, fr = firstFocus) { agg = !agg; app.stores.saveAggSearch(agg) }
+                SmallAction(if (testing) "测速中…" else "一键测速", fr = firstFocus) {
                     if (testing) return@SmallAction
                     testing = true
                     scope.launch {
@@ -374,7 +430,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
         SheetFrame(onClose, widthTv = 0.66f) {
             SheetTitle("直播首页订阅 · ${subs.size}", "点一个设为直播页默认的订阅；删除要按两下")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-                SmallAction(if (testing) "测速中…" else "一键测速") {
+                SmallAction(if (testing) "测速中…" else "一键测速", fr = firstFocus) {
                     if (testing) return@SmallAction
                     testing = true
                     scope.launch { try { SourceTester(app.repo.spider).testLiveSubs(subs) { url, st -> test[url] = st } } finally { testing = false } }
@@ -403,6 +459,8 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
             }
         }
     }
+    // 与 ImportDialog 同一断点：原先电视上无初始焦点。落在第一个动作上，向下即可到列表行。
+    if (tv) LaunchedEffect(Unit) { delay(200); runCatching { firstFocus.requestFocus() } }
 }
 
 @Composable
@@ -435,6 +493,7 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
     val current = remember { currentConfigOf(app.stores, live = mode == ImportMode.LIVE) }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
+    val firstFocus = remember { FocusRequester() }
     ZxBackHandler(enabled = true) { onClose() }
     SheetFrame(onClose, widthTv = 0.66f) {
         SheetTitle("导入历史", "点一条重新导入（换配置）")
@@ -454,7 +513,7 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
                             scope.launch {
                                 try { msg = importAndRefresh(app, raw).message } finally { busy = false }
                             }
-                        }, 1.02f, glow = false)
+                        }, 1.02f, if (i == 0) firstFocus else null, glow = false)
                             .then(if (sel) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Regular))
                             .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 14.dp else 11.dp)
                     )
@@ -462,8 +521,9 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
             }
         }
         Spacer(Modifier.height(14.dp))
-        ZxButton("关闭", primary = false, onClick = onClose)
+        ZxButton("关闭", primary = false, onClick = onClose, focusRequester = if (history.isEmpty()) firstFocus else null)
     }
+    if (tv) LaunchedEffect(Unit) { delay(200); runCatching { firstFocus.requestFocus() } }
 }
 
 /* ---------------- 小部件（原 SourcesScreen 里的） ---------------- */
@@ -480,13 +540,13 @@ private fun statusColor(t: SourceTestState?): Color {
 }
 
 @Composable
-internal fun SmallAction(text: String, highlight: Boolean = false, onClick: () -> Unit) {
+internal fun SmallAction(text: String, highlight: Boolean = false, fr: FocusRequester? = null, onClick: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val shape = RoundedCornerShape(50)
     Text(
         text, color = if (highlight) c.accent else c.text, fontSize = if (tv) 16.sp else 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-        modifier = Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, glow = false).liquidGlass(shape, GlassLevel.Clear)
+        modifier = Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, fr, glow = false).liquidGlass(shape, GlassLevel.Clear)
             .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp).wrapContentHeight())
             .padding(horizontal = if (tv) 18.dp else 12.dp, vertical = if (tv) 9.dp else 6.dp)
     )

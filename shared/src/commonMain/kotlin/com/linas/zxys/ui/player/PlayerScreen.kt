@@ -10,6 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -57,12 +59,13 @@ import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.kit.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /** 截图测试注入的假引擎（非空时不起播，画面区画影片图）。 */
 val LocalPreviewEngine = androidx.compose.runtime.staticCompositionLocalOf<com.linas.zxys.platform.PlayerEngine?> { null }
 
-private enum class Panel { Episodes, Lines, Speed, Scale, Channels, Kernel }
+private enum class Panel { Episodes, Lines, Speed, Scale, Channels, Kernel, Subtitles }
 
 private val RATES = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
 
@@ -253,6 +256,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
                     Panel.Kernel -> ListPanel("播放内核", "系统原生播不了会自动换备用；默认内核在「设置」里改", com.linas.zxys.platform.PlayerKernel.entries.map { it.label }, ctl.kernel.ordinal, tv) { i ->
                         ctl.changeKernel(com.linas.zxys.platform.PlayerKernel.entries[i]); panel = null
                     }
+                    Panel.Subtitles -> SubtitlePanel(ctl, tv) { panel = null }
                     Panel.Channels -> ChannelDrawer(ctl, tv, onPick = { panel = null })
                     null -> {}
                 }
@@ -379,6 +383,7 @@ private fun ControlsOverlay(
                     QuickPill(Icons.Outlined.FormatListBulleted, "选集", "${ctl.curIdx + 1} / ${ctl.playList.size}", tv, pillFocus) { onPanel(Panel.Episodes) }
                     QuickPill(Icons.Outlined.Route, "线路", ctl.currentLineName.ifBlank { "—" }, tv) { if (ctl.lines.size > 1) onPanel(Panel.Lines) else app.toast("这部片只有一条线路") }
                     QuickPill(Icons.Outlined.Speed, "倍速", formatSpeed(ctl.speed), tv) { onPanel(Panel.Speed) }
+                    QuickPill(Icons.Outlined.Subtitles, "字幕/音轨", subtitlePillValue(ctl), tv) { onPanel(Panel.Subtitles) }
                     QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
                     if (ctl.hasKernels) QuickPill(Icons.Outlined.Tune, "内核", ctl.kernel.label, tv) { onPanel(Panel.Kernel) }
                     QuickPill(Icons.Outlined.Shield, "去广告", if (ctl.adFilterOn) "已开" else "已关", tv, highlight = ctl.adFilterOn) { ctl.toggleAdFilter(); onPoke() }
@@ -387,6 +392,7 @@ private fun ControlsOverlay(
                     val n = ctl.currentChannel?.lines?.size ?: 0
                     QuickPill(Icons.Outlined.Route, "线路", if (n > 0) "${ctl.lineIdx + 1} / $n" else "—", tv) { if (n > 1) ctl.selectLiveLine((ctl.lineIdx + 1) % n) }
                     QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
+                    QuickPill(Icons.Outlined.Subtitles, "音轨", subtitlePillValue(ctl), tv) { onPanel(Panel.Subtitles) }
                     if (ctl.hasKernels) QuickPill(Icons.Outlined.Tune, "内核", ctl.kernel.label, tv) { onPanel(Panel.Kernel) }
                     var fav by remember(ctl.curCh, ctl.lineIdx) { mutableStateOf(ctl.isLiveFav()) }
                     QuickPill(if (fav) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, "收藏", if (fav) "已收藏" else "", tv, highlight = fav) {
@@ -604,6 +610,73 @@ private fun ListPanel(title: String, sub: String, items: List<String>, selected:
         }
     }
     LaunchedEffect(Unit) { if (tv) { delay(80); runCatching { first.requestFocus() } } }
+}
+
+private fun subtitlePillValue(ctl: PlayerController): String {
+    if (!ctl.tracksSupported) return "不支持"
+    val texts = ctl.tracks.filter { it.kind == com.linas.zxys.platform.TrackKind.Text }
+    val sel = texts.firstOrNull { it.selected }
+    return sel?.label?.take(10) ?: if (texts.isEmpty()) "无字幕" else "已关"
+}
+
+@Composable
+private fun TrackRow(text: String, selected: Boolean, tv: Boolean, onClick: () -> Unit) {
+    val c = ZxTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.04f, null, glow = false)
+            .then(if (selected) Modifier.glassSelected(shape, c.text) else Modifier.liquidGlass(shape, GlassLevel.Clear))
+            .padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text, color = if (selected) c.bg else c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (selected) Text("✓", color = c.bg, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 本期：字幕 / 音轨面板。引擎不支持时明说原因，不放假按钮。 */
+@Composable
+private fun SubtitlePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit) {
+    val c = ZxTheme.colors
+    val scope = rememberCoroutineScope()
+    val audios = ctl.tracks.filter { it.kind == com.linas.zxys.platform.TrackKind.Audio }
+    val texts = ctl.tracks.filter { it.kind == com.linas.zxys.platform.TrackKind.Text }
+    val selAudio = audios.firstOrNull { it.selected }
+    val selText = texts.firstOrNull { it.selected }
+    PanelBox("字幕 / 音轨", if (ctl.tracksSupported) "选择按集记忆，换集自动套用" else "当前内核不支持", tv) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
+            if (!ctl.tracksSupported) {
+                Text(
+                    "当前内核（${ctl.engine.name}）不支持字幕/音轨切换。\n安卓请在「内核」里切到系统原生；外挂字幕本期仅安卓系统原生可用。\n字幕延迟暂不支持。",
+                    color = c.text2, fontSize = if (tv) 18.sp else 14.sp, lineHeight = if (tv) 26.sp else 20.sp,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                Text("音轨", color = c.accent, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                TrackRow("自动（内核默认）", selAudio == null, tv) { ctl.selectAudioTrack(null); onDone() }
+                audios.forEach { t -> TrackRow(t.label, t.id == selAudio?.id, tv) { ctl.selectAudioTrack(t); onDone() } }
+                if (audios.isEmpty()) Text("本片暂无可选音轨", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
+                Text("字幕", color = c.accent, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                TrackRow("关闭字幕", selText == null, tv) { ctl.selectSubtitleTrack(null); onDone() }
+                texts.forEach { t ->
+                    val ext = ctl.externalSubtitle
+                    val label = if (ext != null && (t.label == ext.name || t.id.endsWith(":zxys-ext"))) "${t.label}（外挂）" else t.label
+                    TrackRow(label, t.id == selText?.id, tv) { ctl.selectSubtitleTrack(t); onDone() }
+                }
+                if (texts.isEmpty()) Text("本片暂无字幕轨，可选外挂字幕", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
+                if (ctl.isVod) {
+                    Text("外挂字幕", color = c.accent, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                    TrackRow(ctl.externalSubtitle?.name?.takeIf { it.isNotBlank() } ?: "选择字幕文件（srt / ass / vtt）", ctl.externalSubtitle != null, tv) {
+                        scope.launch { ctl.pickExternalSubtitle() }
+                    }
+                    if (ctl.externalSubtitle != null) TrackRow("移除外挂字幕", false, tv) { ctl.clearExternalSubtitle() }
+                }
+                Text("字幕大小", color = c.accent, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                TrackRow("大小 ${ctl.subtitleFontScale}x（点按循环）", false, tv) { ctl.cycleSubtitleFontScale() }
+                Text("字幕延迟暂不支持本期。", color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+    }
 }
 
 @Composable

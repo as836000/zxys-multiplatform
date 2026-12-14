@@ -1,8 +1,7 @@
 package com.linas.zxys.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -42,13 +42,14 @@ fun CrashDialog(text: String, onClose: () -> Unit) {
     Box(
         // 0.2.8：点弹窗外面就关（以前点外面没反应，手机上只能找「关闭」）
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
-            .clickable(remember { MutableInteractionSource() }, null) { onClose() },
+            // 不用 clickable 当遮罩：它本身是焦点目标，电视遥控会落到看不见的遮罩上（与 SheetFrame 同修）
+            .pointerInput(Unit) { detectTapGestures { onClose() } },
         contentAlignment = Alignment.Center
     ) {
         Column(
             Modifier.fillMaxWidth(if (tv) 0.7f else 0.94f).fillMaxHeight(0.82f)
                 .liquidGlass(RoundedCornerShape(22.dp), GlassLevel.Thick, 0.94f)
-                .clickable(remember { MutableInteractionSource() }, null) {}
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(if (tv) 32.dp else 18.dp)
         ) {
             Text("上次闪退日志", color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black)

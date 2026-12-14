@@ -404,6 +404,142 @@ class Stores(
         }
     }
 
+
+    // ---- 本期：字幕/音轨按集记忆（subtitle_prefs.json = {key: {...}}，key = vod:源api:vodId:集名）----
+    /** [audioLabel]/[subLabel] 为主匹配（换线路/换源时 id 可能变，label+语言更稳）；[audioId]/[subId] 为同线路直达。 */
+    data class SubtitlePref(
+        val audioId: String = "", val audioLabel: String = "", val audioLang: String = "",
+        val subId: String = "", val subLabel: String = "", val subLang: String = "", val subOff: Boolean = false,
+        val externalUri: String = "", val externalName: String = "",
+        val fontScale: Float = 1f
+    ) {
+        fun toJson() = buildJsonObject {
+            put("audioId", audioId); put("audioLabel", audioLabel); put("audioLang", audioLang)
+            put("subId", subId); put("subLabel", subLabel); put("subLang", subLang); put("subOff", subOff)
+            put("externalUri", externalUri); put("externalName", externalName); put("fontScale", fontScale.toDouble())
+        }
+        companion object {
+            fun fromJson(o: JsonObject) = SubtitlePref(
+                audioId = o.optString("audioId"), audioLabel = o.optString("audioLabel"), audioLang = o.optString("audioLang"),
+                subId = o.optString("subId"), subLabel = o.optString("subLabel"), subLang = o.optString("subLang"),
+                subOff = o.optBoolean("subOff"),
+                externalUri = o.optString("externalUri"), externalName = o.optString("externalName"),
+                fontScale = o.optDouble("fontScale", 1.0).toFloat().coerceIn(0.5f, 2.5f)
+            )
+        }
+    }
+
+    fun loadSubtitlePref(key: String): SubtitlePref? {
+        if (key.isBlank()) return null
+        val o = readObject("subtitle_prefs.json").optJSONObject(key) ?: return null
+        return SubtitlePref.fromJson(o)
+    }
+
+    fun saveSubtitlePref(key: String, pref: SubtitlePref) {
+        if (key.isBlank()) return
+        transaction {
+            val all = readObject("subtitle_prefs.json")
+            writeObject("subtitle_prefs.json", all.with(key, pref.toJson()))
+        }
+    }
+
+    // ---- 本期：配置导出/导入（一个 JSON：源配置 + 收藏 + 历史/断点 + 设置）----
+    // 只导白名单文件（本机 Stores 的明文 JSON）；SecureStore/钥匙串里的秘密不走这里、不会被写进导出。
+    // 导出含源地址/订阅地址，界面会提示妥善保管。
+    private val backupFiles = listOf(
+        "vod_sources.json", "live_subs.json", "live_custom.json", "radio_stations.json",
+        "favorites.json", "watch_progress.json", "saved_links.json", "subtitle_prefs.json",
+        "playback.json", "last_vod.json", "last_live.json", "wallpaper.json", "agg_search.json", "tv_preview.json"
+    )
+    private val backupScalarArrays = setOf("wallpaper.json", "agg_search.json", "tv_preview.json")
+
+    fun exportBackupJson(): String = transaction {
+        val files = buildJsonObject {
+            for (name in backupFiles) {
+                val raw = readStoredText(name) ?: continue
+                val el = parseJsonOrNull(raw) ?: continue
+                put(name, el)
+            }
+        }
+        buildJsonObject {
+            put("app", "zxys"); put("format", 1); put("exportedAt", nowMs())
+            put("warning", "此文件包含源地址/订阅地址，请妥善保管，不要外传。")
+            put("files", files)
+        }.toString()
+    }
+
+    /**
+     * 导入导出文件。[replace]=false 合并（默认，界面明说）：数组按各自键去重追加、同键对象以文件里的为准；
+     * [replace]=true 替换：白名单文件用文件里的覆盖（文件里没有的项不动）。返回给用户看的结果句；格式不对抛 IllegalArgumentException。
+     */
+    fun importBackupJson(text: String, replace: Boolean): String = transaction {
+        val root = parseJsonObjectOrNull(text) ?: throw IllegalArgumentException("不是有效的备份文件")
+        if (root.optString("app") != "zxys") throw IllegalArgumentException("不是 zxys 配置备份文件")
+        val files = root.optJSONObject("files") ?: throw IllegalArgumentException("备份文件缺少数据段")
+        var touched = 0
+        for (name in backupFiles) {
+            val incoming = files[name] ?: continue
+            // 形状不对的项跳过（不拿坏数据覆盖本机）
+            if (name in backupScalarArrays) { if (incoming !is JsonArray) continue }
+            else if (name == "favorites.json" || name == "subtitle_prefs.json" || name == "playback.json" || name == "last_vod.json" || name == "last_live.json") {
+                if (incoming !is JsonObject) continue
+            } else if (incoming !is JsonArray) continue
+            val merged = if (replace) incoming else mergeBackup(name, incoming)
+            if (writeRaw(name, merged.toString())) touched++
+        }
+        if (touched == 0) throw IllegalArgumentException("备份文件里没有可导入的数据")
+        "已导入 $touched 类数据（${if (replace) "替换" else "合并"}）"
+    }
+
+    private fun mergeBackup(name: String, incoming: JsonElement): JsonElement {
+        fun arrOf(el: JsonElement?): JsonArray = el as? JsonArray ?: JsonArray(emptyList())
+        fun objKey(el: JsonElement, vararg fields: String): String {
+            val o = el as? JsonObject ?: return el.toString()
+            return fields.joinToString("\u0001") { o.optString(it) }
+        }
+        return when (name) {
+            "vod_sources.json" -> {
+                // 按老去重键 api(+jar ext)：同键以导入文件为准，其余保留
+                val cur = loadVodSources()
+                val byKey = LinkedHashMap<String, JsonObject>()
+                for (v in cur) byKey[dedupKey(v)] = v.toJson()
+                var added = 0
+                for (o in arrOf(incoming).mapNotNull { it as? JsonObject }) {
+                    val v = VodSource.fromJson(o)
+                    if (v.name.isBlank() || v.api.isBlank()) continue
+                    val k = dedupKey(v)
+                    if (k !in byKey) { byKey[k] = v.copy(id = randomId()).toJson(); added++ } else byKey[k] = o
+                }
+                JsonArray(byKey.values.toList())
+            }
+            "watch_progress.json" -> {
+                val byKey = LinkedHashMap<String, JsonObject>()
+                for (o in readArray(name).mapNotNull { it as? JsonObject }) byKey[o.optString("key")] = o
+                for (o in arrOf(incoming).mapNotNull { it as? JsonObject }) byKey[o.optString("key")] = o
+                JsonArray(byKey.values.sortedByDescending { it.optLong("updatedAt") }.take(20))
+            }
+            "live_subs.json" -> JsonArray((readArray(name) + arrOf(incoming)).mapNotNull { it as? JsonElement }.distinctBy { objKey(it, "url") })
+            "live_custom.json" -> JsonArray((readArray(name) + arrOf(incoming)).distinctBy { objKey(it, "url") })
+            "radio_stations.json" -> JsonArray((readArray(name) + arrOf(incoming)).distinctBy { objKey(it, "url") })
+            "saved_links.json" -> JsonArray((readArray(name) + arrOf(incoming)).distinctBy { objKey(it, "url") })
+            "favorites.json" -> {
+                val inc = incoming as JsonObject; val cur = readObject(name)
+                val vod = LinkedHashMap<String, JsonElement>()
+                for (e in arrOf(cur.optJSONArray("vod"))) vod[objKey(e, "sourceApi", "vodId")] = e
+                for (e in arrOf(inc.optJSONArray("vod"))) vod[objKey(e, "sourceApi", "vodId")] = e
+                val live = LinkedHashMap<String, JsonElement>()
+                for (e in arrOf(cur.optJSONArray("live"))) live[objKey(e, "url")] = e
+                for (e in arrOf(inc.optJSONArray("live"))) live[objKey(e, "url")] = e
+                buildJsonObject { put("vod", JsonArray(vod.values.toList())); put("live", JsonArray(live.values.toList())) }
+            }
+            "subtitle_prefs.json" -> {
+                val cur = readObject(name); val inc = incoming as JsonObject
+                JsonObject(cur + inc)
+            }
+            else -> incoming // 设置类单值：合并也以导入文件为准
+        }
+    }
+
     // ---- 上次自动查新版的时间：update_check.json = [ms] ----
     fun loadLastUpdateCheck(): Long = readArray("update_check.json").optLong(0, 0)
     fun saveLastUpdateCheck(ms: Long) = writeArray("update_check.json", JsonArray(listOf(JsonPrimitive(ms))))

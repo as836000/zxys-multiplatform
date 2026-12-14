@@ -13,6 +13,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
+import com.linas.zxys.platform.ExternalSubtitle
+import com.linas.zxys.platform.TrackInfo
+import com.linas.zxys.platform.TrackKind
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -83,6 +89,15 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     private var playWall = 0L
     private var startMs = 0L
     private var scale = VideoScale.Fit
+    // 本期：字幕/音轨面板
+    private var selectorRef: DefaultTrackSelector? = null
+    private val _tracks = MutableStateFlow<List<TrackInfo>>(emptyList())
+    override val trackList: StateFlow<List<TrackInfo>> = _tracks
+    override val supportsTrackSelection: Boolean = true
+    private var trackIndexById: Map<String, Pair<androidx.media3.common.TrackGroup, Int>> = emptyMap()
+    private var fontScaleNow = 1f
+    private var externalSubsNow: List<ExternalSubtitle> = emptyList()
+    override val subtitleFontScale: Float get() = fontScaleNow
 
     private val watchdog = VodWatchdog(
         target = this,
@@ -135,7 +150,10 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             val p = player ?: return
             video.applyHdrPolicy(p, tracks)
             video.onVideoFormat(p, host)
+            publishTracks(tracks)
         }
+
+        override fun onCues(cueGroup: CueGroup) { host?.showCues(cueGroup.cues) }
 
         override fun onPlayerError(error: PlaybackException) {
             val req = current
@@ -151,6 +169,66 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             _state.value = PlayState.Error
             _events.tryEmit(PlayerEvent.Error("ExoPlayer ${error.errorCodeName}" + (error.cause?.message?.let { "：" + it.take(120) } ?: "")))
         }
+    }
+
+    /** 本期：把 ExoPlayer 轨道组摊成面板列表（音轨/字幕轨分开上报，id 带组内下标）。 */
+    private fun publishTracks(tracks: androidx.media3.common.Tracks) {
+        val list = mutableListOf<TrackInfo>()
+        val map = HashMap<String, Pair<androidx.media3.common.TrackGroup, Int>>()
+        for (g in tracks.groups) {
+            val kind = when (g.type) {
+                C.TRACK_TYPE_AUDIO -> TrackKind.Audio
+                C.TRACK_TYPE_TEXT -> TrackKind.Text
+                else -> continue
+            }
+            val group = g.mediaTrackGroup
+            for (i in 0 until g.length) {
+                val f = g.getTrackFormat(i)
+                val label = listOfNotNull(
+                    f.label?.takeIf { it.isNotBlank() },
+                    f.language?.takeIf { it.isNotBlank() }
+                ).joinToString(" · ").ifBlank { f.id ?: "轨道 ${i + 1}" }
+                val id = "${kind.name}:$i:${f.id ?: i}"
+                map[id] = group to i
+                list.add(TrackInfo(id, kind, label, f.language ?: "", selected = g.isTrackSelected(i)))
+            }
+        }
+        trackIndexById = map
+        _tracks.value = list
+    }
+
+    override fun selectTrack(id: String?, kind: TrackKind) {
+        val sel = selectorRef ?: return
+        val type = if (kind == TrackKind.Audio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+        val b = sel.buildUponParameters()
+        if (id == null) {
+            if (kind == TrackKind.Text) b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            else b.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+        } else {
+            val (group, idx) = trackIndexById[id] ?: return
+            b.setTrackTypeDisabled(type, false)
+            b.clearOverridesOfType(type)
+            b.addOverride(TrackSelectionOverride(group, listOf(idx)))
+        }
+        sel.setParameters(b)
+    }
+
+    override fun setSubtitleFontScale(scale: Float) {
+        fontScaleNow = scale.coerceIn(0.5f, 2.5f)
+        host?.setSubtitleScale(fontScaleNow)
+    }
+
+    /** 本期：播放中换外挂字幕 —— 以当前进度重建媒体项（字幕轨随之上报，面板再选它）。 */
+    override fun setExternalSubtitles(list: List<ExternalSubtitle>) {
+        externalSubsNow = list
+        val r = current ?: return
+        val p = player ?: return
+        if (p.currentMediaItem == null) return
+        val pos = positionMs
+        val wasPaused = userPausedFlag
+        started = false
+        prepare(r.copy(startMs = pos, externalSubtitles = list), r.url)
+        p.playWhenReady = !wasPaused
     }
 
     private val reconnectTimes = ArrayDeque<Long>()
@@ -212,6 +290,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
                     .setExceedRendererCapabilitiesIfNecessary(true)
             )
         }
+        selectorRef = selector
         val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(20_000_000L).build()
         // 硬解优先（MediaCodecSelector.DEFAULT 先列硬件解码器）；硬解初始化失败才退软解
         val renderers = DefaultRenderersFactory(ctx)
@@ -245,7 +324,22 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         com.linas.zxys.data.CrashLog.trail("ExoPlayer 起播（${if (live) "直播" else "点播"}${if (NativeLibGuard.nativeBridge) "，转译机" else ""}）· " + ZxysAndroid.memLine())
         val p = ensurePlayer()
         val low = url.substringBefore('?').lowercase()
+        val subs = req.externalSubtitles.ifEmpty { externalSubsNow }
         val item = MediaItem.Builder().setUri(Uri.parse(url)).apply {
+            if (subs.isNotEmpty()) {
+                setSubtitleConfigurations(subs.map { sub ->
+                    val low = sub.uri.substringBefore('?').lowercase()
+                    val mime = when {
+                        low.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+                        low.endsWith(".ass") || low.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+                        low.endsWith(".ttml") || low.endsWith(".xml") -> MimeTypes.APPLICATION_TTML
+                        else -> MimeTypes.APPLICATION_SUBRIP
+                    }
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.uri))
+                        .setMimeType(mime).setId("zxys-ext").setLabel(sub.name.ifBlank { "外挂字幕" })
+                        .setLanguage(sub.language).setSelectionFlags(1).build()
+                })
+            }
             when {
                 forceHls || low.endsWith(".m3u8") || low.contains(".m3u8") -> setMimeType(MimeTypes.APPLICATION_M3U8)
                 low.endsWith(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD)
@@ -350,6 +444,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         if (h != null) {
             ExoVideoPolicy.refreshDisplayCaps(h)
             h.setScale(scale)
+            h.setSubtitleScale(fontScaleNow)
             player?.let { h.attach(it) }
             pending?.let { pending = null; play(it) }
         }
@@ -368,6 +463,9 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         triedHls = false
         reconnectTimes.clear()
         startMs = request.startMs
+        externalSubsNow = request.externalSubtitles
+        fontScaleNow = request.subtitleFontScale.coerceIn(0.5f, 2.5f)
+        host?.setSubtitleScale(fontScaleNow)
         if (request.vod && !request.audioOnly) {
             if (request.newEpisode) PlaybackGuard.onNewEpisode()
             watchdog.markStart()
@@ -432,6 +530,8 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         watchdog.stop()
         player?.stop()
         player?.clearMediaItems()
+        _tracks.value = emptyList()
+        trackIndexById = emptyMap()
         started = false
         _state.value = PlayState.Idle
     }
@@ -475,6 +575,7 @@ private const val MAX_RECONNECT = 4
 @OptIn(UnstableApi::class)
 class ExoVideoLayout(context: Context) : FrameLayout(context) {
     private val surface = SurfaceView(context)
+    private val subtitleView = androidx.media3.ui.SubtitleView(context)
     private var player: ExoPlayer? = null
     private var vw = 0
     private var vh = 0
@@ -484,6 +585,14 @@ class ExoVideoLayout(context: Context) : FrameLayout(context) {
     init {
         setBackgroundColor(android.graphics.Color.BLACK)
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        // 本期：SubtitleView 浮层（SurfaceView 本身不画字幕；字号缩放走 setFractionalTextSize）
+        addView(subtitleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        subtitleView.setApplyEmbeddedStyles(true)
+    }
+
+    fun showCues(cues: List<Cue>) { subtitleView.setCues(cues) }
+    fun setSubtitleScale(scale: Float) {
+        subtitleView.setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * scale.coerceIn(0.5f, 2.5f))
     }
 
     fun attach(p: ExoPlayer) {

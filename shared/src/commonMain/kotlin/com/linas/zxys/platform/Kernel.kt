@@ -81,7 +81,10 @@ class SwitchingPlayerEngine(
     private var released = false
     private var scaleNow = VideoScale.Fit
     private var speedNow = 1f
+    private var fontScaleNow = 1f
+    private var externalSubsNow: List<ExternalSubtitle> = emptyList()
     private var switchingFlag = false
+    private val _tracks = MutableStateFlow<List<TrackInfo>>(emptyList())
 
     init { pipe() }
 
@@ -93,7 +96,9 @@ class SwitchingPlayerEngine(
     private fun pipe() {
         pipeJob?.cancel()
         val e = inner
+        _tracks.value = emptyList()
         pipeJob = scope.launch {
+            launch { e.trackList.collect { if (e === inner) _tracks.value = it } }
             launch { e.state.collect { if (e === inner) _state.value = it } }
             launch {
                 e.events.collect { ev ->
@@ -127,6 +132,7 @@ class SwitchingPlayerEngine(
         val e = make(k)
         e.switching = switchingFlag
         runCatching { e.setVideoScale(scaleNow) }
+        runCatching { e.setSubtitleFontScale(fontScaleNow) }
         _current.value = e
         pipe()
         _events.tryEmit(PlayerEvent.KernelSwitched(k.label, reason, auto))
@@ -178,6 +184,13 @@ class SwitchingPlayerEngine(
         set(v) { switchingFlag = v; inner.switching = v }
     override fun looksStalled(): Boolean = inner.looksStalled()
     override fun setVideoScale(scale: VideoScale) { scaleNow = scale; inner.setVideoScale(scale) }
+    // ---- 本期：字幕/音轨透传当前内核；换内核后字号与外挂字幕靠 lastRequest 重播保留 ----
+    override val supportsTrackSelection: Boolean get() = inner.supportsTrackSelection
+    override val trackList: StateFlow<List<TrackInfo>> = _tracks
+    override fun selectTrack(id: String?, kind: TrackKind) = inner.selectTrack(id, kind)
+    override fun setSubtitleFontScale(scale: Float) { fontScaleNow = scale; inner.setSubtitleFontScale(scale) }
+    override val subtitleFontScale: Float get() = fontScaleNow
+    override fun setExternalSubtitles(list: List<ExternalSubtitle>) { externalSubsNow = list; lastRequest = lastRequest?.copy(externalSubtitles = list); inner.setExternalSubtitles(list) }
 
     // ---- WatchdogTarget（播放页读帧数判断画面在不在动）----
     override fun displayedFrames(): Int = (inner as? WatchdogTarget)?.displayedFrames() ?: -1
@@ -191,6 +204,8 @@ class SwitchingPlayerEngine(
         if (released) return
         lastRequest = request
         speedNow = request.speed
+        fontScaleNow = request.subtitleFontScale
+        externalSubsNow = request.externalSubtitles
         // 本页系统原生失败过 / 地址系统播放器不认 → 直接备用（不白等超时）
         if (_kernel.value == PlayerKernel.Native && (nativeFailed || !NativePlayers.canPlay(request.url))) {
             watchJob?.cancel()
@@ -200,6 +215,7 @@ class SwitchingPlayerEngine(
             val e = make(PlayerKernel.Backup)
             e.switching = switchingFlag
             runCatching { e.setVideoScale(scaleNow) }
+            runCatching { e.setSubtitleFontScale(fontScaleNow) }
             _current.value = e
             pipe()
             if (!nativeFailed) _events.tryEmit(PlayerEvent.KernelSwitched(PlayerKernel.Backup.label, "系统播放器不支持这种地址", true))

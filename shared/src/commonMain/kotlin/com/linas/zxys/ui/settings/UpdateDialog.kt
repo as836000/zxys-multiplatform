@@ -1,8 +1,7 @@
 package com.linas.zxys.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -11,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -37,13 +37,14 @@ fun UpdateDialog(f: SelfUpdate.Found, onClose: () -> Unit) {
     ZxBackHandler(enabled = true) { onClose() }
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
-            .clickable(remember { MutableInteractionSource() }, null) { if (!app.updateBusy) onClose() },
+            // 不用 clickable 当遮罩：它本身是焦点目标，电视遥控会落到看不见的遮罩上（与 SheetFrame 同修）
+            .pointerInput(Unit) { detectTapGestures { if (!app.updateBusy) onClose() } },
         contentAlignment = Alignment.Center
     ) {
         Column(
             Modifier.fillMaxWidth(if (tv) 0.5f else 0.9f)
                 .liquidGlass(RoundedCornerShape(22.dp), GlassLevel.Thick, 0.94f)
-                .clickable(remember { MutableInteractionSource() }, null) {}
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(if (tv) 32.dp else 20.dp)
         ) {
             Text("有新版本 ${f.version}", color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black)

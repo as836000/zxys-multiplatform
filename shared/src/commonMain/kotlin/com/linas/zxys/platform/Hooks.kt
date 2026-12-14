@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.4.13"
-    const val VERSION_CODE = 26
+    const val VERSION_NAME = "0.4.14"
+    const val VERSION_CODE = 27
 }
 
 /** 播放器工厂：live=true 用直播档（安卓 VlcProfile.LIVE）。没注入就用 [createPlayerEngine]。 */
@@ -73,8 +73,13 @@ object DeviceInfo {
 }
 
 /** 4期 / 0.4.9：电视工具箱「安装本机 APK」（安卓系统文件选择器 / iOS 文件 App 选择器 / 桌面文件对话框 + 拖进窗口）。 */
+/** 本期：系统文件选择器选中的文件（uri/path 不透明、显示名）。 */
+data class PickedFile(val uri: String, val name: String = "")
+
 object FilePicker {
     var pickApk: (suspend () -> com.linas.zxys.adb.ApkSource?)? = null
+    /** 本期：选外挂字幕文件（srt/ass/vtt 等；安卓系统选择器，未注入 = 该平台本期不支持）。 */
+    var pickSubtitleFile: (suspend () -> PickedFile?)? = null
     /** 0.4.9：桌面把 .apk / .zip 拖进窗口 → 工具箱页登记的接收者（不在工具箱页时为 null，拖进来不处理）。 */
     var onDropped: ((suspend () -> com.linas.zxys.adb.ApkSource?) -> Unit)? = null
 }
@@ -88,4 +93,10 @@ object ImageSaver {
 object DeepLinks {
     val pending = MutableStateFlow<String?>(null)
     fun handle(url: String) { pending.value = url }
+}
+
+/** 本期：配置导出/导入的系统保存/打开入口（安卓 ACTION_CREATE_DOCUMENT / OPEN_DOCUMENT；未注入 = 该平台本期不支持）。 */
+object BackupFiles {
+    var saveText: (suspend (suggestedName: String, text: String) -> Boolean)? = null
+    var openText: (suspend () -> String?)? = null
 }

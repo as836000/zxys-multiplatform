@@ -262,14 +262,29 @@ fun lanIpv4(): String? {
             val addrs = ni.inetAddresses
             while (addrs.hasMoreElements()) {
                 val a = addrs.nextElement()
-                if (a is Inet4Address && !a.isLoopbackAddress) {
+                if (a is Inet4Address && !a.isLoopbackAddress && !a.isLinkLocalAddress) {
                     val h = a.hostAddress
-                    if (h != null) candidates += (ni.name ?: "") to h
+                    // 跳过 0.0.0.0 / 169.254.x.x：前者不可达，后者是没拿到 DHCP 时的自分配地址，
+                    // 手机扫码打开必然连不上，电视上二维码更不能指向它们。
+                    if (h != null && h != "0.0.0.0" && !h.startsWith("169.254.")) candidates += (ni.name ?: "") to h
                 }
             }
         }
-        val preferred = candidates.firstOrNull { it.first.startsWith("wlan") || it.first.startsWith("eth") || it.first.startsWith("en") }
-        return (preferred ?: candidates.firstOrNull())?.second
+        fun isPrivate(h: String): Boolean {
+            val parts = h.split('.').mapNotNull { it.toIntOrNull() }
+            if (parts.size != 4) return false
+            return parts[0] == 10 ||
+                (parts[0] == 172 && parts[1] in 16..31) ||
+                (parts[0] == 192 && parts[1] == 168) ||
+                (parts[0] == 100 && parts[1] in 64..127) // CGNAT 100.64/10，局域网常见兜底
+        }
+        fun isPreferredIface(n: String) = n.startsWith("wlan") || n.startsWith("eth") || n.startsWith("en")
+        // 优先：首选网卡(wlan/eth/en)上的私有地址 > 任意网卡私有地址 > 首选网卡任意地址 > 第一个
+        val picked = candidates.firstOrNull { isPreferredIface(it.first) && isPrivate(it.second) }
+            ?: candidates.firstOrNull { isPrivate(it.second) }
+            ?: candidates.firstOrNull { isPreferredIface(it.first) }
+            ?: candidates.firstOrNull()
+        return picked?.second
     } catch (_: Exception) { }
     return null
 }

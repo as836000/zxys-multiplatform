@@ -29,6 +29,10 @@ import com.linas.zxys.platform.PlayRequest
 import com.linas.zxys.platform.PlayerEngine
 import com.linas.zxys.platform.PlayerEvent
 import com.linas.zxys.platform.VideoScale
+import com.linas.zxys.platform.ExternalSubtitle
+import com.linas.zxys.platform.FilePicker
+import com.linas.zxys.platform.TrackInfo
+import com.linas.zxys.platform.TrackKind
 import com.linas.zxys.ui.AppModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -107,6 +111,14 @@ class PlayerController(
     var speed by mutableStateOf(if (isVod) stores.loadPlaySpeed() else 1f)
     var scale by mutableStateOf(VideoScale.Fit)
     var adFilterOn by mutableStateOf(app.adFilterOn)
+    // ---- 本期：字幕 / 音轨面板状态（按集记忆在 subtitle_prefs.json）----
+    var tracks by mutableStateOf<List<TrackInfo>>(emptyList())
+    var tracksSupported by mutableStateOf(engine.supportsTrackSelection)
+    var subtitleFontScale by mutableStateOf(1f)
+    var externalSubtitle by mutableStateOf<ExternalSubtitle?>(null)
+    private var subPrefKey = ""
+    private var currentSubPref: com.linas.zxys.data.Stores.SubtitlePref? = null
+    private var pendingTrackApply = false
     /** 顶部居中小胶囊（已去除 N 段插播广告 / 正在换线路…）。 */
     var hint by mutableStateOf<String?>(null)
     private var hintJob: Job? = null
@@ -179,6 +191,13 @@ class PlayerController(
     // =========================================================================
     fun start() {
         scope.launch { engine.events.collect { onEvent(it) } }
+        scope.launch {
+            engine.trackList.collect { list ->
+                tracks = list
+                tracksSupported = engine.supportsTrackSelection
+                if (tracksSupported) applyPendingTrackPref()
+            }
+        }
         scope.launch { pollLoop() }
         scope.launch {
             AppLifecycle.foreground.collect { fg -> if (fg) onForeground() else onBackground() }
@@ -237,6 +256,7 @@ class PlayerController(
         val gen = generation
         curIdx = idx
         epName = ep.name
+        loadSubPrefForCurrent()
         if (force) lastPlayUrl = null
         resetWatch()
         startJob?.cancel()
@@ -274,7 +294,9 @@ class PlayerController(
             engine.play(
                 PlayRequest(
                     url = url, headers = headers, startMs = pos, speed = speed,
-                    vod = true, adFilter = adFilterOn, newEpisode = newEpisode
+                    vod = true, adFilter = adFilterOn, newEpisode = newEpisode,
+                    externalSubtitles = externalSubtitle?.let { listOf(it) } ?: emptyList(),
+                    subtitleFontScale = subtitleFontScale
                 )
             )
         }
@@ -714,6 +736,89 @@ class PlayerController(
         engine.setVideoScale(s)
     }
 
+    // ---------------- 本期：字幕 / 音轨面板 ----------------
+    private fun loadSubPrefForCurrent() {
+        subPrefKey = if (isVod) "vod:$currentSourceApi:$currentVodId:$epName" else "live:$currentUrl"
+        currentSubPref = stores.loadSubtitlePref(subPrefKey)
+        subtitleFontScale = currentSubPref?.fontScale ?: 1f
+        val p = currentSubPref
+        externalSubtitle = if (p != null && p.externalUri.isNotBlank()) ExternalSubtitle(p.externalUri, p.externalName) else null
+        pendingTrackApply = p != null
+    }
+
+    private fun saveSubPref(p: com.linas.zxys.data.Stores.SubtitlePref) {
+        currentSubPref = p
+        if (subPrefKey.isNotBlank()) stores.saveSubtitlePref(subPrefKey, p)
+    }
+
+    private fun matchTrack(list: List<TrackInfo>, kind: TrackKind, id: String, label: String, lang: String): TrackInfo? {
+        val c = list.filter { it.kind == kind }
+        if (id.isNotBlank()) c.firstOrNull { it.id == id || it.id.endsWith(":$id") }?.let { return it }
+        if (label.isNotBlank()) c.firstOrNull { it.label == label }?.let { return it }
+        if (lang.isNotBlank()) c.firstOrNull { it.language == lang }?.let { return it }
+        return null
+    }
+
+    private fun applyPendingTrackPref() {
+        if (!pendingTrackApply || tracks.isEmpty()) return
+        val p = currentSubPref ?: return
+        matchTrack(tracks, TrackKind.Audio, p.audioId, p.audioLabel, p.audioLang)?.let { engine.selectTrack(it.id, TrackKind.Audio) }
+        if (p.subOff) engine.selectTrack(null, TrackKind.Text)
+        else matchTrack(tracks, TrackKind.Text, p.subId, p.subLabel, p.subLang)?.let { engine.selectTrack(it.id, TrackKind.Text) }
+        pendingTrackApply = false
+    }
+
+    fun selectAudioTrack(t: TrackInfo?) {
+        engine.selectTrack(t?.id, TrackKind.Audio)
+        val cur = currentSubPref ?: com.linas.zxys.data.Stores.SubtitlePref()
+        saveSubPref(cur.copy(audioId = t?.id ?: "", audioLabel = t?.label ?: "", audioLang = t?.language ?: ""))
+        showHint(if (t == null) "音轨：自动" else "音轨：${t.label}", 2500)
+    }
+
+    fun selectSubtitleTrack(t: TrackInfo?) {
+        engine.selectTrack(t?.id, TrackKind.Text)
+        val cur = currentSubPref ?: com.linas.zxys.data.Stores.SubtitlePref()
+        saveSubPref(cur.copy(subId = t?.id ?: "", subLabel = t?.label ?: "", subLang = t?.language ?: "", subOff = t == null))
+        showHint(if (t == null) "字幕已关闭" else "字幕：${t.label}", 2500)
+    }
+
+    val subtitleFontScales = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+    fun cycleSubtitleFontScale() {
+        val next = subtitleFontScales[(subtitleFontScales.indexOf(subtitleFontScale).coerceAtLeast(0) + 1) % subtitleFontScales.size]
+        subtitleFontScale = next
+        engine.setSubtitleFontScale(next)
+        saveSubPref((currentSubPref ?: com.linas.zxys.data.Stores.SubtitlePref()).copy(fontScale = next))
+    }
+
+    fun clearExternalSubtitle() {
+        externalSubtitle = null
+        engine.setExternalSubtitles(emptyList())
+        saveSubPref((currentSubPref ?: com.linas.zxys.data.Stores.SubtitlePref()).copy(externalUri = "", externalName = ""))
+        showHint("外挂字幕已移除", 2500)
+    }
+
+    /** 系统文件选择器选外挂字幕（安卓已接入；未注入的平台明说不支持，不假装）。 */
+    suspend fun pickExternalSubtitle() {
+        val picker = FilePicker.pickSubtitleFile
+        if (picker == null) { showHint("此平台暂不支持选择外挂字幕文件（安卓系统原生内核可用）", 3500); return }
+        if (!engine.supportsTrackSelection) { showHint("当前内核不支持字幕（请切到系统原生内核）", 3500); return }
+        val picked = picker() ?: return
+        val name = picked.name.ifBlank { picked.uri.substringAfterLast('/').substringBefore('?') }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext !in setOf("srt", "ass", "ssa", "vtt", "ttml")) {
+            showHint("请选择字幕文件（srt / ass / vtt）", 3500); return
+        }
+        val sub = ExternalSubtitle(picked.uri, name)
+        externalSubtitle = sub
+        val cur = (currentSubPref ?: com.linas.zxys.data.Stores.SubtitlePref()).copy(
+            externalUri = sub.uri, externalName = sub.name, subId = "zxys-ext", subLabel = sub.name, subOff = false
+        )
+        saveSubPref(cur)
+        pendingTrackApply = true
+        engine.setExternalSubtitles(listOf(sub))
+        showHint("已加载外挂字幕：$name（从当前进度继续）", 3500)
+    }
+
     /** 去广告开关：记住偏好，当前这集从当前进度重开生效。 */
     fun toggleAdFilter() {
         adFilterOn = !adFilterOn
@@ -743,8 +848,13 @@ class PlayerController(
         if (l.url.isBlank() || l.url == lastPlayUrl) return
         lastPlayUrl = l.url
         currentUrl = l.url
+        subPrefKey = "live:${l.url}"
+        currentSubPref = stores.loadSubtitlePref(subPrefKey)
+        subtitleFontScale = currentSubPref?.fontScale ?: 1f
+        externalSubtitle = null
+        pendingTrackApply = currentSubPref != null
         if (inBackground) return
-        engine.play(PlayRequest(url = l.url, ua = l.ua, referer = l.referer, vod = false, adFilter = false, newEpisode = true))
+        engine.play(PlayRequest(url = l.url, ua = l.ua, referer = l.referer, vod = false, adFilter = false, newEpisode = true, subtitleFontScale = subtitleFontScale))
     }
 
     /** 手动换台：自动兜底计数清零，线路回首选。 */

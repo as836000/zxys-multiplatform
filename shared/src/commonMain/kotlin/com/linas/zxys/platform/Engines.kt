@@ -36,8 +36,19 @@ data class PlayRequest(
     /** 音乐 / 纯音频（不贴画面、无起播看门狗）。 */
     val audioOnly: Boolean = false,
     /** 进播放页 / 换集 = true（PlaybackGuard 本集预算全清）；同集换线/重试 = false。 */
-    val newEpisode: Boolean = true
+    val newEpisode: Boolean = true,
+    /** 本期（安卓优先）：外挂字幕（本地文件 uri/path）；不支持的内核会在界面明说，不假装加载。 */
+    val externalSubtitles: List<ExternalSubtitle> = emptyList(),
+    /** 字幕字号缩放（ExoPlayer 的 SubtitleView 浮层实现，1f = 默认）；换内核重播时保留。 */
+    val subtitleFontScale: Float = 1f
 )
+
+/** 本期：字幕轨 / 音轨面板用的轨信息（内核上报）。[id] 内核内部稳定标识（ExoPlayer Format.id + 轨道组）。 */
+enum class TrackKind { Audio, Text }
+data class TrackInfo(val id: String, val kind: TrackKind, val label: String, val language: String = "", val selected: Boolean = false)
+
+/** 外挂字幕：[uri] 平台不透明地址（安卓 content://、桌面文件路径）；[name] 显示名。 */
+data class ExternalSubtitle(val uri: String, val name: String = "", val language: String = "")
 
 /** 播放内核：安卓 libVLC / 桌面 vlcj（第三期）/ iOS MPVKit（第三期）。 */
 interface PlayerEngine {
@@ -85,6 +96,15 @@ interface PlayerEngine {
     fun setVideoScale(scale: VideoScale) {}
     /** 0.4.11 进度条：已缓冲到的位置（毫秒）；内核给不出时 -1（缓冲轨不画，不再画假的 +8%）。 */
     val bufferedMs: Long get() = -1L
+    // ---- 本期：字幕 / 音轨（安卓 ExoPlayer 实现；VLC 备用与其余平台默认不支持，界面明说） ----
+    val supportsTrackSelection: Boolean get() = false
+    val trackList: kotlinx.coroutines.flow.StateFlow<List<TrackInfo>> get() = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+    /** [id]=null 表示自动（音轨）或关闭（字幕，kind=Text）。 */
+    fun selectTrack(id: String?, kind: TrackKind) {}
+    fun setSubtitleFontScale(scale: Float) {}
+    val subtitleFontScale: Float get() = 1f
+    /** 播放中换外挂字幕（内核可原地重建媒体项继续播；不支持时空实现，界面先拦）。 */
+    fun setExternalSubtitles(list: List<ExternalSubtitle>) {}
 }
 
 /** 画面：适应 / 填充 / 16:9 / 4:3 / 原始。 */
