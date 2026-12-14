@@ -203,6 +203,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openInstaller(f: java.io.File): String {
+        // 0.4.12（minSdk 21）：安卓 5.x / 6.0 的系统安装器只认 file://（content:// 是 7.0 起才支持），
+        // 且安装器是别的进程，读不了本应用私有 cache → 复制到外部缓存目录（安装器有读外部存储权限）；没有外部存储时把私有文件设成全局可读。
+        if (android.os.Build.VERSION.SDK_INT < 24) {
+            val shared = legacyInstallCopy(f)
+            val i = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                setDataAndType(android.net.Uri.fromFile(shared), "application/vnd.android.package-archive")
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            return "已打开系统安装器，按「安装」即可（提示禁止安装未知来源时，到 设置 → 安全 里打开「未知来源」）"
+        }
         val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
         val i = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -210,6 +221,25 @@ class MainActivity : ComponentActivity() {
         }
         startActivity(i)
         return "已打开系统安装器，按「更新 / 安装」即可"
+    }
+
+    /** 0.4.12：API < 24 给系统安装器一个它读得到的 apk 副本（外部缓存优先，否则私有目录全局可读）。 */
+    @Suppress("SetWorldReadable")
+    private fun legacyInstallCopy(f: java.io.File): java.io.File {
+        val ext = runCatching {
+            externalCacheDir?.takeIf { android.os.Environment.getExternalStorageState() == android.os.Environment.MEDIA_MOUNTED }
+        }.getOrNull()
+        val dir = java.io.File(ext ?: filesDir, "update").apply { mkdirs() }
+        dir.listFiles()?.forEach { if (it.name != f.name) it.delete() }
+        val out = java.io.File(dir, f.name)
+        if (out.length() != f.length()) f.copyTo(out, overwrite = true)
+        if (ext == null) {
+            filesDir.setExecutable(true, false)
+            dir.setExecutable(true, false)
+            dir.setReadable(true, false)
+            out.setReadable(true, false)
+        }
+        return out
     }
 
     @Suppress("DEPRECATION")

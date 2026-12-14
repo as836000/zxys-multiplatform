@@ -100,7 +100,7 @@ fun ToolboxScreen() {
             Spacer(Modifier.width(20.dp))
             Column {
                 Text("电视工具箱", color = c.text, fontSize = if (tv) 40.sp else 24.sp, fontWeight = FontWeight.Black)
-                Text("电视「开发者选项」里打开网络调试（5555），第一次连接要在电视上点「允许」", color = c.text3, fontSize = if (tv) 15.sp else 11.sp)
+                Text(com.linas.zxys.adb.AdbHelp.HINT, color = c.text2, fontSize = if (tv) 20.sp else 13.sp)
             }
         }
         Spacer(Modifier.height(if (tv) 24.dp else 14.dp))
@@ -181,6 +181,7 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     var step by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
     var reinstall by remember(d.key) { mutableStateOf(false) }
+    var fail by remember(d.key) { mutableStateOf("") }
     var localApk by remember { mutableStateOf<ApkSource?>(null) }
     val pickScope = rememberCoroutineScope()
     // 拖进来的文件（桌面）
@@ -222,29 +223,27 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
         return "$label 安装完成"
     }
 
-    // ---------------- 安装 ----------------
-    SectionLabel("安装")
-    @OptIn(ExperimentalLayoutApi::class)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ZxButton(if (reinstall) "重新安装 壳" else "一键装 / 升级 壳", Icons.Outlined.SystemUpdateAlt, primary = true, onClick = {
-            act("装壳") { cn ->
+    // 0.4.12：一键装的失败原因就显示在按钮下面（以前只写在页面顶部的小字状态行，手机上往下翻到安装区就看不见 → 像是点了没反应），并给「重试」
+    fun oneTap() {
+        fail = ""
+        act("装壳") { cn ->
+            try {
                 step = "正在读取电视信息…"
                 info = ""
                 val ti = cn.tvInfo()
-                if (ti.sdk in 1..22) {
-                    step = ""
-                    info = "电视：${ti.summary}"
-                    return@act "装不了：电视系统是安卓 ${ti.release.ifBlank { "SDK ${ti.sdk}" }}，壳需要安卓 6.0 或更新"
-                }
+                info = "电视：${ti.summary.ifBlank { "未知系统" }}"
+                TvToolbox.unsupportedReason(ti)?.let { why -> step = ""; fail = why; return@act why }
                 val abi = TvAbi.pick(ti.abis)
                 if (abi == null && ti.abis.isNotEmpty()) {
                     step = ""
-                    return@act "装不了：电视 CPU 是 ${ti.abis.joinToString("/")}，壳只有 ARM 版（arm64-v8a / armeabi-v7a）"
+                    val why = "装不了：电视 CPU 是 ${ti.abis.joinToString("/")}，壳只有 ARM 版（arm64-v8a / armeabi-v7a）"
+                    fail = why
+                    return@act why
                 }
                 val chosen = abi ?: TvAbi.V7A
-                info = "电视：${ti.summary.ifBlank { "未知系统" }} → 选用 $chosen 安装包" + if (abi == null) "（没读到 CPU 类型，按 32 位装）" else ""
+                info += " → 选用 $chosen 安装包" + if (abi == null) "（没读到 CPU 类型，按 32 位装）" else if (ti.abis.none { it == chosen }) "（电视报 ${ti.abis.joinToString("/")}，按 32 位装）" else ""
                 step = "正在查找最新版本…"
-                val rel = TvToolbox.latestZxys(chosen)
+                val rel = TvToolbox.latestZxys(chosen, ti)
                 val installed = ti.installedName?.let { n -> "$n" + (ti.installedCode?.let { "（$it）" } ?: "") }
                 val upToDate = TvToolbox.isUpToDate(ti, rel)
                 info += "\n" + when (upToDate) {
@@ -258,19 +257,38 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                     return@act "已是最新，不用升级。要重装请再点一次「重新安装」"
                 }
                 reinstall = false
-                step = "正在下载 ${rel.version}…"
+                step = "正在下载 ${rel.version}…" + if (rel.size > 0) "（${InstallText.mb(rel.size)}）" else ""
                 val dlMeter = com.linas.zxys.adb.SpeedMeter()
                 var firstCb = true
-                val apk = TvToolbox.download(rel.url, rel.name, rel.size) { s, t ->
-                    val cached = firstCb && t > 0 && s >= t
-                    firstCb = false
-                    step = if (cached) "已下载过，直接用缓存"
-                    else listOf("正在下载 ${rel.version}", pct(s, t), InstallText.speed(dlMeter.add(com.linas.zxys.data.nowMs(), s))).filter { it.isNotBlank() }.joinToString(" · ")
+                val apk = try {
+                    TvToolbox.download(rel.url, rel.name, rel.size) { s, t ->
+                        val cached = firstCb && t > 0 && s >= t
+                        firstCb = false
+                        step = if (cached) "已下载过，直接用缓存"
+                        else listOf("正在下载 ${rel.version}", pct(s, t), InstallText.speed(dlMeter.add(com.linas.zxys.data.nowMs(), s))).filter { it.isNotBlank() }.joinToString(" · ")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    throw com.linas.zxys.adb.AdbException("下载失败：${e.message ?: e::class.simpleName ?: "未知错误"}（没下完的部分已保留，点「重试」接着下）")
                 }
                 if (rel.abi != null && apk.name.contains("arm", true) && !apk.name.contains(rel.abi, true)) throw com.linas.zxys.adb.AdbException("下载的包和电视 CPU 不符")
                 installApk(cn, apk, "壳 ${rel.version}（${rel.abi ?: "通用包"}）")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                step = ""
+                fail = "装壳失败：" + (e.message ?: e::class.simpleName ?: "未知错误")
+                throw e
             }
-        })
+        }
+    }
+
+    // ---------------- 安装 ----------------
+    SectionLabel("安装")
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ZxButton(if (reinstall) "重新安装 壳" else "一键装 / 升级 壳", Icons.Outlined.SystemUpdateAlt, primary = true, onClick = { oneTap() })
         // 0.4.9：「安装本机 APK」（替换原来的「从链接装」）：系统文件选择器 / 文件对话框选 .apk（或含 apk 的 .zip），
         // 先显示文件名和大小，点「安装」再走同一条 WiFi ADB 快速推送 + 分步状态
         FilePicker.pickApk?.let { pick ->
@@ -303,6 +321,12 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     }
     if (info.isNotBlank()) Text(info, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 8.dp))
     if (step.isNotBlank()) Text(step, color = c.accent, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+    if (fail.isNotBlank()) {
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(fail, color = Color(0xFFFF8A80), fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (!fail.startsWith("装不了")) ZxButton("重试", Icons.Outlined.SystemUpdateAlt, primary = false, onClick = { oneTap() })
+        }
+    }
 
     // ---------------- 发文字 ----------------
     SectionLabel("发送文字")

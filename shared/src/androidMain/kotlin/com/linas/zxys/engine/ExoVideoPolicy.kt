@@ -39,7 +39,7 @@ import com.linas.zxys.data.HdrInfo
 class ExoVideoPolicy(private val engine: ExoPlayerEngine) {
     private var policyKey: Any? = null
     private var windowChanged = false
-    private var prevColorMode = ActivityInfo.COLOR_MODE_DEFAULT
+    private var prevColorMode = 0 // = ActivityInfo.COLOR_MODE_DEFAULT（API 26 常量；0.4.12 minSdk 21 用字面值，只在 26+ 写回）
     private var modeChanged = false
     private var startAt = 0L
     private var lastDropped = -1
@@ -103,7 +103,7 @@ class ExoVideoPolicy(private val engine: ExoPlayerEngine) {
         try {
             if (windowChanged && Build.VERSION.SDK_INT >= 26) act.window.colorMode = prevColorMode
             windowChanged = false
-            if (modeChanged) {
+            if (modeChanged && Build.VERSION.SDK_INT >= 23) {
                 act.window.attributes = act.window.attributes.apply { preferredDisplayModeId = 0 }
                 modeChanged = false
             }

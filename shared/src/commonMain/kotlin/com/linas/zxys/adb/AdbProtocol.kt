@@ -127,10 +127,17 @@ object TvAbi {
     const val INFO_CMD =
         "echo ZX_SDK=`getprop ro.build.version.sdk`; echo ZX_REL=`getprop ro.build.version.release`; " +
             "echo ZX_ABILIST=`getprop ro.product.cpu.abilist`; echo ZX_ABI=`getprop ro.product.cpu.abi`; echo ZX_ABI2=`getprop ro.product.cpu.abi2`; " +
-            "dumpsys package com.linas.tvplayer.next 2>/dev/null; echo ZX_END"
+            // 0.4.12：没装时不跑 dumpsys（个别老 ROM 不认包名过滤会把整个包数据库吐出来，4K 包的老盒子 20 秒读不完 → 命令超时）
+            "P=`pm path com.linas.tvplayer.next 2>/dev/null`; [ -n \"\$P\" ] && dumpsys package com.linas.tvplayer.next 2>/dev/null; echo ZX_END"
+
+    /** 0.4.12：上面那条超时时的退路：只读系统 / CPU（不读已装版本）。 */
+    const val PROPS_CMD =
+        "echo ZX_SDK=`getprop ro.build.version.sdk`; echo ZX_REL=`getprop ro.build.version.release`; " +
+            "echo ZX_ABILIST=`getprop ro.product.cpu.abilist`; echo ZX_ABI=`getprop ro.product.cpu.abi`; echo ZX_ABI2=`getprop ro.product.cpu.abi2`; echo ZX_END"
 
     fun parseInfo(out: String): TvInfo {
         fun v(k: String) = out.lines().firstOrNull { it.trim().startsWith("$k=") }?.trim()?.substringAfter("$k=")?.trim().orEmpty()
+        // 0.4.12：getprop 没这个属性时输出空行；老 shell（pty）是 \r\n 行尾（lines()+trim 已处理）
         val list = v("ZX_ABILIST").split(',').map { it.trim() }.filter { it.isNotBlank() }
         // abilist 是安卓 5.0 起才有；老系统退到 cpu.abi / abi2。64 位内核 + 32 位系统的盒子 abilist 只列 32 位 → 自然选 v7a
         val abis = list.ifEmpty { listOf(v("ZX_ABI"), v("ZX_ABI2")).filter { it.isNotBlank() } }
@@ -141,8 +148,14 @@ object TvAbi {
         return TvInfo(v("ZX_SDK").toIntOrNull() ?: 0, v("ZX_REL"), abis, code, name)
     }
 
-    /** 按电视 abilist 顺序取第一个我们有的包；x86 盒子（带 ARM 转译）也会列 armeabi-v7a。没有就 null。 */
-    fun pick(abis: List<String>): String? = abis.firstOrNull { it == V8A || it == V7A }
+    /**
+     * 按电视 abilist 顺序取第一个我们有的包；x86 盒子（带 ARM 转译）也会列 armeabi-v7a。
+     * 0.4.12：老盒子只报 armeabi（cpu.abi / abi2 写得不规范的安卓 4/5 盒子常见）→ 按 32 位 v7a 装。没有 ARM 就 null。
+     */
+    fun pick(abis: List<String>): String? {
+        val norm = abis.map { it.trim().lowercase() }
+        return norm.firstOrNull { it == V8A || it == V7A } ?: if (norm.any { it == "armeabi" || it.startsWith("armeabi") || it == "arm" }) V7A else null
+    }
 }
 
 /** 0.4.8：版本比较 + pm 失败原因（短中文 + 下一步）。 */
@@ -167,7 +180,7 @@ object InstallText {
                 "电视上已装的同名应用签名不同。先在「应用」里卸载它，再装"
             code == "INSTALL_FAILED_INSUFFICIENT_STORAGE" || out.contains("No space left", true) -> "电视存储空间不够。清理一些应用或缓存后再试"
             code == "INSTALL_FAILED_NO_MATCHING_ABIS" || code == "INSTALL_FAILED_CPU_ABI_INCOMPATIBLE" -> "安装包和电视 CPU 不匹配（32/64 位）"
-            code == "INSTALL_FAILED_OLDER_SDK" -> "电视系统太旧，壳需要安卓 6.0 或更新"
+            code == "INSTALL_FAILED_OLDER_SDK" -> "电视系统太旧，装不了这个版本（壳 0.4.12 起支持安卓 5.0；更老的电视装不了）"
             code.startsWith("INSTALL_PARSE_FAILED") || code == "INSTALL_FAILED_INVALID_APK" -> "安装包不完整或损坏。已删掉缓存，请再点一次重新下载"
             code == "INSTALL_FAILED_USER_RESTRICTED" || code == "INSTALL_FAILED_VERIFICATION_FAILURE" || code == "INSTALL_FAILED_ABORTED" ->
                 "电视拒绝了安装（可能弹了确认框或开了安装限制）。在电视上允许安装未知来源后再试"

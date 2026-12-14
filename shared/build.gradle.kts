@@ -127,7 +127,13 @@ compose.resources {
 android {
     namespace = "com.linas.zxys.shared"
     compileSdk = 34
-    defaultConfig { minSdk = 23 }
+    // 0.4.12：minSdk 21（同 fix16，安卓 5.x 盒子能装）
+    defaultConfig { minSdk = 21 }
+    lint {
+        checkOnly += setOf("NewApi", "InlinedApi")
+        fatal += "NewApi"
+        abortOnError = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

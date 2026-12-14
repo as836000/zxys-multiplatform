@@ -30,6 +30,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 open class AdbException(msg: String) : Exception(msg)
 
+/** 0.4.12：工具箱顶部提示和连接报错共用的一句话（用户 09:24：只要一句，不要分步说明）。 */
+object AdbHelp {
+    const val HINT = "电视需打开「开发者调试」（有的电视叫「ADB 调试」），第一次连接在电视上点「允许」"
+}
+
 /** 0.4.8：pm 明确报了 Failure（原文在 message 里）。 */
 class AdbInstallFailure(val raw: String) : AdbException(raw)
 
@@ -219,7 +224,7 @@ class AdbConnection private constructor(
                         send(AdbMessage(Adb.A_AUTH, Adb.AUTH_SIGNATURE, 0, AdbCrypto.sign(key, m.data)))
                     }
                 }
-                Adb.A_STLS -> throw AdbException("这台设备要求 TLS（安卓 11+ 无线调试配对码模式），暂不支持；请在开发者选项里打开「网络 ADB / ADB over network」5555 端口")
+                Adb.A_STLS -> throw AdbException("这台电视只开了配对码式「无线调试」，暂不支持。" + AdbHelp.HINT)
                 else -> {}
             }
         }
@@ -524,7 +529,13 @@ class AdbConnection private constructor(
     suspend fun reboot() { runCatching { open("reboot:").close() }.onFailure { shell("reboot", 5000) } }
 
     /** 0.4.8：电视系统版本 / CPU / 已装的壳版本。 */
-    suspend fun tvInfo(): TvInfo = TvAbi.parseInfo(shell(TvAbi.INFO_CMD, 20_000) { it.contains("ZX_END") })
+    suspend fun tvInfo(): TvInfo = try {
+        TvAbi.parseInfo(shell(TvAbi.INFO_CMD, 30_000) { it.contains("ZX_END") })
+    } catch (e: AdbException) {
+        // 0.4.12：读已装版本超时（老盒子 pm/dumpsys 慢）→ 只读系统 / CPU，照样能选包、能装
+        if (!isConnected) throw e
+        TvAbi.parseInfo(shell(TvAbi.PROPS_CMD, 15_000) { it.contains("ZX_END") })
+    }
 
     suspend fun getprop(name: String): String = shell("getprop $name", 8000).trim()
 
@@ -541,15 +552,15 @@ class AdbConnection private constructor(
          */
         suspend fun connect(host: String, port: Int, key: RsaKey, keyName: String, onAuthPrompt: () -> Unit = {}, timeoutMs: Long = 60_000): AdbConnection {
             val s = try { Net.connect(host, port, 5000) } catch (e: CancellationException) {
-                if (e is kotlinx.coroutines.TimeoutCancellationException) throw AdbException("连不上 $host:$port（超时）") else throw e
+                if (e is kotlinx.coroutines.TimeoutCancellationException) throw AdbException("连不上 $host:$port（超时）。" + AdbHelp.HINT) else throw e
             } catch (e: Throwable) {
-                throw AdbException("连不上 $host:$port（${e.message ?: "拒绝连接"}）；请确认电视开了网络调试")
+                throw AdbException("连不上 $host:$port。" + AdbHelp.HINT)
             }
             val c = AdbConnection(s, s.openReadChannel(), s.openWriteChannel(autoFlush = false))
             try {
                 withTimeout(timeoutMs) { c.handshake(key, keyName, onAuthPrompt) }
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                c.close(); throw AdbException("等电视授权超时（电视上要点「允许」）")
+                c.close(); throw AdbException("等电视授权超时：请在电视上点「允许」")
             } catch (e: Throwable) {
                 c.close()
                 throw if (e is AdbException) e else AdbException("握手失败：" + (e.message ?: "连接被断开（电视上点了拒绝？）"))

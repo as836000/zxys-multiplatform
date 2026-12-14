@@ -96,7 +96,9 @@ object TlsTrust {
         val resIds = intArrayOf(
             R.raw.gts_root_r1, R.raw.globalsign_root_ca,
             R.raw.sectigo_root_r46, R.raw.usertrust_rsa_ca,
-            R.raw.isrg_root_x1, R.raw.isrg_root_x2
+            R.raw.isrg_root_x1, R.raw.isrg_root_x2,
+            // 0.4.12（minSdk 21）：api.github.com 现在是 Sectigo E46 ← USERTrust ECC，安卓 5.x 系统库可能没有 → 自更新 / 工具箱查版本用
+            R.raw.sectigo_root_e46, R.raw.usertrust_ecc_ca
         )
         for ((i, resId) in resIds.withIndex()) {
             val cert = resources.openRawResource(resId).use { input: InputStream ->

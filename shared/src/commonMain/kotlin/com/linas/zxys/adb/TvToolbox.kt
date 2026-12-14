@@ -137,8 +137,33 @@ object TvToolbox {
     private val splitAsset = Regex("android[-_.](arm64-v8a|armeabi-v7a)\\.(zip|apk)$", RegexOption.IGNORE_CASE)
     private val universalAsset = Regex("-android(-universal)?\\.(zip|apk)$", RegexOption.IGNORE_CASE)
 
-    /** 0.4.8：从 Release JSON 里挑：按发布时间从新到旧，取第一个带 [abi] 安卓包（或通用包）的 Release。 */
-    fun pickRelease(json: String, abi: String?): ReleaseApk? {
+    /** 0.4.12：壳最低支持的电视系统（minSdk 21 = 安卓 5.0）。 */
+    const val MIN_TV_SDK = 21
+    /** 0.4.12：minSdk 降到 21 的第一个版本（versionCode 25 = 0.4.12）。0.4.11 及以前 minSdk 23，安卓 5.x 装不上。 */
+    const val FIRST_CODE_FOR_SDK21 = 25
+    const val FIRST_NAME_FOR_SDK21 = "0.4.12"
+
+    /** 安卓 SDK → 版本号（只给提示用）。 */
+    fun androidRelease(sdk: Int): String = when (sdk) {
+        14, 15 -> "4.0"; 16 -> "4.1"; 17 -> "4.2"; 18 -> "4.3"; 19, 20 -> "4.4"; 21 -> "5.0"; 22 -> "5.1"; 23 -> "6.0"
+        24 -> "7.0"; 25 -> "7.1"; 26 -> "8.0"; 27 -> "8.1"; 28 -> "9"; else -> if (sdk >= 29) "${sdk - 19}" else "SDK $sdk"
+    }
+
+    /** 电视系统名：优先 ro.build.version.release，没有就按 SDK 推。 */
+    fun tvRelease(info: TvInfo): String = info.release.ifBlank { if (info.sdk > 0) androidRelease(info.sdk) else "未知版本" }
+
+    /** 0.4.12：电视系统装不了壳时的原因（null = 能装）。 */
+    fun unsupportedReason(info: TvInfo): String? =
+        if (info.sdk in 1 until MIN_TV_SDK) "装不了：电视系统是安卓 ${tvRelease(info)}，壳最低需要安卓 5.0" else null
+
+    /** 0.4.12：这台电视要求的最低壳版本号（安卓 5.x 只能装 0.4.12+；读不到 SDK 时不限制）。 */
+    fun minCodeFor(info: TvInfo): Int? = if (info.sdk in MIN_TV_SDK until 23) FIRST_CODE_FOR_SDK21 else null
+
+    /**
+     * 0.4.8：从 Release JSON 里挑：按发布时间从新到旧，取第一个带 [abi] 安卓包（或通用包）的 Release。
+     * 0.4.12：[minVersionCode] 不为空时（安卓 5.x 电视）跳过正文 versionCode 更小或没写 versionCode 的老 Release（它们 minSdk 23）。
+     */
+    fun pickRelease(json: String, abi: String?, minVersionCode: Int? = null): ReleaseApk? {
         val want = abi ?: TvAbi.V7A // 不知道 CPU 时用 v7a（64 位盒子一般也能跑 32 位）
         val arr = Json.parseToJsonElement(json).jsonArray.mapNotNull { it as? JsonObject }
             .filter { it["draft"]?.jsonPrimitive?.content != "true" }
@@ -148,6 +173,7 @@ object TvToolbox {
             val assets = (o["assets"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: continue
             val body = (o["body"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
             val code = Regex("versionCode\\s*[:=：]?\\s*(\\d+)").find(body)?.groupValues?.get(1)?.toIntOrNull()
+            if (minVersionCode != null && (code ?: 0) < minVersionCode) continue
             fun mk(ao: JsonObject, a: String?): ReleaseApk? {
                 val url = ao["browser_download_url"]?.jsonPrimitive?.content ?: return null
                 return ReleaseApk(tag, ao["name"]!!.jsonPrimitive.content, url, ao["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L, a, code)
@@ -160,11 +186,35 @@ object TvToolbox {
         return null
     }
 
-    /** 本仓库最新（含预发布，按发布时间）Release 里和电视 CPU 对应的安卓包。 */
-    suspend fun latestZxys(abi: String?): ReleaseApk {
-        val r = Http.rawGet("https://api.github.com/repos/$REPO/releases?per_page=20", 20_000, headers = mapOf("Accept" to "application/vnd.github+json"))
-        if (r.code != 200) throw AdbException("查最新版本失败（GitHub 返回 ${r.code}），稍后再试")
-        return pickRelease(r.bytes.decodeToString(), abi) ?: throw AdbException("GitHub 上没找到 ${abi ?: ""} 安装包")
+    /**
+     * 本仓库最新（含预发布，按发布时间）Release 里和电视 CPU 对应的安卓包。
+     * 0.4.12：[tv] 给了就按电视系统挑（安卓 5.x 只要 0.4.12+）；每种失败都抛带原因的 [AdbException]（界面显示 + 重试），不再有不出声的路径。
+     */
+    suspend fun latestZxys(abi: String?, tv: TvInfo? = null): ReleaseApk {
+        val r = try {
+            Http.rawGet("https://api.github.com/repos/$REPO/releases?per_page=20", 20_000, headers = mapOf("Accept" to "application/vnd.github+json"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            throw AdbException("网络获取版本失败（连不上 GitHub：${e.message?.take(80) ?: e::class.simpleName ?: "未知错误"}）。检查手机网络后点「重试」")
+        }
+        return pickFromResponse(r.code, r.bytes.decodeToString(), abi, tv)
+    }
+
+    /** 0.4.12：GitHub 返回 → 安装包或带原因的异常（单独拆出来便于测试）。 */
+    fun pickFromResponse(code: Int, body: String, abi: String?, tv: TvInfo? = null): ReleaseApk {
+        when {
+            code == 403 || code == 429 -> throw AdbException("网络获取版本失败：GitHub 暂时限制访问（同一网络每小时约 60 次），过几分钟点「重试」")
+            code != 200 -> throw AdbException("网络获取版本失败（GitHub 返回 $code），稍后点「重试」")
+        }
+        val min = tv?.let { minCodeFor(it) }
+        val rel = try { pickRelease(body, abi, min) } catch (e: Throwable) {
+            throw AdbException("网络获取版本失败（GitHub 返回的内容读不懂），稍后点「重试」")
+        }
+        if (rel != null) return rel
+        if (min != null && tv != null && pickRelease(body, abi) != null)
+            throw AdbException("电视系统是安卓 ${tvRelease(tv)}，需要壳 $FIRST_NAME_FOR_SDK21 以上，GitHub 上还没找到这个版本")
+        throw AdbException("GitHub 上没找到 ${abi ?: ""} 安装包")
     }
 
     /** 0.4.8：比电视上已装的版本。null = 电视没装。 */
