@@ -55,7 +55,7 @@ fun AppBackdrop(level: Int, modifier: Modifier = Modifier) {
             val h = constraints.maxHeight.coerceAtLeast(1)
             val portrait = h > w
             val file = if (portrait) "files/bg/film_portrait.webp" else "files/bg/film_landscape.webp"
-            val s = when (level) { 1 -> 0.62f; 3 -> 0.22f; else -> 0.40f }
+            val s = when (level) { 1 -> 0.44f; 3 -> 0.14f; else -> 0.26f }
             if (PerfFlags.bakeBackdrop) {
                 BakedBackdrop(file, w, h, portrait, s, c.bg)
                 return@BoxWithConstraints
@@ -78,14 +78,14 @@ fun AppBackdrop(level: Int, modifier: Modifier = Modifier) {
             }
             // 上下：顶部导航、底部行文字处略深；中间透出图
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                0f to c.bg.copy(alpha = (s + 0.16f).coerceAtMost(0.92f)),
+                0f to c.bg.copy(alpha = (s + 0.12f).coerceAtMost(0.92f)),
                 0.35f to c.bg.copy(alpha = s),
-                0.7f to c.bg.copy(alpha = s + 0.06f),
-                1f to c.bg.copy(alpha = (s + 0.22f).coerceAtMost(0.95f)),
+                0.7f to c.bg.copy(alpha = s + 0.04f),
+                1f to c.bg.copy(alpha = (s + 0.16f).coerceAtMost(0.95f)),
             )))
             // 左侧是片名 / 简介 / 设置文字区，再压一层（竖屏不压）
             if (!portrait) Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-                0f to c.bg.copy(alpha = 0.30f), 0.55f to Color.Transparent,
+                0f to c.bg.copy(alpha = 0.18f), 0.55f to Color.Transparent,
             )))
         }
     }
@@ -165,12 +165,12 @@ private fun bake(src: ImageBitmap, w: Int, h: Int, portrait: Boolean, s: Float, 
             filterQuality = FilterQuality.High,
         )
         drawRect(Brush.verticalGradient(
-            0f to bg.copy(alpha = (s + 0.16f).coerceAtMost(0.92f)),
+            0f to bg.copy(alpha = (s + 0.12f).coerceAtMost(0.92f)),
             0.35f to bg.copy(alpha = s),
-            0.7f to bg.copy(alpha = s + 0.06f),
-            1f to bg.copy(alpha = (s + 0.22f).coerceAtMost(0.95f)),
+            0.7f to bg.copy(alpha = s + 0.04f),
+            1f to bg.copy(alpha = (s + 0.16f).coerceAtMost(0.95f)),
         ))
-        if (!portrait) drawRect(Brush.horizontalGradient(0f to bg.copy(alpha = 0.30f), 0.55f to Color.Transparent))
+        if (!portrait) drawRect(Brush.horizontalGradient(0f to bg.copy(alpha = 0.18f), 0.55f to Color.Transparent))
     }
     return out
 }

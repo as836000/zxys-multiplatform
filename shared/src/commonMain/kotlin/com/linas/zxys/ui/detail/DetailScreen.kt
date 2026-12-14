@@ -222,12 +222,12 @@ fun DetailScreen(route: Route.Detail) {
                         val meta = listOf(d?.year ?: item.year, d?.area.orEmpty(), item.typeName, if (eps > 1) "全 $eps 集" else "").filter { it.isNotBlank() }
                         meta.forEach { Text(it, color = c.text2, fontSize = if (tv) 20.sp else 13.sp, maxLines = 1) }
                         if (item.remarks.isNotBlank()) Text(
-                            item.remarks, color = c.text2, fontSize = if (tv) 14.sp else 11.sp, maxLines = 1,
+                            item.remarks, color = c.text2, fontSize = if (tv) 14.sp else 12.sp, maxLines = 1,
                             modifier = Modifier.border(1.dp, c.line, RoundedCornerShape(50)).background(c.surface, RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 3.dp)
                         )
                     }
                     Text(
-                        "来源 " + src.name, color = c.accent, fontSize = if (tv) 16.sp else 12.sp,
+                        "来源 " + src.name, color = c.accent, fontSize = if (tv) 16.sp else 13.sp,
                         modifier = Modifier.padding(top = if (tv) 10.dp else 6.dp)
                     )
                     if (!d?.content.isNullOrBlank()) Text(
@@ -235,7 +235,7 @@ fun DetailScreen(route: Route.Detail) {
                         maxLines = if (tv) 2 else 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (tv) 18.dp else 12.dp).widthIn(max = 820.dp)
                     )
                     val crew = listOfNotNull(d?.director?.ifBlank { null }?.let { "导演 $it" }, d?.actor?.ifBlank { null }?.let { "主演 $it" }).joinToString("  ·  ")
-                    if (crew.isNotBlank()) Text(crew, color = c.text3, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).widthIn(max = 820.dp))
+                    if (crew.isNotBlank()) Text(crew, color = c.text3, fontSize = if (tv) 16.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).widthIn(max = 820.dp))
                     Spacer(Modifier.height(if (tv) 32.dp else 18.dp))
                     // ---- 主按钮 ----
                     // 0.2.8：手机一行放不下三个按钮（「继续 第12集 · 01:23:45」很长）→ 主按钮占满剩余宽度、去掉还没上线的「投到电视」

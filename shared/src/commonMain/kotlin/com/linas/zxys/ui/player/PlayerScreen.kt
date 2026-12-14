@@ -209,7 +209,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
     ) {
         if (previewEngine == null) PlayerSurface(engine, Modifier.fillMaxSize())
         else ZxImage((args as? VodArgs)?.pic.orEmpty(), Modifier.fillMaxSize())
-        GestureLayer(ctl, tv, onTap = {
+        GestureLayer(ctl, onTap = {
             // 0.4.2：只有真电视（遥控器）点画面开台单；电脑 / 手机横屏（宽屏也算 tv 布局）点画面是显隐控制层，
             // 以前 Windows 直播点画面只会弹台单、控制层里又没有返回钮 → 退不出直播
             if (layout.isTvDevice && !ctl.isVod && panel == null) panel = Panel.Channels
@@ -276,13 +276,25 @@ private fun ControlsOverlay(
 ) {
     val app = LocalApp.current
     val c = ZxTheme.colors
+    val layout = LocalZxLayout.current
     val padH = if (tv) 96.dp else 20.dp
+    val operationHint = when {
+        layout.isTvDevice && ctl.isVod -> "←/→快退进 · 确认暂停 · 菜单打开选项"
+        layout.isTvDevice -> "↑/↓换台 · 确认/菜单打开台单"
+        DeviceControls.toggleFullscreen != null && ctl.isVod -> "←/→快退进 · 空格暂停 · F/F11全屏 · +/-或滚轮音量"
+        DeviceControls.toggleFullscreen != null -> "↑/↓换台 · 空格暂停 · F/F11全屏 · +/-或滚轮音量"
+        DeviceControls.setBrightness != null && DeviceControls.setVolume != null -> if (ctl.isVod)
+            "双击暂停 · 横向拖动快退进 · 左/右侧上下滑亮度/音量" else "双击暂停 · 左/右侧上下滑亮度/音量"
+        DeviceControls.setBrightness != null -> if (ctl.isVod)
+            "双击暂停 · 横向拖动快退进 · 左侧上下滑亮度" else "双击暂停 · 左侧上下滑亮度"
+        else -> if (ctl.isVod) "双击暂停 · 横向拖动快退进" else "双击暂停"
+    }
     Box(Modifier.fillMaxSize()) {
-        // 上下渐变
-        Box(Modifier.fillMaxWidth().fillMaxHeight(0.28f).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent))))
+        // 控件边缘保留渐暗，画面中央不叠遮罩，避免牺牲视频亮度。
+        Box(Modifier.fillMaxWidth().fillMaxHeight(0.28f).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.56f), Color.Transparent))))
         Box(
             Modifier.fillMaxWidth().fillMaxHeight(0.42f).align(Alignment.BottomCenter)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
         )
         // 0.4.6：触屏（手机 / 平板）左上角整块透明返回热区：从屏幕角（含刘海 / 状态栏区域）到返回钮外侧 12dp 都能点返回。
         // 放在顶栏下面：顶栏里的返回钮照常收点击，其余空白处的点击落到这里。
@@ -312,7 +324,7 @@ private fun ControlsOverlay(
                     val (now, next) = ctl.epgNowNext()
                     listOfNotNull(now?.let { "正在播 " + it.title }, next?.let { "下一个 " + it.title }).joinToString("  ·  ").ifBlank { ctl.epName }
                 }
-                if (sub.isNotBlank()) Text(sub, color = c.text2, fontSize = if (tv) 20.sp else 13.sp, maxLines = 1, modifier = Modifier.padding(top = 8.dp))
+                if (sub.isNotBlank()) Text(sub, color = c.text2, fontSize = if (tv) 20.sp else 14.sp, maxLines = 1, modifier = Modifier.padding(top = 8.dp))
             }
             val right = if (ctl.isVod) {
                 listOfNotNull((ctl.args as? VodArgs)?.src?.name, ctl.currentLineName.ifBlank { null }).joinToString("  ·  ")
@@ -321,7 +333,7 @@ private fun ControlsOverlay(
                 listOfNotNull(ctl.liveSourceName.ifBlank { null }, if (n > 1) "线路 ${ctl.lineIdx + 1}/$n" else null).joinToString("  ·  ")
             }
             if (right.isNotBlank()) Text(
-                right, color = c.text2, fontSize = if (tv) 16.sp else 11.sp, maxLines = 1,
+                right, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1,
                 modifier = Modifier.liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(horizontal = if (tv) 18.dp else 10.dp, vertical = if (tv) 9.dp else 5.dp)
             )
             if (tv) Text(
@@ -357,7 +369,7 @@ private fun ControlsOverlay(
                             val frac = ((com.linas.zxys.data.nowMs() - now.startMs).toFloat() / (now.endMs - now.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
                             GoldProgress(frac, Modifier.fillMaxWidth().padding(vertical = 10.dp), height = if (tv) 6.dp else 4.dp)
                         }
-                        if (next != null) Text("下一个  " + next.title, color = c.text3, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1)
+                        if (next != null) Text("下一个  " + next.title, color = c.text3, fontSize = if (tv) 16.sp else 13.sp, maxLines = 1)
                     }
                 }
             }
@@ -386,6 +398,11 @@ private fun ControlsOverlay(
                 }
                 DeviceControls.toggleFullscreen?.let { toggle -> QuickPill(Icons.Outlined.Fullscreen, "全屏", "F", tv) { toggle() } }
             }
+            Spacer(Modifier.height(if (tv) 10.dp else 6.dp))
+            Text(
+                operationHint, color = c.text2, fontSize = if (tv) 15.sp else 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -475,7 +492,7 @@ private fun nudgeVolume(ctl: PlayerController, delta: Float) {
 private enum class Drag { None, Seek, Bright, Volume }
 
 @Composable
-private fun GestureLayer(ctl: PlayerController, tv: Boolean, onTap: () -> Unit) {
+private fun GestureLayer(ctl: PlayerController, onTap: () -> Unit) {
     val c = ZxTheme.colors
     var size by remember { mutableStateOf(IntSize.Zero) }
     var mode by remember { mutableStateOf(Drag.None) }
@@ -491,7 +508,7 @@ private fun GestureLayer(ctl: PlayerController, tv: Boolean, onTap: () -> Unit) 
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { onTap() },
-                    onDoubleTap = { if (!tv || true) ctl.togglePause() },
+                    onDoubleTap = { ctl.togglePause() },
                 )
             }
             .pointerInput(ctl.isVod) {
@@ -559,7 +576,7 @@ private fun PanelBox(title: String, sub: String, tv: Boolean, content: @Composab
             .padding(horizontal = if (tv) 40.dp else 18.dp, vertical = if (tv) 56.dp else 18.dp)
     ) {
         Text(title, color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black)
-        if (sub.isNotBlank()) Text(sub, color = c.text3, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp))
+        if (sub.isNotBlank()) Text(sub, color = c.text2, fontSize = if (tv) 16.sp else 13.sp, modifier = Modifier.padding(top = 6.dp))
         Spacer(Modifier.height(if (tv) 26.dp else 14.dp))
         content()
     }

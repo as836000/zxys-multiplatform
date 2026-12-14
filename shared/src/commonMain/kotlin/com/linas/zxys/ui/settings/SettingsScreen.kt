@@ -129,7 +129,7 @@ fun SettingRow(title: String, sub: String, value: String, fr: FocusRequester? = 
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = c.text, fontSize = if (tv) 21.sp else 15.sp, fontWeight = FontWeight.Bold)
-            if (sub.isNotBlank()) Text(sub, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 4.dp))
+            if (sub.isNotBlank()) Text(sub, color = c.text3, fontSize = if (tv) 15.sp else 13.sp, modifier = Modifier.padding(top = 4.dp))
         }
         if (value.isNotBlank()) Text(
             if (onClick != null && value != "已开" && value != "已关") "$value ›" else value, color = if (value == "已开") c.accent else c.text2, fontSize = if (tv) 18.sp else 13.sp, fontWeight = FontWeight.Bold,

@@ -365,7 +365,13 @@ fun PhoneHome() {
         item("header") { PhoneHeader() }
         item("types") {
             ZxLazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                item { ZxChip("推荐", true, {}) }
+                item {
+                    // 首页推荐只是当前分区标题，没有可用筛选；不用可点击胶囊伪装成按钮。
+                    Text(
+                        "推荐", color = c.accent, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 20.dp)
+                    )
+                }
                 itemsIndexed(app.vod.types.take(12)) { _, (id, name) ->
                     ZxChip(name, false, { app.vod.selectType(id); app.tab = HomeTab.Vod })
                 }

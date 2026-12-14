@@ -13,23 +13,23 @@ import androidx.compose.ui.unit.dp
 /** 风格 A「夜幕琥珀」—— 取自 work/mock/base.css 的 :root 变量。 */
 @Immutable
 data class ZxColors(
-    val bg: Color = Color(0xFF0A0B0F),
-    val bg2: Color = Color(0xFF12141B),
-    val surface: Color = Color.White.copy(alpha = 0.06f),
-    val surface2: Color = Color.White.copy(alpha = 0.10f),
-    val line: Color = Color.White.copy(alpha = 0.10f),
+    val bg: Color = Color(0xFF11151D),
+    val bg2: Color = Color(0xFF1A1F29),
+    val surface: Color = Color.White.copy(alpha = 0.10f),
+    val surface2: Color = Color.White.copy(alpha = 0.16f),
+    val line: Color = Color.White.copy(alpha = 0.18f),
     val text: Color = Color(0xFFF4F1EA),
-    val text2: Color = Color(0xFFF4F1EA).copy(alpha = 0.66f),
-    val text3: Color = Color(0xFFF4F1EA).copy(alpha = 0.50f), // 0.2.8：0.42 → 0.50，小字对比度不够
+    val text2: Color = Color(0xFFF4F1EA).copy(alpha = 0.82f),
+    val text3: Color = Color(0xFFF4F1EA).copy(alpha = 0.68f),
     val accent: Color = Color(0xFFE9B872),
     val accent2: Color = Color(0xFFF3D3A1),
     val accentInk: Color = Color(0xFF1A1206),
     val focus: Color = Color.White,
-    val glass: Color = Color(0xFF14161E).copy(alpha = 0.55f),
+    val glass: Color = Color(0xFF1A202B).copy(alpha = 0.68f),
     /** 0.3.1：整页底色。开了背景图时是透明（露出 AppRoot 铺的背景图 + 暗罩），关了就是 bg。 */
-    val page: Color = Color(0xFF0A0B0F),
+    val page: Color = Color(0xFF11151D),
     /** 0.3.1：大图区（首页 / 详情剧照）左侧、底部渐暗用的色。开背景图时半透，关了就是 bg。 */
-    val veil: Color = Color(0xFF0A0B0F),
+    val veil: Color = Color(0xFF11151D),
 ) {
     /** .btn.primary 的香槟金渐变（上浅下深） */
     val accentGradient: Brush get() = Brush.verticalGradient(listOf(accent2, accent))
@@ -64,7 +64,7 @@ val LocalZxUiPrefs = staticCompositionLocalOf { ZxUiPrefs() }
 fun ZxysTheme(prefs: ZxUiPrefs = ZxUiPrefs(), content: @Composable () -> Unit) {
     val c = if (prefs.backdrop > 0) ZxColors(
         page = Color.Transparent,
-        veil = Color(0xFF0A0B0F).copy(alpha = when (prefs.backdrop) { 1 -> 0.66f; 3 -> 0.32f; else -> 0.46f }),
+        veil = Color(0xFF11151D).copy(alpha = when (prefs.backdrop) { 1 -> 0.50f; 3 -> 0.24f; else -> 0.32f }),
     ) else ZxColors()
     val scheme = darkColorScheme(
         primary = c.accent,

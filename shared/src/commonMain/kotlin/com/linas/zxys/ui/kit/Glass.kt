@@ -27,15 +27,15 @@ import androidx.compose.ui.unit.dp
  */
 enum class GlassLevel(val fill: Float) {
     /** 轻：角标、未选胶囊、选集格子等小元素 */
-    Clear(0.42f),
+    Clear(0.48f),
     /** 常规：卡片、设置项、按钮 */
-    Regular(0.62f),
+    Regular(0.68f),
     /** 厚：导航栏、弹窗、侧面板、提示胶囊（压在画面上，要读得清字） */
-    Thick(0.84f),
+    Thick(0.88f),
 }
 
-private val GlassTop = Color(0xFF1E212B)
-private val GlassBottom = Color(0xFF0D0F15)
+private val GlassTop = Color(0xFF2A303B)
+private val GlassBottom = Color(0xFF171C26)
 private val Amber = Color(0xFFE9B872)
 
 /** 底色 + 高光 + 琥珀回光（不含描边）。 */
@@ -44,8 +44,8 @@ fun Modifier.glassFill(level: GlassLevel = GlassLevel.Regular, alpha: Float = le
     if (!PerfFlags.glass) return this.background(GlassBottom.copy(alpha = (a + 0.04f).coerceAtMost(1f)))
     return this
         .background(Brush.verticalGradient(listOf(GlassTop.copy(alpha = a * 0.9f), GlassBottom.copy(alpha = (a + 0.08f).coerceAtMost(1f)))))
-        .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.085f), 0.42f to Color.White.copy(alpha = 0.015f), 0.55f to Color.Transparent))
-        .background(Brush.linearGradient(0.55f to Color.Transparent, 1f to Amber.copy(alpha = 0.075f)))
+        .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.10f), 0.42f to Color.White.copy(alpha = 0.025f), 0.55f to Color.Transparent))
+        .background(Brush.linearGradient(0.55f to Color.Transparent, 1f to Amber.copy(alpha = 0.09f)))
 }
 
 /** 玻璃边：左上亮白、中段淡、右下琥珀。[strong] 用在需要更清楚轮廓的地方（弹窗、导航栏）。 */
@@ -53,9 +53,9 @@ fun Modifier.glassRim(shape: Shape, width: Dp = 1.dp, strong: Boolean = false): 
     this.border(
         width,
         Brush.linearGradient(
-            0f to Color.White.copy(alpha = if (strong) 0.34f else 0.24f),
+            0f to Color.White.copy(alpha = if (strong) 0.40f else 0.29f),
             0.45f to Color.White.copy(alpha = 0.06f),
-            1f to Amber.copy(alpha = if (strong) 0.30f else 0.20f),
+            1f to Amber.copy(alpha = if (strong) 0.34f else 0.24f),
         ),
         shape
     )
