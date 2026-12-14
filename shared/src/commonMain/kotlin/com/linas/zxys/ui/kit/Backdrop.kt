@@ -39,6 +39,50 @@ private object BackdropCache {
 }
 
 /**
+ * 0.4.13：背景自动压暗。按文件量一次平均亮度（缓存），图偏亮时加厚暗罩，保证上面文字清楚。
+ * 现在内置的两张图平均亮度约 0.07–0.09（< 0.25），加量为 0，样子和用户的可读性补丁完全一样。
+ */
+internal object BackdropLuma {
+    private val map = HashMap<String, Float>()
+    fun get(file: String): Float? = map[file]
+    fun put(file: String, v: Float) { map[file] = v }
+}
+
+/** 亮度 lum（0–1）→ 暗罩额外不透明度：clamp((lum − 0.25) × 0.8, 0, 0.35)；量不到（null）不加。 */
+internal fun backdropAutoDimExtra(lum: Float?): Float =
+    if (lum == null || lum.isNaN()) 0f else ((lum - 0.25f) * 0.8f).coerceIn(0f, 0.35f)
+
+/** ARGB 像素的平均亮度（Rec.709 系数，按 sRGB 值直接算），0–1；空数组 null。 */
+internal fun averageLuma(argb: IntArray, count: Int = argb.size): Float? {
+    if (count <= 0) return null
+    var sum = 0.0
+    for (i in 0 until count) {
+        val p = argb[i]
+        val r = (p shr 16) and 0xFF; val g = (p shr 8) and 0xFF; val b = p and 0xFF
+        sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    }
+    return (sum / count).toFloat()
+}
+
+/** 在图上均匀取 24×24 个点量平均亮度（一行一行读，省内存）；读不了像素返回 null。 */
+internal fun measureLuma(img: ImageBitmap): Float? = try {
+    val n = 24
+    val row = IntArray(img.width)
+    val samples = IntArray(n * n)
+    var k = 0
+    for (j in 0 until n) {
+        val y = ((j + 0.5f) * img.height / n).toInt().coerceIn(0, img.height - 1)
+        img.readPixels(row, startX = 0, startY = y, width = img.width, height = 1)
+        for (i in 0 until n) samples[k++] = row[((i + 0.5f) * img.width / n).toInt().coerceIn(0, img.width - 1)]
+    }
+    averageLuma(samples, k)
+} catch (_: Throwable) { null }
+
+/** 取 / 量这张图的亮度（同一文件只量一次）。 */
+internal fun lumaFor(file: String, img: ImageBitmap): Float? =
+    BackdropLuma.get(file) ?: measureLuma(img)?.also { BackdropLuma.put(file, it) }
+
+/**
  * 全局背景。0.4.8：换成胶片 + 极光两张图（用户提供）：窗口竖（高 > 宽，手机竖屏 / 竖窗口）用竖图 720x1280，
  * 其余（电脑、电视、平板横放、手机横屏）用横图 1280x720；等比铺满（Crop，不拉伸不变形），转屏 / 拖窗口实时切换。
  * 两张图中间本来就暗，再叠一层渐变暗罩保证中间文字清楚。
@@ -55,9 +99,9 @@ fun AppBackdrop(level: Int, modifier: Modifier = Modifier) {
             val h = constraints.maxHeight.coerceAtLeast(1)
             val portrait = h > w
             val file = if (portrait) "files/bg/film_portrait.webp" else "files/bg/film_landscape.webp"
-            val s = when (level) { 1 -> 0.44f; 3 -> 0.14f; else -> 0.26f }
+            val s0 = when (level) { 1 -> 0.44f; 3 -> 0.14f; else -> 0.26f }
             if (PerfFlags.bakeBackdrop) {
-                BakedBackdrop(file, w, h, portrait, s, c.bg)
+                BakedBackdrop(file, w, h, portrait, s0, c.bg)
                 return@BoxWithConstraints
             }
             // 按 256px 取整当缓存键（安卓按目标尺寸解码），窗口拖动的小抖动不重解
@@ -69,13 +113,18 @@ fun AppBackdrop(level: Int, modifier: Modifier = Modifier) {
                 val b = withContext(Dispatchers.Default) {
                     try { decodeBackdrop(Res.readBytes(file), wPx, hPx) } catch (_: Throwable) { null }
                 }
-                if (b != null) BackdropCache.put(key, b)
+                if (b != null) {
+                    BackdropCache.put(key, b)
+                    withContext(Dispatchers.Default) { lumaFor(file, b) }
+                }
                 value = b
             }
             bmp?.let { img ->
                 val painter = remember(img) { BitmapPainter(img, filterQuality = PerfFlags.imageQuality) }
                 Image(painter, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.Center)
             }
+            // 0.4.13：图偏亮时自动加厚暗罩（内置暗图加量为 0）
+            val s = s0 + if (bmp != null) backdropAutoDimExtra(BackdropLuma.get(file)) else 0f
             // 上下：顶部导航、底部行文字处略深；中间透出图
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                 0f to c.bg.copy(alpha = (s + 0.12f).coerceAtMost(0.92f)),
@@ -133,7 +182,7 @@ private fun BakedBackdrop(file: String, w: Int, h: Int, portrait: Boolean, s: Fl
         val b = withContext(Dispatchers.Default) {
             try {
                 val src = BackdropCache.get(file) ?: decodeBackdrop(Res.readBytes(file), w, h)?.also { BackdropCache.put(file, it) }
-                src?.let { bake(it, w, h, portrait, s, bg) }
+                src?.let { bake(it, w, h, portrait, s + backdropAutoDimExtra(lumaFor(file, it)), bg) }
             } catch (_: Throwable) { null }
         }
         if (b != null) { BakedCache.key = key; BakedCache.img = b }
