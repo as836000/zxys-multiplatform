@@ -75,6 +75,11 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
     // translated 只留作足迹记录，不再改变播放方式。
     private val translated: Boolean = try { Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("x86") == true } catch (_: Throwable) { false }
     private val safeMode: Boolean = CrashLog.isBlocked(SAFE_KEY)
+    /** 0.4.16：电视（遥控器）设备——和 MainActivity / ExoVideoPolicy 同一判法。 */
+    private val isTvDevice: Boolean = try {
+        (appContext.getSystemService(Context.UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+            appContext.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+    } catch (_: Throwable) { false }
     private var riskyArmed = false
 
     /** fix13：引擎最后一次有动静（Opening / 缓冲百分比变化 / 时间前进）的墙钟时间。 */
@@ -259,7 +264,7 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         // 0.2.2：原生崩溃哨兵——挂画面 + 硬解起播这段死了，下次启动自动进兼容模式。
         armRisky()
         step("取 LibVLC · " + ZxysAndroid.memLine())
-        val lib = libVlc ?: sharedLibVlc(appContext, libVlcOptions()).also { libVlc = it }
+        val lib = libVlc ?: sharedLibVlc(appContext, libVlcOptions(), translated).also { libVlc = it }
         step("建 MediaPlayer")
         val mp = MediaPlayer(lib)
         mediaPlayer = mp
@@ -277,8 +282,10 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         // 0.4.5：手机上「适应」画面歪 / 变形——libVLC 的 VideoHelper 按「系统方向」判横竖，系统方向和播放框实际形状
         // 不一致时（转屏那一下、分屏 / 小窗、折叠屏、手机横着播但系统还认竖屏）会把宽高对调再算画面尺寸。
         // 改成按播放框本身的宽高判（旧版只在电视上跑，电视永远横屏，碰不到）。
-        try { mp.setUseOrientationFromBounds(true) } catch (_: Throwable) { }
-        try { mp.videoScale = scaleType } catch (_: Exception) { }
+        // 0.4.16：电视上照 fix16 不调（fix16 只在电视跑，从不设这两样）：方向按播放框判只给手机 / 平板；
+        // 画面比例只在用户改过（不是默认「适应」）时才设——默认路径和 fix16 一模一样，起播前少两次原生调用。
+        if (!isTvDevice) try { mp.setUseOrientationFromBounds(true) } catch (_: Throwable) { }
+        if (scaleType != MediaPlayer.ScaleType.SURFACE_BEST_FIT) try { mp.videoScale = scaleType } catch (_: Exception) { }
         try { mp.rate = speed } catch (_: Exception) { }
         playStartMs = SystemClock.elapsedRealtime()
         // 12.39：surface 建好再播——libvlc 3.6.0 的 MediaPlayer.play() 在 surface
@@ -328,7 +335,7 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
     /** 12.38：纯音频（音乐/KTV/云盘音频）——不贴画面，没有起播看门狗（没有 surface 可等）。 */
     fun playAudio(url: String, headers: Map<String, String> = emptyMap(), startMs: Long = 0L, speed: Float = 1f) {
         stop()
-        val lib = libVlc ?: sharedLibVlc(appContext, libVlcOptions()).also { libVlc = it }
+        val lib = libVlc ?: sharedLibVlc(appContext, libVlcOptions(), translated).also { libVlc = it }
         val mp = MediaPlayer(lib)
         mediaPlayer = mp
         pendingSeekMs = startMs
@@ -580,7 +587,9 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
      */
     fun release() {
         stop()
+        val lib = libVlc
         libVlc = null
+        if (lib != null) releaseSharedLibVlc(lib, translated)
     }
 
     private fun releaseInBackground(mp: MediaPlayer) {
@@ -602,13 +611,51 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
 
     private companion object {
         private val sharedLibs = HashMap<String, LibVLC>()
+        private val sharedRefs = HashMap<String, Int>()
 
-        /** 0.4.10：同一组选项共用一个 LibVLC（见 [release]）。只在主线程调。 */
-        fun sharedLibVlc(ctx: Context, opts: ArrayList<String>): LibVLC = synchronized(sharedLibs) {
+        /**
+         * 0.4.10：同一组选项共用一个 LibVLC（见 [release]）。只在主线程调。
+         * 0.4.16（天猫魔盒 512M：直播播过、点播一起播就原生崩）：引用计数。ARM 真机照 fix16——没人用了（播放页退出）
+         * 就在后台释放线程上释放（排在它那些 MediaPlayer 的释放后面），点播时进程里不再同时留着直播档的 LibVLC；
+         * 建新档前也先把别的闲置档放掉。x86 转译机（蓝叠）保持 0.4.10 的进程内常驻共用（那边一边建一边销毁会原生崩）。
+         */
+        fun sharedLibVlc(ctx: Context, opts: ArrayList<String>, translated: Boolean): LibVLC = synchronized(sharedLibs) {
             val key = opts.joinToString("\u0001")
-            sharedLibs[key] ?: LibVLC(ctx, opts).also {
+            val have = sharedLibs[key]
+            if (have != null) {
+                sharedRefs[key] = (sharedRefs[key] ?: 0) + 1
+                return have
+            }
+            if (!translated) {
+                // 建新档前先放掉别的闲置档（引用为 0）
+                val idle = sharedLibs.keys.filter { (sharedRefs[it] ?: 0) <= 0 }
+                for (k in idle) sharedLibs.remove(k)?.let { old -> sharedRefs.remove(k); releaseLibInBackground(old) }
+            }
+            LibVLC(ctx, opts).also {
                 sharedLibs[key] = it
-                CrashLog.trail("建 LibVLC（进程内第 ${sharedLibs.size} 个，之后共用）")
+                sharedRefs[key] = 1
+                CrashLog.trail("建 LibVLC（进程内现有 ${sharedLibs.size} 个${if (translated) "，之后共用" else ""}）")
+            }
+        }
+
+        /** 0.4.16：引擎释放时还引用；ARM 真机引用到 0 就后台释放（同 fix16 VlcEngine.release）。 */
+        fun releaseSharedLibVlc(lib: LibVLC, translated: Boolean) = synchronized(sharedLibs) {
+            val key = sharedLibs.entries.firstOrNull { it.value === lib }?.key ?: return@synchronized
+            val n = ((sharedRefs[key] ?: 1) - 1).coerceAtLeast(0)
+            sharedRefs[key] = n
+            if (n == 0 && !translated) {
+                sharedLibs.remove(key)
+                sharedRefs.remove(key)
+                releaseLibInBackground(lib)
+                CrashLog.trail("释放 LibVLC（没人用了）")
+            }
+        }
+
+        private fun releaseLibInBackground(lib: LibVLC) {
+            try {
+                releaseExecutor.execute { try { lib.release() } catch (_: Throwable) { } }
+            } catch (_: Throwable) {
+                try { lib.release() } catch (_: Throwable) { }
             }
         }
 

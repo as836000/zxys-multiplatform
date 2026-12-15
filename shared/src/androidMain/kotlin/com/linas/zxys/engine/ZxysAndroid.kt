@@ -64,6 +64,8 @@ object ZxysAndroid {
             com.linas.zxys.platform.NativePlayers.disable(exoProblem)
             try { com.linas.zxys.data.CrashLog.trail("系统原生内核停用：$exoProblem") } catch (_: Throwable) { }
         }
+        // 0.4.16：spider parse=1 / CMS 解析页网页嗅探（fix16 WebSniffScreen：不挂界面的 WebView）
+        com.linas.zxys.platform.WebSniff.host = { url, onUrl, onError -> com.linas.zxys.platform.AndroidWebSniffer(url, onUrl, onError) }
         com.linas.zxys.platform.ScanPush.start = { onText -> com.linas.zxys.platform.startScanPushServer(onText) }
         // 4期：设备名（投屏列表）、截图存相册
         com.linas.zxys.platform.DeviceInfo.name = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)

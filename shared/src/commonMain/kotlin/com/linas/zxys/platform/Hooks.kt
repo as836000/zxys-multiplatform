@@ -10,8 +10,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.4.15"
-    const val VERSION_CODE = 28
+    const val VERSION_NAME = "0.4.16"
+    const val VERSION_CODE = 29
+}
+
+/**
+ * 0.4.16：spider parse=1 / CMS 解析页的网页嗅探（fix16 WebSniffScreen）。安卓在 ZxysAndroid.init 注入：
+ * 一个不挂到界面上的 WebView 打开 [pageUrl]，拦到第一条媒体地址（SniffMatch.isSniffMediaUrl）回调 onUrl（主线程、只回一次由调用方把关）；
+ * WebView 建不出来回调 onError（原因文字）。离开组合时自己停干净、延后销毁、清 cookie。
+ * 没注入（iOS / 桌面，旧版没有这个）时详情页照旧用 sniffIfPage 静态抓页面。
+ */
+object WebSniff {
+    var host: (@androidx.compose.runtime.Composable (pageUrl: String, onUrl: (String) -> Unit, onError: (String) -> Unit) -> Unit)? = null
 }
 
 /** 播放器工厂：live=true 用直播档（安卓 VlcProfile.LIVE）。没注入就用 [createPlayerEngine]。 */

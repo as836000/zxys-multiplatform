@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.ArrowBackIosNew
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -41,6 +42,11 @@ import com.linas.zxys.data.VodDetail
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.data.WatchProgress
 import com.linas.zxys.data.sniffIfPage
+import com.linas.zxys.data.PlayerConfig
+import com.linas.zxys.data.SniffBlackBox
+import com.linas.zxys.data.SniffMatch
+import com.linas.zxys.platform.WebSniff
+import com.linas.zxys.ui.cast.SheetFrame
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.Route
@@ -111,41 +117,86 @@ fun DetailScreen(route: Route.Detail) {
         }.distinctBy { it.sourceApi }
     }
 
+    /** 起播：把被点那集换成解析/嗅探到的地址，进播放页（详情弹掉）。 */
+    fun launchPlayer(d: VodDetail, line: PlayLine, ep: Episode, url: String, headers: Map<String, String>, pos: Long) {
+        val epIdx = line.episodes.indexOf(ep).coerceAtLeast(0)
+        val eps = line.episodes.mapIndexed { i, e -> if (i == epIdx) Episode(e.name, url) else e }
+        app.replaceTop(
+            Route.Player(
+                VodArgs(
+                    title = d.name.ifBlank { item.name }, pic = d.pic.ifBlank { item.pic }, src = src, vodId = d.id.ifBlank { item.id },
+                    lines = d.lines, lineIndex = d.lines.indexOf(line).coerceAtLeast(0), episodes = eps, index = epIdx,
+                    resumeMs = pos, headers = headers, altSources = altSources,
+                )
+            )
+        )
+    }
+
+    // 0.4.16（fix16 Task 20 / 12.46）：要网页嗅探的集——安卓开不挂界面的 WebView 嗅直链（WebSniff.host），嗅到回填起播
+    var sniffTarget by remember { mutableStateOf<SniffTarget?>(null) }
+    fun startSniff(d: VodDetail, line: PlayLine, ep: Episode, pos: Long, pageUrl: String) {
+        // 12.40 黑匣子：新一次嗅探先清档，再记第一步
+        SniffBlackBox.clear()
+        SniffBlackBox.log("转嗅探 " + SniffMatch.desensitizeUrl(pageUrl))
+        sniffTarget = SniffTarget(d, line, ep, pos, pageUrl)
+    }
+
+    /** 嗅探结算（fix16 WebSniffScreen.finish + DetailScreen LaunchedEffect(sniffResult)）：null=取消（留在详情页），""=超时/失败，否则直链。 */
+    fun onSniffFinished(t: SniffTarget, result: String?) {
+        if (sniffTarget !== t) return
+        sniffTarget = null
+        SniffBlackBox.log("finish result=" + when {
+            result == null -> "取消"
+            result.isBlank() -> "空（超时）"
+            else -> "有地址"
+        })
+        if (result == null) return
+        SniffBlackBox.log("详情页收到嗅探结果 " + if (result.isBlank()) "空" else "有地址")
+        if (result.isBlank()) {
+            // 12.45：嗅探空手而回不自带兜底链——起播地址是未解析的原地址，播不了由播放页走同一条兜底链（同片其他线路 → 备选源）
+            SniffBlackBox.log("嗅探空结果，交给播放器走同一条兜底链")
+            launchPlayer(t.detail, t.line, t.ep, t.ep.url, emptyMap(), t.pos)
+            return
+        }
+        SniffBlackBox.log("交给播放器 " + SniffMatch.desensitizeUrl(result))
+        launchPlayer(t.detail, t.line, t.ep, result, emptyMap(), t.pos)
+    }
+
     /** 点集只解析被点那一集，其余集播放页后台接着解析。12.50：进播放页时把详情弹掉（返回直接回结果列表）。 */
     fun play(d: VodDetail, line: PlayLine, ep: Episode, pos: Long) {
         if (resolving) return
         scope.launch {
             resolving = true
             try {
-                val epIdx = line.episodes.indexOf(ep).coerceAtLeast(0)
                 var url = ep.url
                 var headers: Map<String, String> = emptyMap()
+                val webSniff = WebSniff.host != null
                 if (src.isEngineKind) {
                     val r = app.repo.resolvePlay(src, line.name, ep.url)
                     r.onSuccess { (u, h) -> url = u; headers = h }
                         .onFailure { e ->
                             if (e is NeedsSniffingException && e.pageUrl.isNotBlank()) {
-                                // Task 20：要嗅探的线路——抓页面里的直链；抓不到也进播放器走同一条兜底链（12.45）
+                                // Task 20：parse=1 的线路——安卓开 WebView 嗅探直链，嗅到了回填起播（fix16）；
+                                // 其他平台（旧版没有 WebView 嗅探）照旧静态抓页面，抓不到也进播放器走同一条兜底链（12.45）
+                                if (webSniff) {
+                                    startSniff(d, line, ep, pos, e.pageUrl)
+                                    return@launch
+                                }
                                 url = sniffIfPage(e.pageUrl)
                             } else {
-                                app.toast("这集解析失败，换一集试试")
+                                app.toast(if (e is NeedsSniffingException) "该线路需要嗅探解析，暂不支持直连播放" else "这集解析失败，换一集试试")
                                 return@launch
                             }
                         }
                 } else if (url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
-                    // 12.46：CMS 解析页先嗅探再播；嗅探空结果照样进播放器，播不了走兜底链
+                    // 12.46：CMS 解析页先嗅探再播（安卓 WebView 嗅探，15 秒超时同 sniffTimeoutMs）；嗅探空结果照样进播放器，播不了走兜底链
+                    if (webSniff) {
+                        startSniff(d, line, ep, pos, ep.url)
+                        return@launch
+                    }
                     url = sniffIfPage(url)
                 }
-                val eps = line.episodes.mapIndexed { i, e -> if (i == epIdx) Episode(e.name, url) else e }
-                app.replaceTop(
-                    Route.Player(
-                        VodArgs(
-                            title = d.name.ifBlank { item.name }, pic = d.pic.ifBlank { item.pic }, src = src, vodId = d.id.ifBlank { item.id },
-                            lines = d.lines, lineIndex = d.lines.indexOf(line).coerceAtLeast(0), episodes = eps, index = epIdx,
-                            resumeMs = pos, headers = headers, altSources = altSources,
-                        )
-                    )
-                )
+                launchPlayer(d, line, ep, url, headers, pos)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -355,7 +406,56 @@ fun DetailScreen(route: Route.Detail) {
                 }
             }
         }
+        // 0.4.16：嗅探弹窗（电视上是独立窗口，遥控焦点关在里面；返回 / 取消 = 不播、留在详情页）
+        sniffTarget?.let { t ->
+            key(t) { WebSniffSheet(t.pageUrl) { r -> onSniffFinished(t, r) } }
+        }
     }
+}
+
+/** 0.4.16：嗅探请求（fix16 SniffTarget：详情页把待播的集与线路上下文交给嗅探，嗅到直链回填起播）。 */
+private class SniffTarget(val detail: VodDetail, val line: PlayLine, val ep: Episode, val pos: Long, val pageUrl: String)
+
+/**
+ * 0.4.16：fix16 WebSniffScreen 的界面与结算（WebView 在平台注入的 [WebSniff.host] 里，不挂到界面上）。
+ * 拦到直链 / 超时（PlayerConfig.sniffTimeoutMs = 15 秒）/ 取消三路只结算一次；WebView 建不出来时显示原因，等超时后照常走兜底。
+ */
+@Composable
+private fun WebSniffSheet(pageUrl: String, onFinish: (String?) -> Unit) {
+    val host = WebSniff.host ?: return
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val done = remember { booleanArrayOf(false) }
+    val finishCb by rememberUpdatedState(onFinish)
+    val finish: (String?) -> Unit = { r -> if (!done[0]) { done[0] = true; finishCb(r) } }
+    var webError by remember { mutableStateOf<String?>(null) }
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { SniffBlackBox.log("嗅探页进入") }
+    LaunchedEffect(Unit) {
+        delay(PlayerConfig.sniffTimeoutMs)
+        SniffBlackBox.log("嗅探超时")
+        finish("")
+    }
+    ZxBackHandler { finish(null) }
+    host(pageUrl, { u -> finish(u) }, { e -> webError = e })
+    SheetFrame(onClose = { finish(null) }, widthTv = 0.52f) {
+        Text("正在嗅探播放地址…", color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1)
+        Text(pageUrl, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
+        val err = webError
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (err == null) {
+                CircularProgressIndicator(color = c.accent, strokeWidth = 3.dp, modifier = Modifier.size(if (tv) 36.dp else 28.dp))
+                Text("嗅到直链就开播，最多等 ${PlayerConfig.sniffTimeoutMs / 1000} 秒", color = c.text2, fontSize = if (tv) 18.sp else 13.sp, modifier = Modifier.padding(start = 14.dp))
+            } else {
+                Text(err, color = c.text2, fontSize = if (tv) 18.sp else 13.sp)
+            }
+        }
+        Spacer(Modifier.height(if (tv) 26.dp else 16.dp))
+        ZxButton("取消", primary = false, focusRequester = cancelFocus, onClick = { finish(null) })
+    }
+    // 电视：焦点落「取消」（弹窗是独立窗口，遥控焦点不会跑回背后的详情页）
+    LaunchedEffect(Unit) { delay(80); runCatching { cancelFocus.requestFocus() } }
 }
 
 /** 选集格子：当前（断点）集金边；有进度画金色下划线；最新一集「新」角标。 */
