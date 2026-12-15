@@ -92,6 +92,11 @@ fun SettingsScreen(standalone: Boolean) {
                 app.changePlayerKernel(next)
                 app.toast("默认播放内核：${next.label}")
             }
+        } else com.linas.zxys.platform.NativePlayers.unavailableReason?.let { why ->
+            // 0.4.15：本机系统原生内核用不了（如天猫魔盒 YunOS 旧组件冲突）：只说一句原因，不放假开关
+            Group("播放") {
+                SettingRow("播放内核", why, com.linas.zxys.platform.backupPlayerName(), onClick = null)
+            }
         }
         // 本期：配置导出/导入（一个 JSON：源+订阅、收藏、历史/断点、设置；不含钥匙串秘密）
         Group("备份") {

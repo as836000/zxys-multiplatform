@@ -358,8 +358,32 @@ private fun RemoteKey(icon: ImageVector, label: String, fr: FocusRequester? = nu
 
 /* ---------------- 共用小件（投屏面板 / 工具箱 / 配对框） ---------------- */
 
+/**
+ * 0.4.15：电视（遥控器）上弹窗放进独立窗口（同 fix16 的 Dialog）。
+ * 以前弹层只是叠在页面上的同一棵树：遥控方向键能跑回弹窗背后的设置页、删一条后焦点也会掉回背后（「删一下回去一下」），
+ * 天猫魔盒上表现为「导入摇控无法落到弹窗那里」。独立窗口天然把焦点关在弹窗里；返回键交给本应用的返回栈（弹窗自己的 ZxBackHandler）。
+ * 手机 / 平板 / 桌面不变（仍是同树叠层）。
+ */
 @Composable
-internal fun SheetFrame(onClose: () -> Unit, widthTv: Float = 0.62f, content: @Composable ColumnScope.() -> Unit) {
+internal fun TvOverlayWindow(onClose: () -> Unit, content: @Composable (inWindow: Boolean) -> Unit) {
+    val layout = LocalZxLayout.current
+    if (!layout.isTvDevice) { content(false); return }
+    val back = com.linas.zxys.ui.kit.LocalBack.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val close by rememberUpdatedState(onClose)
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { if (!back.dispatch()) close() },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        // 独立窗口会重新给一份系统密度：这里换回设计稿缩放后的密度，弹窗大小与原来一致
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides density) {
+            content(true)
+        }
+    }
+}
+
+@Composable
+internal fun SheetFrame(onClose: () -> Unit, widthTv: Float = 0.62f, content: @Composable ColumnScope.() -> Unit) = TvOverlayWindow(onClose) { inWindow ->
     val tv = LocalZxLayout.current.tv
     // 0.4.4（iOS：导入时键盘盖住「确定」）：抽屉整体垫在键盘上方（imePadding）；键盘开着时点空白处 / 点遮罩先收键盘，不直接关弹窗
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
@@ -370,8 +394,9 @@ internal fun SheetFrame(onClose: () -> Unit, widthTv: Float = 0.62f, content: @C
     val imeOpenNow by rememberUpdatedState(imeOpen)
     // TV / 宽屏：居中玻璃卡；手机：底部抽屉（效果图 ph_cast）
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
-            // 触摸点遮罩关闭保留，但不用 clickable：clickable 本身是焦点目标，电视上方向键会落到这块看不见的遮罩上（导入弹窗遥控无落点的成因之一）
+        // 独立窗口自带系统暗罩，这里不再叠一层
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (inWindow) 0.12f else 0.72f))
+            // 触摸点遮罩关闭保留，但不用 clickable：clickable 本身是焦点目标，电视上方向键会落到这块看不见的遮罩上
             .pointerInput(Unit) { detectTapGestures { if (imeOpenNow) hideKeyboard() else onClose() } }
             .imePadding(),
         contentAlignment = if (tv) Alignment.Center else Alignment.BottomCenter

@@ -65,7 +65,8 @@ import java.util.concurrent.TimeUnit
 @OptIn(UnstableApi::class)
 class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
     private val ctx: Context = ZxysAndroid.appContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // 0.4.15：协程里漏出的异常（含 Error）由护栏拦下 → 弹闪退日志、内核报错（外层换 libVLC），不再带走进程
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + com.linas.zxys.platform.PlayerCrashGuard.handler("ExoPlayer") { t -> failStart(t, reported = true) })
     private var player: ExoPlayer? = null
     private var host: ExoVideoLayout? = null
     private var pending: PlayRequest? = null
@@ -227,8 +228,10 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         val pos = positionMs
         val wasPaused = userPausedFlag
         started = false
-        prepare(r.copy(startMs = pos, externalSubtitles = list), r.url)
-        p.playWhenReady = !wasPaused
+        try {
+            prepare(r.copy(startMs = pos, externalSubtitles = list), r.url)
+            p.playWhenReady = !wasPaused
+        } catch (e: Throwable) { failStart(e) }
     }
 
     private val reconnectTimes = ArrayDeque<Long>()
@@ -493,11 +496,27 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             try {
                 current = request.copy(url = url)
                 prepare(request, url)
-            } catch (e: Exception) {
-                _state.value = PlayState.Error
-                _events.tryEmit(PlayerEvent.Error("起播失败：" + (e.message ?: "")))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 0.4.15：以前只接 Exception，NoSuchMethodError 等 Error 直接打崩进程（天猫魔盒 YunOS 旧 Guava）
+                failStart(e)
             }
         }
+    }
+
+    /** 0.4.15：起播失败（含链接类错误）→ 报错让外层换 libVLC；链接类错误 = 本机 Media3 用不了，本次运行停用系统原生内核。 */
+    private fun failStart(e: Throwable, reported: Boolean = false) {
+        try { com.linas.zxys.data.CrashLog.trail("ExoPlayer 起播失败：" + e::class.simpleName + " " + (e.message ?: "").take(160)) } catch (_: Throwable) { }
+        if (com.linas.zxys.platform.NativeKernelProbe.isLinkageFailure(e)) {
+            // 弹「闪退日志」窗（护栏已拦下，没闪退），同时外层换 libVLC 继续播
+            if (!reported) com.linas.zxys.platform.PlayerCrashGuard.report(e, "ExoPlayer 起播")
+            com.linas.zxys.platform.NativePlayers.disable("系统原生内核在本机加载失败（${e::class.simpleName}），本次改用 libVLC")
+            runCatching { player?.release() }
+            player = null
+        }
+        _state.value = PlayState.Error
+        _events.tryEmit(PlayerEvent.Error("起播失败：" + (e.message ?: e::class.simpleName ?: "")))
     }
 
     override fun play() { userPausedFlag = false; player?.play() }
@@ -575,7 +594,8 @@ private const val MAX_RECONNECT = 4
 @OptIn(UnstableApi::class)
 class ExoVideoLayout(context: Context) : FrameLayout(context) {
     private val surface = SurfaceView(context)
-    private val subtitleView = androidx.media3.ui.SubtitleView(context)
+    // 0.4.15：字幕浮层建不出来（老系统/组件冲突）就不要字幕浮层，不能让整个播放画面跟着崩
+    private val subtitleView: androidx.media3.ui.SubtitleView? = try { androidx.media3.ui.SubtitleView(context) } catch (_: Throwable) { null }
     private var player: ExoPlayer? = null
     private var vw = 0
     private var vh = 0
@@ -586,13 +606,15 @@ class ExoVideoLayout(context: Context) : FrameLayout(context) {
         setBackgroundColor(android.graphics.Color.BLACK)
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         // 本期：SubtitleView 浮层（SurfaceView 本身不画字幕；字号缩放走 setFractionalTextSize）
-        addView(subtitleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        subtitleView.setApplyEmbeddedStyles(true)
+        subtitleView?.let { sv ->
+            addView(sv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            runCatching { sv.setApplyEmbeddedStyles(true) }
+        }
     }
 
-    fun showCues(cues: List<Cue>) { subtitleView.setCues(cues) }
+    fun showCues(cues: List<Cue>) { runCatching { subtitleView?.setCues(cues) } }
     fun setSubtitleScale(scale: Float) {
-        subtitleView.setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * scale.coerceIn(0.5f, 2.5f))
+        subtitleView?.setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * scale.coerceIn(0.5f, 2.5f))
     }
 
     fun attach(p: ExoPlayer) {

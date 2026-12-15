@@ -51,6 +51,12 @@ fun App(isTv: Boolean = false) {
     val app = remember { AppModel(isTv, scope, toaster) }
     // 4期：投屏接收服务 / 电视当引擎保活 / 扫码深链
     LaunchedEffect(app) { app.startBackground() }
+    // 0.4.15：播放器护栏拦下的崩溃 → 弹闪退日志窗（进程不退）
+    LaunchedEffect(app) {
+        com.linas.zxys.platform.PlayerCrashGuard.caught.collect { t ->
+            if (t != null) { app.crashText = t; com.linas.zxys.platform.PlayerCrashGuard.caught.value = null }
+        }
+    }
     AppRoot(app)
 }
 

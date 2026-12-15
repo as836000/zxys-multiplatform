@@ -47,13 +47,23 @@ object ZxysAndroid {
         // 2b：直播用 LIVE 档 VLC；扫码推送导入的局域网小服务。
         com.linas.zxys.platform.PlayerEngines.factory = { live -> VlcPlayerEngine(if (live) VlcProfile.LIVE else VlcProfile.VOD) }
         // 0.4.9：默认内核 = 系统原生 ExoPlayer（Media3）；libVLC 留作备用（出错 / 超时自动换，播放页可手动切）
-        com.linas.zxys.platform.NativePlayers.factory = { live -> ExoPlayerEngine(live) }
         com.linas.zxys.platform.NativePlayers.nativeName = "ExoPlayer"
         com.linas.zxys.platform.NativePlayers.backupName = "libVLC"
-        // 0.4.11：下集预载 / 段落磁盘缓存
-        com.linas.zxys.data.MediaPrefetch.impl = { r -> AndroidPrefetch.prefetch(r) }
-        com.linas.zxys.data.MediaPrefetch.clear = { MediaCache.clear() }
-        com.linas.zxys.data.MediaPrefetch.usedBytes = { MediaCache.usedBytes() }
+        // 0.4.15：安卓 6.0 以下没选过内核时默认 libVLC（fix16 只用 libVLC，老盒子上它是验证过的）
+        if (android.os.Build.VERSION.SDK_INT < 23) com.linas.zxys.platform.NativePlayers.defaultKernel = com.linas.zxys.platform.PlayerKernel.Backup
+        // 0.4.15：天猫魔盒 YunOS 系统框架带旧 Guava 盖住 APK 里的 → Media3 一建播放器就 NoSuchMethodError 闪退。
+        // 启动时探一次：用不了就不注册系统原生内核（只用 libVLC），预载/段落缓存（Media3 SimpleCache）也不接。
+        val exoProblem = Media3Probe.problem()
+        if (exoProblem == null) {
+            com.linas.zxys.platform.NativePlayers.factory = { live -> ExoPlayerEngine(live) }
+            // 0.4.11：下集预载 / 段落磁盘缓存
+            com.linas.zxys.data.MediaPrefetch.impl = { r -> AndroidPrefetch.prefetch(r) }
+            com.linas.zxys.data.MediaPrefetch.clear = { MediaCache.clear() }
+            com.linas.zxys.data.MediaPrefetch.usedBytes = { MediaCache.usedBytes() }
+        } else {
+            com.linas.zxys.platform.NativePlayers.disable(exoProblem)
+            try { com.linas.zxys.data.CrashLog.trail("系统原生内核停用：$exoProblem") } catch (_: Throwable) { }
+        }
         com.linas.zxys.platform.ScanPush.start = { onText -> com.linas.zxys.platform.startScanPushServer(onText) }
         // 4期：设备名（投屏列表）、截图存相册
         com.linas.zxys.platform.DeviceInfo.name = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
@@ -83,4 +93,23 @@ private fun saveImageToGallery(ctx: Context, bytes: ByteArray, name: String): St
     }
 } catch (_: Throwable) {
     null
+}
+
+
+/**
+ * 0.4.15：Media3 能不能在本机跑（只看 Guava：系统启动类路径上的旧 Guava 会盖住 APK 自带的）。
+ * 判定规则在 commonMain 的 NativeKernelProbe.decide（有单测）。
+ */
+object Media3Probe {
+    fun problem(): String? {
+        val appLoader = ZxysAndroid::class.java.classLoader
+        return try {
+            val b = Class.forName("com.google.common.collect.ImmutableMap\$Builder", false, appLoader)
+            val has = try { b.getMethod("buildOrThrow"); true } catch (_: Throwable) { false }
+            val fromSystem = b.classLoader !== appLoader
+            com.linas.zxys.platform.NativeKernelProbe.decide(has, fromSystem)
+        } catch (_: Throwable) {
+            com.linas.zxys.platform.NativeKernelProbe.decide(false, false, probeFailed = true)
+        }
+    }
 }

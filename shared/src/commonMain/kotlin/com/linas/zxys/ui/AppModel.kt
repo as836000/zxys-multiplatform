@@ -80,7 +80,11 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         private set
 
     /** 0.4.9：默认播放内核（系统原生 / 备用）。 */
-    var playerKernel by mutableStateOf(com.linas.zxys.platform.PlayerKernel.of(prefsObj().optString("kernel", "native")))
+    var playerKernel by mutableStateOf(prefsObj().optString("kernel", "").let { k ->
+        // 0.4.15：没选过 = 平台默认（安卓 6.0 以下 libVLC，同 fix16）；系统原生用不了时 PlayerEngines 本来就只给备用
+        if (k.isBlank()) com.linas.zxys.platform.NativePlayers.defaultKernel
+        else com.linas.zxys.platform.PlayerKernel.of(k)
+    })
         private set
     init { com.linas.zxys.platform.NativePlayers.preferred = playerKernel }
     fun changePlayerKernel(k: com.linas.zxys.platform.PlayerKernel) {

@@ -31,7 +31,8 @@ import org.videolan.libvlc.util.VLCVideoLayout
  */
 class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, WatchdogTarget {
     private val vlc = VlcEngine(ZxysAndroid.appContext, profile)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // 0.4.15：协程异常护栏（拦下弹闪退日志，不带走进程）
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + com.linas.zxys.platform.PlayerCrashGuard.handler("libVLC"))
     private var layout: VLCVideoLayout? = null
     private var startJob: Job? = null
     private var memJob: Job? = null

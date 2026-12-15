@@ -42,6 +42,16 @@ object NativePlayers {
     }
     /** 设置里选的默认内核（AppModel 启动时读 ui_prefs.json 写进来）。 */
     var preferred: PlayerKernel = PlayerKernel.Native
+    /** 0.4.15：用户没在设置里选过时的默认内核（安卓 6.0 以下 = 备用 libVLC，同 fix16 只用 libVLC）。 */
+    var defaultKernel: PlayerKernel = PlayerKernel.Native
+    /** 0.4.15：本机系统原生内核用不了的原因（null = 能用；非 null 时 [factory] 也已置空，界面只用备用并明说）。 */
+    var unavailableReason: String? = null
+    /** 0.4.15：运行中碰到链接类错误 → 本次运行停用系统原生内核（之后的播放页直接用备用）。 */
+    fun disable(reason: String) {
+        unavailableReason = reason
+        factory = null
+        preferred = PlayerKernel.Backup
+    }
     /** 系统播放器多久还没出画面就换备用（点播 / 直播）。直播比播放页 5 秒换线早一点。 */
     var vodTimeoutMs = 10_000L
     var liveTimeoutMs = 4_500L
@@ -60,7 +70,7 @@ class SwitchingPlayerEngine(
     private val backupFactory: (Boolean) -> PlayerEngine,
     initial: PlayerKernel,
 ) : PlayerEngine, WatchdogTarget {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + PlayerCrashGuard.handler("双内核"))
     private val _kernel = MutableStateFlow(initial)
     val kernel: StateFlow<PlayerKernel> = _kernel
     private val _current = MutableStateFlow(make(initial))

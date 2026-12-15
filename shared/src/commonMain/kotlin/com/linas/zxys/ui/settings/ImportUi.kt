@@ -184,6 +184,9 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     var pushRestart by remember { mutableStateOf(0) }
     val inputFocus = remember { FocusRequester() }
     val confirmFocus = remember { FocusRequester() }
+    val remote = LocalZxLayout.current.isTvDevice
+    // 0.4.15：已导列表每行「删」的焦点（删完把焦点送到下一条的「删」，连删不用回头找）
+    var focusDelAt by remember { mutableStateOf(-1) }
     val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
     ZxBackHandler(enabled = true) { onClose() }
@@ -278,11 +281,20 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             textStyle = TextStyle(color = c.text, fontSize = if (tv) 19.sp else 14.sp, fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily),
             cursorBrush = SolidColor(c.accent),
             // 0.4.4：键盘回车键 =「完成」→ 直接导入（粘贴多行批量不受影响；手打换行用不上）
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+            // 0.4.15（fix16 12.15 规矩）：电视上焦点落到输入框 / 按「下」经过时不弹输入法，按 OK 才弹
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done, showKeyboardOnFocus = !remote),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { doImport(input) }),
             modifier = Modifier.onPreviewKeyEvent {
-                    // TV：遥控「下」直接落到「确定」（预览拦截先于输入框自己的光标移动）；单行下输入框本身也不吃上下键
-                    if (tv && it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) { confirmFocus.requestFocus(); true } else false
+                    when {
+                        // TV：遥控「下」直接落到「确定」（预览拦截先于输入框自己的光标移动）；单行下输入框本身也不吃上下键
+                        tv && it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown -> runCatching { confirmFocus.requestFocus() }.isSuccess
+                        // 遥控 OK = 调起输入法（系统输入法；fix16 同款）
+                        remote && (it.key == Key.DirectionCenter || it.key == Key.Enter || it.key == Key.NumPadEnter) -> {
+                            if (it.type == KeyEventType.KeyUp) kb?.show()
+                            true
+                        }
+                        else -> false
+                    }
                 }.fillMaxWidth().heightIn(min = if (tv) 64.dp else 88.dp, max = if (tv) 96.dp else 180.dp)
                 .liquidGlass(RoundedCornerShape(16.dp), GlassLevel.Regular)
                 .then(if (focused) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)
@@ -306,7 +318,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             ZxButton(
                 if (busy) "导入中…" else "确定", primary = true,
                 modifier = Modifier.onPreviewKeyEvent {
-                    if (tv && it.type == KeyEventType.KeyDown && it.key == Key.DirectionUp) { inputFocus.requestFocus(); true } else false
+                    if (tv && it.type == KeyEventType.KeyDown && it.key == Key.DirectionUp) runCatching { inputFocus.requestFocus() }.isSuccess else false
                 },
                 focusRequester = confirmFocus,
                 onClick = { doImport(input) }
@@ -323,9 +335,16 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val seen = HashMap<String, Int>()
             history.forEachIndexed { i, h ->
-                key("$i:$h") {
+                // 0.4.15：key 不带下标（带下标时删一条后面全部换身份、焦点丢掉），同一链接重复时按第几次出现区分
+                val nth = seen.getOrElse(h) { 0 }.also { seen[h] = it + 1 }
+                key("$h#$nth") {
                     val shape = RoundedCornerShape(12.dp)
+                    val delFocus = remember { FocusRequester() }
+                    if (focusDelAt == i) LaunchedEffect(focusDelAt, history.size) {
+                        delay(60); runCatching { delFocus.requestFocus() }; focusDelAt = -1
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             configDisplay(h), color = c.text, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -334,13 +353,16 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                                 .then(if (h == selected) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Clear))
                                 .padding(horizontal = 12.dp, vertical = if (tv) 12.dp else 9.dp)
                         )
-                        ConfirmAction("删") {
+                        ConfirmAction("删", delFocus) {
                             if (busy) return@ConfirmAction
                             val r = try { ImportStore.deleteConfig(app.stores, h, vodMode = mode == ImportMode.VOD) } catch (e: Throwable) { null }
                             if (r == null) { msg = "删除失败"; msgOk = false; return@ConfirmAction }
                             app.scope.launch { try { EngineCache.cleaner?.invoke(r.doomedSources) } catch (_: Throwable) { } }
                             msg = r.message; msgOk = true
                             reloadHistory()
+                            // 留在弹窗里：焦点到下一条（删的是最后一条就到上一条；删空了回输入框）
+                            if (history.isEmpty()) { if (tv) scope.launch { delay(60); runCatching { inputFocus.requestFocus() } } }
+                            else focusDelAt = i.coerceAtMost(history.size - 1)
                             app.vod.refreshSources()
                             if (mode == ImportMode.LIVE) app.liveState().reload()
                             app.importTick++
@@ -354,10 +376,10 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     // 遥控方向键还会落到 SheetFrame 的遮罩/整列 clickable 上，表现就是「导入弹窗里遥控没落点」。
     // 修法与站内其它弹窗一致（PairDialog/QrSheet/CrashDialog 的 TV 初始焦点）：弹窗一出就把焦点落到输入框；
     // 电视上再显式调起输入法（仅靠 requestFocus 不一定拉起 Leanback 输入法）；关弹窗后回焦由设置页按打开行恢复。
+    // 0.4.15：电视上弹窗在独立窗口里（SheetFrame→TvOverlayWindow），焦点落到输入框，但不自动弹输入法（按 OK 才弹，fix16 规矩）。
     LaunchedEffect(Unit) {
         delay(200)
         runCatching { inputFocus.requestFocus() }
-        if (tv) kb?.show()
     }
 }
 
@@ -370,6 +392,12 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
     val tv = LocalZxLayout.current.tv
     val scope = rememberCoroutineScope()
     val firstFocus = remember { FocusRequester() }
+    // 0.4.15「删一下回去一下」：删完留在弹窗、焦点到下一行的「删除」（最后一行则上一行；删空了回顶部按钮）
+    var focusDelAt by remember { mutableStateOf(-1) }
+    fun afterDelete(i: Int, left: Int) {
+        if (left == 0) scope.launch { delay(60); runCatching { firstFocus.requestFocus() } }
+        else focusDelAt = i.coerceAtMost(left - 1)
+    }
     val test = remember { mutableStateMapOf<String, SourceTestState>() }
     var testing by remember { mutableStateOf(false) }
     ZxBackHandler(enabled = true) { onClose() }
@@ -381,7 +409,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
             SheetTitle("点播首页源 · ${sources.size}", "点一个设为点播页默认打开的源；删除要按两下")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
                 SmallAction("聚合搜索：" + if (agg) "开" else "关", highlight = agg, fr = firstFocus) { agg = !agg; app.stores.saveAggSearch(agg) }
-                SmallAction(if (testing) "测速中…" else "一键测速", fr = firstFocus) {
+                SmallAction(if (testing) "测速中…" else "一键测速") {
                     if (testing) return@SmallAction
                     testing = true
                     scope.launch {
@@ -392,7 +420,9 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
             if (sources.isEmpty()) Text(app.vod.noSourceHint() ?: "还没有点播源", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 sources.forEachIndexed { i, s ->
-                    key("$i:${s.id}") {
+                    key(s.id) {
+                        val delFocus = remember { FocusRequester() }
+                        if (focusDelAt == i) LaunchedEffect(focusDelAt, sources.size) { delay(60); runCatching { delFocus.requestFocus() }; focusDelAt = -1 }
                         val runnable = app.repo.isRunnable(s)
                         val sub = test[s.id]?.statusText()?.replace("✗", "×")
                             ?: listOfNotNull(
@@ -401,7 +431,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                                 if (s.kind == "api" && s.isXmlCms) "XML" else null,
                                 if (!s.searchable) "不参与搜索" else null,
                             ).joinToString(" · ").ifBlank { s.api.removePrefix("pasted:").take(60) }
-                        PickRow(s.name, sub, s.id == cur, statusColor(test[s.id]), dim = !runnable || !s.enabled, onPick = {
+                        PickRow(s.name, sub, s.id == cur, statusColor(test[s.id]), dim = !runnable || !s.enabled, delFocus = delFocus, onPick = {
                             if (!runnable) { app.toast("${s.name}：${app.repo.spider.unavailableReason}"); return@PickRow }
                             if (!s.enabled) app.stores.setVodSourceEnabled(s.id, true)
                             app.vod.refreshSources()
@@ -419,6 +449,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                             app.vod.refreshSources()
                             app.vod.ensureStarted()
                             app.importTick++
+                            afterDelete(i, sources.size)
                         }
                     }
                 }
@@ -439,9 +470,11 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
             if (subs.isEmpty()) Text("还没有直播订阅", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 subs.forEachIndexed { i, s ->
-                    key("$i:${s.url}") {
+                    key(s.url) {
+                        val delFocus = remember { FocusRequester() }
+                        if (focusDelAt == i) LaunchedEffect(focusDelAt, subs.size) { delay(60); runCatching { delFocus.requestFocus() }; focusDelAt = -1 }
                         val name = s.name.ifBlank { s.url }
-                        PickRow(name, test[s.url]?.statusText()?.replace("✗", "×") ?: s.url, s.name == cur, statusColor(test[s.url]), dim = false, onPick = {
+                        PickRow(name, test[s.url]?.statusText()?.replace("✗", "×") ?: s.url, s.name == cur, statusColor(test[s.url]), dim = false, delFocus = delFocus, onPick = {
                             app.stores.saveLastLiveSub(s.name)
                             val st = app.liveState()
                             if (s.name in st.sourceNames) st.selectSource(s.name)
@@ -453,6 +486,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                             if (s.name == cur) { val next = subs.firstOrNull()?.name ?: ""; app.stores.saveLastLiveSub(next); cur = next }
                             app.liveState().reload()
                             app.importTick++
+                            afterDelete(i, subs.size)
                         }
                     }
                 }
@@ -464,7 +498,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
 }
 
 @Composable
-private fun PickRow(title: String, sub: String, selected: Boolean, subColor: Color, dim: Boolean, onPick: () -> Unit, onDelete: () -> Unit) {
+private fun PickRow(title: String, sub: String, selected: Boolean, subColor: Color, dim: Boolean, delFocus: FocusRequester? = null, onPick: () -> Unit, onDelete: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
@@ -477,7 +511,7 @@ private fun PickRow(title: String, sub: String, selected: Boolean, subColor: Col
             Text(title + if (selected) "  ✓" else "", color = if (dim) c.text3 else c.text, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (sub.isNotBlank()) Text(sub, color = subColor, fontSize = if (tv) 14.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        ConfirmAction("删除", onDelete)
+        ConfirmAction("删除", delFocus, onDelete)
     }
 }
 
@@ -554,7 +588,7 @@ internal fun SmallAction(text: String, highlight: Boolean = false, fr: FocusRequ
 
 /** fix11：删除要按两下（第一下“上膛”变「确认…」，焦点离开 / 3 秒后复位）。 */
 @Composable
-internal fun ConfirmAction(text: String, onConfirm: () -> Unit) {
+internal fun ConfirmAction(text: String, fr: FocusRequester? = null, onConfirm: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     var armed by remember { mutableStateOf(false) }
@@ -563,7 +597,7 @@ internal fun ConfirmAction(text: String, onConfirm: () -> Unit) {
     Text(
         if (armed) "确认$text" else text, color = if (armed) Color(0xFFFF8A80) else c.text2, fontSize = if (tv) 16.sp else 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
         modifier = Modifier.onFocusChanged { if (!it.hasFocus) armed = false }
-            .zxFocusable(shape, { if (armed) { armed = false; onConfirm() } else armed = true }, BUTTON_FOCUS_SCALE, glow = false)
+            .zxFocusable(shape, { if (armed) { armed = false; onConfirm() } else armed = true }, BUTTON_FOCUS_SCALE, fr, glow = false)
             .then(if (armed) Modifier.clip(shape).background(Color(0x33FF8A80)) else Modifier.liquidGlass(shape, GlassLevel.Clear))
             .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp).wrapContentHeight())
             .padding(horizontal = if (tv) 18.dp else 12.dp, vertical = if (tv) 9.dp else 6.dp)
