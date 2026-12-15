@@ -4,10 +4,14 @@ name: android-apk
 on:
   workflow_dispatch:
 
+# 0.4.17：APK 传 Release 附件（artifact 存储额度满时也能拿包）
+permissions:
+  contents: write
+
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -19,12 +23,26 @@ jobs:
         with:
           python-version: "3.10"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build debug APK
+      # 0.4.17：分架构出两个 release 包（a7=armeabi-v7a 给魔盒等 32 位盒子，a8=arm64-v8a）
+      - name: Build release APKs (a7 + a8)
         run: |
           chmod +x gradlew
-          ./gradlew :androidApp:assembleDebug --no-daemon --console=plain
+          ./gradlew :androidApp:assembleRelease -PzxysAbi=armeabi-v7a --no-daemon --console=plain
+          cp androidApp/build/outputs/apk/release/*.apk zxys-next-0.4.17-a7.apk
+          ./gradlew :androidApp:assembleRelease -PzxysAbi=arm64-v8a --no-daemon --console=plain
+          cp androidApp/build/outputs/apk/release/*.apk zxys-next-0.4.17-a8.apk
+          ls -la zxys-next-*.apk
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="android-build-${{ github.run_number }}"
+          gh release create "$TAG" zxys-next-0.4.17-a7.apk zxys-next-0.4.17-a8.apk \
+            --title "安卓构建 $TAG" --notes "0.4.17 parses 解析接口接入；a7=armeabi-v7a，a8=arm64-v8a" \
+            || gh release upload "$TAG" zxys-next-0.4.17-a7.apk zxys-next-0.4.17-a8.apk --clobber
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
-          name: zxys-next-debug-apk
-          path: androidApp/build/outputs/apk/debug/*.apk
+          name: zxys-next-apk
+          path: zxys-next-*.apk
           retention-days: 14

@@ -34,8 +34,8 @@ sealed interface FetchError {
 /** Result 失败时带的异常：error 是分类，detail 是给用户看的真实原因（可空）。 */
 class FetchException(val error: FetchError, val detail: String = "") : Exception(detail.ifBlank { null })
 
-/** py 源要嗅探（playerContent 回 parse=1 / jx=1）。来源 SpiderEngine.kt。 */
-class NeedsSniffingException(val pageUrl: String = "") : Exception()
+/** py 源要嗅探（playerContent 回 parse=1 / jx=1）。来源 SpiderEngine.kt。0.4.17：flag 是线路名，解析接口按它匹配。 */
+class NeedsSniffingException(val pageUrl: String = "", val flag: String = "") : Exception()
 
 /** jar 爬虫在当前设备上跑不了（x86 / 非安卓），message 就是给用户看的文案。来源 JarEngine.kt。 */
 class JarUnavailableException(override val message: String) : Exception(message)

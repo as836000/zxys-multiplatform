@@ -3,7 +3,9 @@ package com.linas.tvplayer.next.py
 import com.linas.zxys.data.FetchError
 import com.linas.zxys.data.FetchException
 import com.linas.zxys.data.NeedsSniffingException
+import com.linas.zxys.data.ParseResolver
 import com.linas.zxys.data.SpiderEngineApi
+import com.linas.zxys.data.Stores
 import com.linas.zxys.data.VodClient
 import com.linas.zxys.data.VodDetail
 import com.linas.zxys.data.VodItem
@@ -375,19 +377,19 @@ object PyEngine : SpiderEngineApi {
             put("flag", flag)
             put("id", playId)
         }
-        return invoke("play", source, params).fold(
-            onSuccess = { obj ->
-                if (isParseRequired(obj.opt("parse"))) {
-                    // Task 20：parse=1 时把回包里的 url（嗅探页面地址）带给调用方开 WebView 嗅探。
-                    // 12.51：url 也可能是 [名字, 地址] 数组，同款拆法，别 toString 糊住。
-                    return Result.failure(NeedsSniffingException(extractPlayUrl(obj.opt("url"))))
-                }
-                val url = extractPlayUrl(obj.opt("url"))
-                if (url.isEmpty()) return Result.failure(FetchException(FetchError.Empty))
-                Result.success(url to parseHeaders(obj.opt("header")))
-            },
-            onFailure = { Result.failure(it) }
-        )
+        val obj = invoke("play", source, params).getOrElse { return Result.failure(it) }
+        if (isParseRequired(obj.opt("parse"))) {
+            // Task 20：parse=1 时把回包里的 url（嗅探页面地址）带给调用方开 WebView 嗅探。
+            // 12.51：url 也可能是 [名字, 地址] 数组，同款拆法，别 toString 糊住。
+            val pageUrl = extractPlayUrl(obj.opt("url"))
+            // 0.4.17：会员站页面链接先过 type 1 解析接口，解出直链直接播；解不出来才抛嗅探走 type 0 队列。
+            val hit = try { ParseResolver.tryType1(Stores(), flag, pageUrl) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            if (hit != null) return Result.success(hit)
+            return Result.failure(NeedsSniffingException(pageUrl, flag))
+        }
+        val url = extractPlayUrl(obj.opt("url"))
+        if (url.isEmpty()) return Result.failure(FetchException(FetchError.Empty))
+        return Result.success(url to parseHeaders(obj.opt("header")))
     }
 
     /** 删 filesDir/spider/<sha256(api)>.py 与 .tmp（删源时调，脚本更新 = 删源重导）。 */

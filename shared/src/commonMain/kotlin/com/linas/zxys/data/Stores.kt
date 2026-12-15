@@ -540,6 +540,39 @@ class Stores(
         }
     }
 
+    // ---- 0.4.17：parses 解析接口（旧版 12.52 同款）----
+    // 导入配置里带的 parses 存 parse_apis.json（按 url 去重并入）；默认五条线路开关存 parse_settings.json。
+    fun loadParseApis(): List<ParseApi> =
+        readArray("parse_apis.json").mapJson { ParseApi.fromJson(it) }.filter { it.url.startsWith("http") }
+
+    fun saveParseApis(list: List<ParseApi>) =
+        writeArray("parse_apis.json", JsonArray(list.map { it.toJson() }))
+
+    /** 并入新导入的解析接口（url 去重，已有的不覆盖），返回新增个数。 */
+    fun addParseApis(incoming: List<ParseApi>): Int = transaction {
+        if (incoming.isEmpty()) return@transaction 0
+        val cur = loadParseApis().toMutableList()
+        val seen = cur.map { it.url.lowercase() }.toMutableSet()
+        var n = 0
+        for (api in incoming) {
+            if (seen.add(api.url.lowercase())) {
+                cur.add(api)
+                n++
+            }
+        }
+        if (n > 0) saveParseApis(cur)
+        n
+    }
+
+    fun removeParseApi(url: String) = transaction {
+        saveParseApis(loadParseApis().filterNot { it.url.equals(url, ignoreCase = true) })
+    }
+
+    fun loadParseDefaultsEnabled(): Boolean = readObject("parse_settings.json").optBoolean("defaults", true)
+
+    fun saveParseDefaultsEnabled(on: Boolean) =
+        writeObject("parse_settings.json", buildJsonObject { put("defaults", on) })
+
     // ---- 上次自动查新版的时间：update_check.json = [ms] ----
     fun loadLastUpdateCheck(): Long = readArray("update_check.json").optLong(0, 0)
     fun saveLastUpdateCheck(ms: Long) = writeArray("update_check.json", JsonArray(listOf(JsonPrimitive(ms))))

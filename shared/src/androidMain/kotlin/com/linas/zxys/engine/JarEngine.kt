@@ -5,7 +5,9 @@ import com.linas.zxys.data.FetchError
 import com.linas.zxys.data.FetchException
 import com.linas.zxys.data.JarUnavailableException
 import com.linas.zxys.data.NeedsSniffingException
+import com.linas.zxys.data.ParseResolver
 import com.linas.zxys.data.PlayLine
+import com.linas.zxys.data.Stores
 import com.linas.zxys.data.SpiderEngineApi
 import com.linas.zxys.data.VodClient
 import com.linas.zxys.data.VodDetail
@@ -952,21 +954,24 @@ object JarEngine : SpiderEngineApi {
     }
 
     override suspend fun resolvePlay(source: VodSource, flag: String, playId: String): Result<Pair<String, Map<String, String>>> {
-        return callSpider(source) { spider ->
-            parseSpiderJson(spider.playerContent(flag, playId, emptyList()), "播放地址")
-        }.fold(
-            onSuccess = { obj ->
-                if (isParseRequired(obj.opt("parse"))) {
-                    // 12.51：嗅探页面地址也可能是数组（同款拆法，别 toString 糊住）。
-                    return Result.failure(NeedsSniffingException(extractPlayUrl(obj.opt("url"))))
-                }
-                // fix11：服务起来前算出的 127.0.0.1:-1 地址兜底改成真端口。
-                val url = LocalProxyServer.fixUrl(extractPlayUrl(obj.opt("url")))
-                if (url.isEmpty()) return Result.failure(FetchException(FetchError.Empty))
-                Result.success(url to parseHeaders(obj.opt("header")))
-            },
-            onFailure = { Result.failure(it) }
-        )
+        // 0.4.17：vipFlags 传全部解析 flag 并集（之前传空表，Guard 认不出哪些线路要解析；OK 同款）。
+        val vipFlags = try { ParseResolver.allFlags(Stores()) } catch (_: Exception) { emptyList() }
+        val r = callSpider(source) { spider ->
+            parseSpiderJson(spider.playerContent(flag, playId, vipFlags), "播放地址")
+        }
+        val obj = r.getOrElse { return Result.failure(it) }
+        if (isParseRequired(obj.opt("parse"))) {
+            // 12.51：嗅探页面地址也可能是数组（同款拆法，别 toString 糊住）。
+            val pageUrl = extractPlayUrl(obj.opt("url"))
+            // 0.4.17：会员站页面链接先过 type 1 解析接口，解出直链直接播；解不出来才抛嗅探走 type 0 队列。
+            val hit = try { ParseResolver.tryType1(Stores(), flag, pageUrl) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            if (hit != null) return Result.success(hit)
+            return Result.failure(NeedsSniffingException(pageUrl, flag))
+        }
+        // fix11：服务起来前算出的 127.0.0.1:-1 地址兜底改成真端口。
+        val url = LocalProxyServer.fixUrl(extractPlayUrl(obj.opt("url")))
+        if (url.isEmpty()) return Result.failure(FetchException(FetchError.Empty))
+        return Result.success(url to parseHeaders(obj.opt("header")))
     }
 
     /**

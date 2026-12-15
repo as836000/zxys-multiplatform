@@ -136,7 +136,10 @@ object ImportStore {
             if (n > 0) stores.saveLiveSubs(cur)
             n
         }
-        val ok = a > 0 || s > 0 || l > 0
+        // 0.4.17：配置带 parses 解析接口时一起存（旧版 12.52 同款）；只有 parses 的配置也算导入成功。
+        val parseApis = ParseResolver.parseConfig(jsonText)
+        val p = if (parseApis.isEmpty()) 0 else stores.addParseApis(parseApis)
+        val ok = a > 0 || s > 0 || l > 0 || p > 0
         if (ok) stores.recordImportHistory(historyText)
         if (ok) recordMapping(stores, historyText, parsed, liveSubs.map { it.url })
         // 0.4.2：记下本端跳过了多少个爬虫源（首页 / 搜索在零点播源时据此说清原因）
@@ -161,6 +164,7 @@ object ImportStore {
         val noSpider = parsed.count { it.kind == "jar" && it.jarUrl.isBlank() }
         if (noSpider > 0) m += "；其中 $noSpider 个 jar 源没有 spider 地址，不可用"
         if (l > 0) m += (if (m.isBlank()) "" else "；") + "直播订阅：导入 $l 个"
+        if (p > 0) m += (if (m.isBlank()) "" else "；") + "解析接口：导入 $p 个"
         return if (ok) ImportOutcome.Ok(m) else ImportOutcome.Fail(m)
     }
 

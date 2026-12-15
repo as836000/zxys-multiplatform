@@ -45,6 +45,16 @@ object PlayerConfig {
     /** 每集原地重开额度（稳播 60 秒回满）。 */
     const val stallMaxReopens = 3
 
+    // ---- 0.4.17：parses 解析接口（旧版 12.52 同款数字）----
+    /** type 1 JSON 解析接口单个超时。 */
+    const val parseApiTimeoutMs = 8000L
+    /** type 1 最多轮询几个接口。 */
+    const val parseApiMaxTries = 3
+    /** type 0 网页解析嗅探队列最多试几条（原页面兜底不算）。 */
+    const val parseWebMaxTries = 5
+    /** 嗅探队列里每条等多久没拦到直链就换下一条（单条队列仍用 sniffTimeoutMs）。 */
+    const val sniffQueueTimeoutMs = 12000L
+
     /** fix16：起播失败只试同源其他线路，不自动换别的源。 */
     const val autoSwitchOtherSource = false
 }

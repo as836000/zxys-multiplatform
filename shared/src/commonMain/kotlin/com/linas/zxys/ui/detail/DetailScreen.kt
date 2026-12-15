@@ -42,6 +42,7 @@ import com.linas.zxys.data.VodDetail
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.data.WatchProgress
 import com.linas.zxys.data.sniffIfPage
+import com.linas.zxys.data.ParseResolver
 import com.linas.zxys.data.PlayerConfig
 import com.linas.zxys.data.SniffBlackBox
 import com.linas.zxys.data.SniffMatch
@@ -138,7 +139,10 @@ fun DetailScreen(route: Route.Detail) {
         // 12.40 黑匣子：新一次嗅探先清档，再记第一步
         SniffBlackBox.clear()
         SniffBlackBox.log("转嗅探 " + SniffMatch.desensitizeUrl(pageUrl))
-        sniffTarget = SniffTarget(d, line, ep, pos, pageUrl)
+        // 0.4.17：type 0 解析线路排前面逐条嗅探，原页面垫最后（旧版 12.52 同款队列）
+        val queue = ParseResolver.sniffQueue(app.stores, line.name, pageUrl)
+        SniffBlackBox.log("嗅探队列 ${queue.size} 条：" + queue.joinToString("、") { it.first })
+        sniffTarget = SniffTarget(d, line, ep, pos, pageUrl, queue)
     }
 
     /** 嗅探结算（fix16 WebSniffScreen.finish + DetailScreen LaunchedEffect(sniffResult)）：null=取消（留在详情页），""=超时/失败，否则直链。 */
@@ -408,20 +412,20 @@ fun DetailScreen(route: Route.Detail) {
         }
         // 0.4.16：嗅探弹窗（电视上是独立窗口，遥控焦点关在里面；返回 / 取消 = 不播、留在详情页）
         sniffTarget?.let { t ->
-            key(t) { WebSniffSheet(t.pageUrl) { r -> onSniffFinished(t, r) } }
+            key(t) { WebSniffSheet(t.queue) { r -> onSniffFinished(t, r) } }
         }
     }
 }
 
 /** 0.4.16：嗅探请求（fix16 SniffTarget：详情页把待播的集与线路上下文交给嗅探，嗅到直链回填起播）。 */
-private class SniffTarget(val detail: VodDetail, val line: PlayLine, val ep: Episode, val pos: Long, val pageUrl: String)
+private class SniffTarget(val detail: VodDetail, val line: PlayLine, val ep: Episode, val pos: Long, val pageUrl: String, val queue: List<Pair<String, String>>)
 
 /**
  * 0.4.16：fix16 WebSniffScreen 的界面与结算（WebView 在平台注入的 [WebSniff.host] 里，不挂到界面上）。
  * 拦到直链 / 超时（PlayerConfig.sniffTimeoutMs = 15 秒）/ 取消三路只结算一次；WebView 建不出来时显示原因，等超时后照常走兜底。
  */
 @Composable
-private fun WebSniffSheet(pageUrl: String, onFinish: (String?) -> Unit) {
+private fun WebSniffSheet(queue: List<Pair<String, String>>, onFinish: (String?) -> Unit) {
     val host = WebSniff.host ?: return
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
@@ -429,24 +433,42 @@ private fun WebSniffSheet(pageUrl: String, onFinish: (String?) -> Unit) {
     val finishCb by rememberUpdatedState(onFinish)
     val finish: (String?) -> Unit = { r -> if (!done[0]) { done[0] = true; finishCb(r) } }
     var webError by remember { mutableStateOf<String?>(null) }
+    var idx by remember { mutableIntStateOf(0) }
     val cancelFocus = remember { FocusRequester() }
+    val cur = queue.getOrNull(idx)
+    // 0.4.17：队列逐条轮询（type 0 解析线路在前、原页面垫最后）；单条仍是原来的 15 秒，多条每条 12 秒
+    val perTimeout = if (queue.size <= 1) PlayerConfig.sniffTimeoutMs else PlayerConfig.sniffQueueTimeoutMs
     LaunchedEffect(Unit) { SniffBlackBox.log("嗅探页进入") }
-    LaunchedEffect(Unit) {
-        delay(PlayerConfig.sniffTimeoutMs)
-        SniffBlackBox.log("嗅探超时")
-        finish("")
+    LaunchedEffect(idx) {
+        val item = queue.getOrNull(idx) ?: return@LaunchedEffect
+        SniffBlackBox.log("嗅探第 ${idx + 1}/${queue.size} 条：${item.first}")
+        delay(perTimeout)
+        if (done[0]) return@LaunchedEffect
+        if (idx + 1 < queue.size) {
+            SniffBlackBox.log("第 ${idx + 1} 条超时，换下一条")
+            webError = null
+            idx++
+        } else {
+            SniffBlackBox.log("嗅探超时")
+            finish("")
+        }
     }
     ZxBackHandler { finish(null) }
-    host(pageUrl, { u -> finish(u) }, { e -> webError = e })
+    if (cur != null) {
+        key(idx) { host(cur.second, { u -> finish(u) }, { e -> webError = e }) }
+    }
     SheetFrame(onClose = { finish(null) }, widthTv = 0.52f) {
         Text("正在嗅探播放地址…", color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1)
-        Text(pageUrl, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        Text(
+            if (queue.size > 1 && cur != null) "第 ${idx + 1}/${queue.size} 条：${cur.first}" else (cur?.second ?: ""),
+            color = c.text3, fontSize = if (tv) 15.sp else 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)
+        )
         Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
         val err = webError
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (err == null) {
                 CircularProgressIndicator(color = c.accent, strokeWidth = 3.dp, modifier = Modifier.size(if (tv) 36.dp else 28.dp))
-                Text("嗅到直链就开播，最多等 ${PlayerConfig.sniffTimeoutMs / 1000} 秒", color = c.text2, fontSize = if (tv) 18.sp else 13.sp, modifier = Modifier.padding(start = 14.dp))
+                Text("嗅到直链就开播，每条最多等 ${perTimeout / 1000} 秒", color = c.text2, fontSize = if (tv) 18.sp else 13.sp, modifier = Modifier.padding(start = 14.dp))
             } else {
                 Text(err, color = c.text2, fontSize = if (tv) 18.sp else 13.sp)
             }
