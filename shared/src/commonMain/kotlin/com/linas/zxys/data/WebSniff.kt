@@ -52,10 +52,14 @@ object SniffBlackBox {
             // 审查第 21 条：超过上限只留后半段（按整行截）
             val size = try { fs.metadataOrNull(f)?.size ?: 0L } catch (_: Throwable) { 0L }
             if (size > MAX_BYTES) trimToTail(f)
-            fs.appendingSink(f, mustExist = false).use { sink ->
+            // 不用 use（iOS / Kotlin Native 上 okio.Sink 不是 AutoCloseable）：手动关
+            val sink = fs.appendingSink(f, mustExist = false)
+            try {
                 val buf = okio.Buffer().writeUtf8("$time $step\n")
                 sink.write(buf, buf.size)
                 sink.flush()
+            } finally {
+                try { sink.close() } catch (_: Throwable) { }
             }
         } catch (_: Throwable) {
         }
