@@ -315,11 +315,6 @@ class Stores(
     fun saveLastVod(sourceId: String, type: String) =
         writeObject("last_vod.json", buildJsonObject { put("sourceId", sourceId); put("type", type) })
 
-    // ---- 0.4.20：点播首页源是不是用户手动选的（手动选过就不再按「第一个出海报的源」自动换）----
-    /** null = 0.4.20 以前的数据（没有这个文件）：调用方按 last_vod.json 判断（旧版只有用户点源 / 点分类才写它）。 */
-    fun loadManualHomeVod(): String? = readObject("home_vod_pick.json").let { o -> if (o.containsKey("manual")) o.optString("manual", "") else null }
-    fun saveManualHomeVod(sourceId: String) = writeObject("home_vod_pick.json", buildJsonObject { put("manual", sourceId) })
-
     // ---- 12.29：直播上次选的源 ----
     fun loadLastLiveSub(): String = readObject("last_live.json").optString("name", "")
     fun saveLastLiveSub(name: String) = writeObject("last_live.json", buildJsonObject { put("name", name) })
@@ -481,6 +476,21 @@ class Stores(
 
     fun saveParseDefaultsEnabled(on: Boolean) =
         writeObject("parse_settings.json", buildJsonObject { put("defaults", on) })
+
+    // ---- 0.4.20 多端同步：sync.json = {code, lastPush, lastPull, lastSeenTs} ----
+    fun loadSyncCode(): String = readObject("sync.json").optString("code", "")
+    fun saveSyncCode(code: String) = transaction {
+        val o = readObject("sync.json")
+        writeObject("sync.json", o.with("code", JsonPrimitive(code)))
+    }
+    fun loadSyncSeenTs(): Long = readObject("sync.json").optLong("lastSeenTs", 0L)
+    fun saveSyncState(lastPush: Long = -1L, lastPull: Long = -1L, lastSeenTs: Long = -1L) = transaction {
+        var o = readObject("sync.json")
+        if (lastPush >= 0) o = o.with("lastPush", JsonPrimitive(lastPush))
+        if (lastPull >= 0) o = o.with("lastPull", JsonPrimitive(lastPull))
+        if (lastSeenTs >= 0) o = o.with("lastSeenTs", JsonPrimitive(lastSeenTs))
+        writeObject("sync.json", o)
+    }
 
     // ---- 上次自动查新版的时间：update_check.json = [ms] ----
     fun loadLastUpdateCheck(): Long = readArray("update_check.json").optLong(0, 0)

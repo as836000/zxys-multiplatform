@@ -6,6 +6,10 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.utils.io.readRemaining
@@ -68,28 +72,6 @@ object Http {
 
     private fun current(): HttpClient = clientOverride ?: client
 
-    /**
-     * 0.4.20：海报 / 图片专用客户端（Coil 的 KtorNetworkFetcherFactory 用它）。以前 Coil 自己建一个光秃秃的 HttpClient：
-     * 不带 TlsTrust（安卓 5 盒子缺新根证书，https 海报握手失败）、不放行 https→http 跳转、不带 UA（部分图床拒 okhttp/ktor UA），
-     * 首页海报就是一片文字占位。现在和片源接口同一套（安卓 TlsTrust、桌面照旧 WPF 共享客户端放行、默认 UA 按端走旧版——
-     * 旧 WPF Img 也是用共享 Http 客户端下海报），图片请求自己带了 UA / Referer（@User-Agent= 等）就用它的。
-     */
-    val imageClient: HttpClient by lazy {
-        (clientOverride ?: client).config {
-            install(HttpTimeout) {
-                connectTimeoutMillis = 15_000
-                socketTimeoutMillis = 20_000
-                requestTimeoutMillis = 40_000
-            }
-            install(io.ktor.client.plugins.api.createClientPlugin("ZxImageUa") {
-                onRequest { req, _ ->
-                    if (req.headers[HttpHeaders.UserAgent] == null) req.headers.append(HttpHeaders.UserAgent, UA)
-                    if (req.headers[HttpHeaders.Accept] == null) req.headers.append(HttpHeaders.Accept, "image/*,*/*;q=0.8")
-                }
-            })
-        }
-    }
-
     data class RawResponse(val code: Int, val bytes: ByteArray, val contentType: String?, val finalUrl: String)
 
     /**
@@ -122,6 +104,28 @@ object Http {
                 arr
             } else ByteArray(0)
             RawResponse(code, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString())
+        }
+    }
+
+    /** 0.4.20 多端同步用：POST JSON 文本，返回原始响应（状态码不抛，调用方看 ok/msg）。 */
+    suspend fun rawPost(
+        url: String,
+        jsonBody: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 30_000
+    ): RawResponse {
+        return current().preparePost(url) {
+            timeout {
+                connectTimeoutMillis = timeoutMs
+                socketTimeoutMillis = timeoutMs
+                requestTimeoutMillis = timeoutMs * 2
+            }
+            header(HttpHeaders.UserAgent, UA)
+            headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
+            setBody(TextContent(jsonBody, ContentType.Application.Json))
+        }.execute { resp ->
+            val bytes = resp.bodyAsChannel().readRemaining(MAX_TEXT_BYTES.toLong() + 1).readByteArray()
+            RawResponse(resp.status.value, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString())
         }
     }
 

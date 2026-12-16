@@ -234,9 +234,125 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         }
     }
 
+    // ---- 0.4.20 多端同步源地址（文件快传同步码房间） ----
+    var syncCode by mutableStateOf(stores.loadSyncCode())
+        private set
+    var syncBusy by mutableStateOf(false)
+        private set
+    var syncStatus by mutableStateOf("")
+        private set
+
+    private fun syncDeviceName(): String =
+        com.linas.zxys.platform.DeviceInfo.name.ifBlank { com.linas.zxys.platform.platformName() }
+
+    /** 生成新同步码并记住（配对一次不用再输）。 */
+    fun createSyncCode() {
+        if (syncBusy) return
+        syncBusy = true; syncStatus = "正在生成同步码…"
+        scope.launch {
+            try {
+                val code = com.linas.zxys.data.MultiSync.createCode()
+                stores.saveSyncCode(code); syncCode = code
+                syncStatus = "同步码已生成，在其他设备填同一个码即可"
+                toast("同步码：$code")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                syncStatus = "生成失败：" + (e.message ?: "网络不通").take(60); toast(syncStatus)
+            } finally { syncBusy = false }
+        }
+    }
+
+    /** 填已有同步码配对：校验通过才记住，并立刻拉一次。 */
+    fun pairSyncCode(raw: String, onDone: (Boolean) -> Unit = {}) {
+        if (!com.linas.zxys.data.MultiSync.isValid(raw)) {
+            toast("同步码是 12 位，形如 ABCD-EFGH-JKMN"); onDone(false); return
+        }
+        if (syncBusy) return
+        syncBusy = true; syncStatus = "正在校验同步码…"
+        scope.launch {
+            try {
+                val code = com.linas.zxys.data.MultiSync.format(raw)
+                if (!com.linas.zxys.data.MultiSync.checkCode(code)) {
+                    syncStatus = "这个同步码不对，检查一下"; toast(syncStatus); onDone(false); return@launch
+                }
+                stores.saveSyncCode(code); syncCode = code
+                syncStatus = "已配对，正在拉取…"
+                onDone(true)
+                pullSyncLocked(manual = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                syncStatus = "配对失败：" + (e.message ?: "网络不通").take(60); toast(syncStatus); onDone(false)
+            } finally { syncBusy = false }
+        }
+    }
+
+    fun exitSync() {
+        stores.saveSyncCode(""); syncCode = ""; syncStatus = ""
+        toast("已退出多端同步")
+    }
+
+    /** 把本机点播源+直播订阅地址发到房间（手机导入后点这个，电视就能收到）。 */
+    fun pushSync() {
+        if (syncCode.isBlank() || syncBusy) return
+        syncBusy = true; syncStatus = "正在同步到其他设备…"
+        scope.launch {
+            try {
+                val r = com.linas.zxys.data.MultiSync.push(stores, syncCode, syncDeviceName())
+                stores.saveSyncState(lastPush = com.linas.zxys.data.nowMs())
+                syncStatus = "已同步：点播源 ${r.vod} 个、直播订阅 ${r.live} 个，其他设备打开会自动收到"
+                toast("已同步到其他设备")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                syncStatus = "同步失败：" + (e.message ?: "网络不通").take(60); toast(syncStatus)
+            } finally { syncBusy = false }
+        }
+    }
+
+    /** 手动「立即同步」：拉房间最新一条合并导入。 */
+    fun pullSync() {
+        if (syncCode.isBlank() || syncBusy) return
+        syncBusy = true
+        scope.launch {
+            try { pullSyncLocked(manual = true) } finally { syncBusy = false }
+        }
+    }
+
+    private suspend fun pullSyncLocked(manual: Boolean) {
+        try {
+            val r = com.linas.zxys.data.MultiSync.pull(stores, syncCode)
+            stores.saveSyncState(lastPull = com.linas.zxys.data.nowMs(), lastSeenTs = maxOf(stores.loadSyncSeenTs(), r.ts))
+            if (!r.found) {
+                syncStatus = "房间里还没有同步数据，先在手机上点「同步到其他设备」"
+                if (manual) toast(syncStatus)
+                return
+            }
+            if (r.addedVod > 0 || r.addedLive > 0) {
+                vod.refreshSources()
+                if (r.addedLive > 0) liveState().reload()
+                vod.ensureStarted()
+                importTick++
+                syncStatus = "已从${r.device.ifBlank { "其他设备" }}同步：新增点播源 ${r.addedVod} 个、直播订阅 ${r.addedLive} 个"
+                toast(syncStatus)
+            } else {
+                syncStatus = "已是最新（${r.device.ifBlank { "其他设备" }}的源都已在本机）"
+                if (manual) toast(syncStatus)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            syncStatus = "拉取失败：" + (e.message ?: "网络不通").take(60)
+            if (manual) toast(syncStatus)
+        }
+    }
+
     fun startBackground() {
         if (backgroundStarted) return
         backgroundStarted = true
+        // 0.4.20：配过同步码的设备，打开 App 自动拉最新源地址合并导入（有新增才提示）
+        if (syncCode.isNotBlank()) scope.launch { runCatching { pullSyncLocked(manual = false) } }
         // 0.4.11：启动时查一次新版本（20 小时最多一次，后台查；播放页不弹）
         runCatching { checkUpdate(manual = false) }
         runCatching { com.linas.zxys.ui.cast.CastReceiver.ensure(this) }
@@ -376,13 +492,11 @@ class VodModel(private val app: AppModel) {
         }
     }
 
-    /** manual = 用户点的（源条 / 🏠 首页源）；0.4.20 自动选首页源时传 false，不记成手动。 */
-    fun selectSource(src: VodSource, manual: Boolean = true) {
+    fun selectSource(src: VodSource) {
         if (!app.repo.isRunnable(src)) {
-            if (manual) app.toast("${src.name}：${app.repo.spider.unavailableReason}")
+            app.toast("${src.name}：${app.repo.spider.unavailableReason}")
             return
         }
-        if (manual) try { app.stores.saveManualHomeVod(src.id) } catch (_: Throwable) { }
         current = src
         type = ""
         app.stores.saveLastVod(src.id, "")
@@ -461,38 +575,6 @@ class VodModel(private val app: AppModel) {
             loadHome()
         }
     }
-
-    private var autoPickJob: Job? = null
-
-    /**
-     * 0.4.20：导入后自动定首页源——按源列表顺序找第一个首页真能出海报的源（HomeSourcePicker）。
-     * 用户手动选过首页源（且那个源还在）就不动；找不到就保持现在的。
-     */
-    fun autoPickHomeSource() {
-        if (manualHomeId().let { m -> m.isNotEmpty() && sources.any { it.id == m } }) return
-        val list = sources.filter { it.enabled && app.repo.isRunnable(it) }
-        if (list.isEmpty()) return
-        autoPickJob?.cancel()
-        autoPickJob = app.scope.launch {
-            val picked = com.linas.zxys.data.HomeSourcePicker.pick(list) { s ->
-                val items = app.repo.browse(s, "", 1).getOrNull().orEmpty()
-                com.linas.zxys.data.HomeSourcePicker.sourceHasPosters(items)
-            } ?: return@launch
-            // 探测期间用户自己选了源 → 以用户为准
-            if (manualHomeId().let { m -> m.isNotEmpty() && sources.any { it.id == m } }) return@launch
-            try { app.stores.saveManualHomeVod("") } catch (_: Throwable) { } // 记下「当前是自动选的」
-            if (picked.id != current?.id) {
-                val fresh = sources.firstOrNull { it.id == picked.id } ?: return@launch
-                selectSource(fresh, manual = false)
-                app.toast("首页源已自动定为「${fresh.name}」（第一个能出海报的源）")
-            }
-        }
-    }
-
-    /** 用户手动定的首页源 id（"" = 没有）。0.4.20 以前没记，按 last_vod.json（旧版只在用户点源 / 点分类时写）。 */
-    private fun manualHomeId(): String = try {
-        app.stores.loadManualHomeVod() ?: app.stores.loadLastVod().first
-    } catch (e: CancellationException) { throw e } catch (_: Throwable) { "" }
 
     fun loadHome() {
         val src = current ?: return

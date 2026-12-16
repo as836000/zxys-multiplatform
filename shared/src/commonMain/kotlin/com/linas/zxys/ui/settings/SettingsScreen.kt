@@ -81,6 +81,10 @@ fun SettingsScreen(standalone: Boolean) {
                 onHome = { opener = liveFirst; app.openImport(ImportSheetKind.Home, ImportMode.LIVE) },
                 onHistory = { opener = liveFirst; app.openImport(ImportSheetKind.History, ImportMode.LIVE) })
         }
+        // 0.4.20：多端同步源地址（Lin 定）：同步码房间，手机导入一键同步到电视
+        Group("多端同步") {
+            SyncSettings()
+        }
         // 0.4.9：播放内核（用户要求加回这一项）：系统原生默认，播不了自动换备用
         if (com.linas.zxys.platform.NativePlayers.factory != null) Group("播放") {
             SettingRow(
