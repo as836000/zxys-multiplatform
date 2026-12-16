@@ -23,20 +23,11 @@ class MainActivity : ComponentActivity() {
         pickWaiter?.complete(uri)
         pickWaiter = null
     }
-    // 本期：外挂字幕选择 / 配置导出保存 / 配置导入打开（各走系统选择器，互不抢 waiter）
+    // 外挂字幕选择（系统选择器）
     private var subWaiter: kotlinx.coroutines.CompletableDeferred<android.net.Uri?>? = null
     private val subLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         subWaiter?.complete(uri); subWaiter = null
     }
-    private var saveWaiter: kotlinx.coroutines.CompletableDeferred<android.net.Uri?>? = null
-    private val saveLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        saveWaiter?.complete(uri); saveWaiter = null
-    }
-    private var openWaiter: kotlinx.coroutines.CompletableDeferred<android.net.Uri?>? = null
-    private val openLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        openWaiter?.complete(uri); openWaiter = null
-    }
-
     private fun displayName(uri: android.net.Uri): String = runCatching {
         contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
@@ -60,7 +51,7 @@ class MainActivity : ComponentActivity() {
         isTv = isTelevision()
         installDeviceControls()
         installFilePicker()
-        installSubtitleAndBackupPickers()
+        installSubtitlePicker()
         installSelfUpdate()
         handleIntent(intent)
         setContent { App(isTv = isTv) }
@@ -127,8 +118,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 本期：外挂字幕（系统选择器，content uri 直接交 ExoPlayer）+ 配置导出/导入（CREATE/OPEN_DOCUMENT）。 */
-    private fun installSubtitleAndBackupPickers() {
+    /** 外挂字幕（系统选择器，content uri 直接交 ExoPlayer）。0.4.18：配置备份导出/导入去掉。 */
+    private fun installSubtitlePicker() {
         com.linas.zxys.platform.FilePicker.pickSubtitleFile = pickSub@{
             val waiter = kotlinx.coroutines.CompletableDeferred<android.net.Uri?>()
             var ok = true
@@ -141,34 +132,6 @@ class MainActivity : ComponentActivity() {
             if (!ok) return@pickSub null
             val uri = waiter.await() ?: return@pickSub null
             com.linas.zxys.platform.PickedFile(uri.toString(), displayName(uri))
-        }
-        com.linas.zxys.platform.BackupFiles.saveText = saveText@{ name, text ->
-            val waiter = kotlinx.coroutines.CompletableDeferred<android.net.Uri?>()
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                saveWaiter?.complete(null); saveWaiter = waiter
-                try { saveLauncher.launch(name) } catch (_: Throwable) { waiter.complete(null) }
-            }
-            val uri = waiter.await() ?: return@saveText false
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                        ?: return@withContext false
-                    true
-                }.getOrDefault(false)
-            }
-        }
-        com.linas.zxys.platform.BackupFiles.openText = openText@{
-            val waiter = kotlinx.coroutines.CompletableDeferred<android.net.Uri?>()
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                openWaiter?.complete(null); openWaiter = waiter
-                try { openLauncher.launch(arrayOf("application/json", "text/*", "*/*")) } catch (_: Throwable) { waiter.complete(null) }
-            }
-            val uri = waiter.await() ?: return@openText null
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                }.getOrNull()
-            }
         }
     }
 

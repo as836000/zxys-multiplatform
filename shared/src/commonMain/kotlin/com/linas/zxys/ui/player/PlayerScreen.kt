@@ -386,7 +386,6 @@ private fun ControlsOverlay(
                     QuickPill(Icons.Outlined.Subtitles, "字幕/音轨", subtitlePillValue(ctl), tv) { onPanel(Panel.Subtitles) }
                     QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
                     if (ctl.hasKernels) QuickPill(Icons.Outlined.Tune, "内核", ctl.kernel.label, tv) { onPanel(Panel.Kernel) }
-                    QuickPill(Icons.Outlined.Shield, "去广告", if (ctl.adFilterOn) "已开" else "已关", tv, highlight = ctl.adFilterOn) { ctl.toggleAdFilter(); onPoke() }
                 } else {
                     QuickPill(Icons.Outlined.FormatListBulleted, "台单", "${ctl.curCh + 1} / ${ctl.channels.size}", tv, pillFocus) { onPanel(Panel.Channels) }
                     val n = ctl.currentChannel?.lines?.size ?: 0
@@ -433,12 +432,8 @@ private fun SeekBar(ctl: PlayerController, tv: Boolean, modifier: Modifier, seek
             .height(if (tv) 40.dp else 44.dp)
             .onSizeChanged { w = it }
             .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent {
-                if (it.type == KeyEventType.KeyDown && (it.key == Key.DirectionLeft || it.key == Key.DirectionRight)) {
-                    ctl.seekBy(seekStep.next(it.key == Key.DirectionLeft)); onPoke(); true
-                } else false
-            }
-            .focusable()
+            // 0.4.18：进度条不抢焦点。以前它可聚焦且横跨整行，遥控在胶囊行按右，焦点被它截走、
+            // 左右键被它消费成快进，胶囊行永远移不过去（魔盒实测卡在选集）。快进走根节点按键（无子焦点时）。
             .pointerInput(dur) {
                 detectTapGestures { o -> if (dur > 0 && w.width > 0) { ctl.seekTo((o.x / w.width * dur).toLong()); onPoke() } }
             }

@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.linas.zxys.data.AdFilter
 import com.linas.zxys.data.AltLine
 import com.linas.zxys.data.AltSource
 import com.linas.zxys.data.EpgProg
@@ -110,7 +109,7 @@ class PlayerController(
     var userPaused by mutableStateOf(false)
     var speed by mutableStateOf(if (isVod) stores.loadPlaySpeed() else 1f)
     var scale by mutableStateOf(VideoScale.Fit)
-    var adFilterOn by mutableStateOf(app.adFilterOn)
+    val adFilterOn: Boolean = false // 0.4.18：去广告去掉，恒关
     // ---- 本期：字幕 / 音轨面板状态（按集记忆在 subtitle_prefs.json）----
     var tracks by mutableStateOf<List<TrackInfo>>(emptyList())
     var tracksSupported by mutableStateOf(engine.supportsTrackSelection)
@@ -368,8 +367,7 @@ class PlayerController(
                 lastAdvanceMs = firstFrameMs
                 if (isVod && adHintShownGen != generation) {
                     adHintShownGen = generation
-                    val n = AdFilter.lastRemoved
-                    if (adFilterOn && n > 0) showHint("已去除 $n 段插播广告") else if (hint?.startsWith("正在换") == true) showHint(null)
+                    if (hint?.startsWith("正在换") == true) showHint(null)
                 } else if (hint?.startsWith("正在换") == true) showHint(null)
                 if (pauseOnNextPlaying) {
                     pauseOnNextPlaying = false
@@ -819,15 +817,6 @@ class PlayerController(
         showHint("已加载外挂字幕：$name（从当前进度继续）", 3500)
     }
 
-    /** 去广告开关：记住偏好，当前这集从当前进度重开生效。 */
-    fun toggleAdFilter() {
-        adFilterOn = !adFilterOn
-        app.changeAdFilter(adFilterOn)
-        if (isVod) {
-            showHint(if (adFilterOn) "去广告已开，从当前进度重开" else "去广告已关，从当前进度重开", 2500)
-            playAt(curIdx, positionMs.takeIf { it > 0 } ?: lastStartPos, force = true)
-        }
-    }
 
     // =========================================================================
     // 直播
@@ -953,7 +942,7 @@ class PlayerController(
         val pos = engine.positionMs
         // 0.4.11：拖动 / 快进后内核跳过去之前显示目标位置（不来回跳）；时长内核没报时用去广告列表的总时长
         positionMs = seekHold.display(pos, now)
-        durationMs = if (isVod) com.linas.zxys.data.ProgressMath.duration(engine.durationMs, if (firstFrameMs != 0L && adFilterOn) AdFilter.lastDurationMs else 0L) else engine.durationMs
+        durationMs = if (isVod) com.linas.zxys.data.ProgressMath.duration(engine.durationMs, 0L) else engine.durationMs
         bufferedMs = engine.bufferedMs
         if (isVod && !userPaused && firstFrameMs != 0L) maybePreloadNext()
         val engPlaying = engine.isPlaying

@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.4.17"
-    const val VERSION_CODE = 30
+    const val VERSION_NAME = "0.4.18"
+    const val VERSION_CODE = 31
 }
 
 /**
@@ -105,8 +105,3 @@ object DeepLinks {
     fun handle(url: String) { pending.value = url }
 }
 
-/** 本期：配置导出/导入的系统保存/打开入口（安卓 ACTION_CREATE_DOCUMENT / OPEN_DOCUMENT；未注入 = 该平台本期不支持）。 */
-object BackupFiles {
-    var saveText: (suspend (suggestedName: String, text: String) -> Boolean)? = null
-    var openText: (suspend () -> String?)? = null
-}

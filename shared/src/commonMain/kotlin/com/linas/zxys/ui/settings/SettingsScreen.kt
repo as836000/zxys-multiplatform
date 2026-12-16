@@ -98,54 +98,6 @@ fun SettingsScreen(standalone: Boolean) {
                 SettingRow("播放内核", why, com.linas.zxys.platform.backupPlayerName(), onClick = null)
             }
         }
-        // 本期：配置导出/导入（一个 JSON：源+订阅、收藏、历史/断点、设置；不含钥匙串秘密）
-        Group("备份") {
-            val scope = rememberCoroutineScope()
-            SettingRow(
-                "导出配置到文件",
-                "源地址/订阅地址都在里面，请妥善保管、不要外传",
-                "导出",
-            ) {
-                val saver = com.linas.zxys.platform.BackupFiles.saveText
-                if (saver == null) app.toast("此平台暂未接入系统保存入口（安卓可用）")
-                else scope.launch {
-                    val ok = runCatching { saver("zxys-backup.json", app.stores.exportBackupJson()) }.getOrDefault(false)
-                    app.toast(if (ok) "配置已导出" else "导出已取消")
-                }
-            }
-            SettingRow(
-                "导入配置（合并）",
-                "默认：把文件里的源/收藏/历史并进来，同键以文件为准，其余保留",
-                "导入",
-            ) {
-                val opener = com.linas.zxys.platform.BackupFiles.openText
-                if (opener == null) app.toast("此平台暂未接入系统打开入口（安卓可用）")
-                else scope.launch {
-                    val text = runCatching { opener() }.getOrNull()
-                    if (text != null) {
-                        val msg = runCatching { app.stores.importBackupJson(text, replace = false) }
-                        app.toast(msg.getOrElse { "导入失败：${it.message ?: "文件不对"}" })
-                        if (msg.isSuccess) app.importTick++
-                    }
-                }
-            }
-            SettingRow(
-                "导入配置（替换）",
-                "用文件覆盖本机同类数据（文件里没有的项不动）",
-                "替换",
-            ) {
-                val opener = com.linas.zxys.platform.BackupFiles.openText
-                if (opener == null) app.toast("此平台暂未接入系统打开入口（安卓可用）")
-                else scope.launch {
-                    val text = runCatching { opener() }.getOrNull()
-                    if (text != null) {
-                        val msg = runCatching { app.stores.importBackupJson(text, replace = true) }
-                        app.toast(msg.getOrElse { "导入失败：${it.message ?: "文件不对"}" })
-                        if (msg.isSuccess) app.importTick++
-                    }
-                }
-            }
-        }
         // 0.4.17：parses 解析接口（旧版 12.52 同款）：默认五条开关 + 导入的列表可逐条删
         Group("解析接口") {
             var defaultsOn by remember { mutableStateOf(app.stores.loadParseDefaultsEnabled()) }

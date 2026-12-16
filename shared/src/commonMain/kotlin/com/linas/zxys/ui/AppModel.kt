@@ -72,8 +72,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     private fun prefsObj(): JsonObject = stores.readObject("ui_prefs.json")
     var focusOutline by mutableStateOf(prefsObj().optBoolean("focusOutline", true))
         private set
-    var adFilterOn by mutableStateOf(prefsObj().optBoolean("adFilter", true))
-        private set
+    // 0.4.18：去广告去掉（Lin 定）：恒关，不读旧偏好，播放原样播 m3u8
+    val adFilterOn: Boolean = false
 
     /** 0.3.1：背景图亮度档 0 关 / 1 暗 / 2 标准（默认）/ 3 亮。 */
     var backdropLevel by mutableStateOf(prefsObj().optInt("backdrop", 2).coerceIn(0, 3))
@@ -95,11 +95,9 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
 
     fun changeFocusOutline(on: Boolean) { focusOutline = on; savePrefs() }
     fun changeBackdrop(level: Int) { backdropLevel = level.coerceIn(0, 3); savePrefs() }
-    fun changeAdFilter(on: Boolean) { adFilterOn = on; savePrefs() }
     private fun savePrefs() {
         stores.writeObject("ui_prefs.json", buildJsonObject {
             put("focusOutline", focusOutline)
-            put("adFilter", adFilterOn)
             put("backdrop", backdropLevel)
             put("kernel", playerKernel.id)
         })
