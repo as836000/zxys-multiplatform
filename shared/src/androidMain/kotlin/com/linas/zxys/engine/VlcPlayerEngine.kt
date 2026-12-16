@@ -138,7 +138,7 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
             val ref = request.referer.ifBlank { request.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "" }
             val playUrl = if (request.vod && request.adFilter) AdFilter.prepare(request.url, ua, ref) else request.url
             try {
-                vlc.play(l, playUrl, request.ua, request.referer, request.startMs, request.speed, request.headers)
+                vlc.play(l, playUrl, ua.ifBlank { com.linas.zxys.data.PlatformProfile.userAgent }, ref, request.startMs, request.speed, request.headers)
             } catch (e: Exception) {
                 _state.value = PlayState.Error
                 _events.tryEmit(PlayerEvent.Error("起播失败：" + (e.message ?: "")))

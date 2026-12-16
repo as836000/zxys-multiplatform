@@ -17,8 +17,8 @@ android {
         // 0.4.12：minSdk 23 → 21（同 fix16）：天猫魔盒等安卓 5.x 盒子「系统不到 6.0 装不了」。高版本 API 一律 SDK_INT 守卫，lint NewApi 0 错误。
         minSdk = 21
         targetSdk = 34
-        versionCode = 31
-        versionName = "0.4.18"
+        versionCode = 32
+        versionName = "0.4.19"
         // 旧版 12.18：只留 ARM 两个 ABI（Guard .so 只有 ARM；蓝叠上整进程走 Houdini 变 ARM）。
         // Chaquopy 也要求显式声明 ABI。
         // 0.4.3：分 ABI 出包（-PzxysAbi=armeabi-v7a 或 arm64-v8a，各出一个 apk，versionCode 相同）；不传 = 两个都带（通用包）。

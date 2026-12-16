@@ -90,6 +90,11 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
     var tick by remember { mutableIntStateOf(0) }
     var panel by remember { mutableStateOf<Panel?>(null) }
     var childFocused by remember { mutableStateOf(false) }
+    // 0.4.19：胶囊行显式遥控导航（-1 = 不在胶囊行）。根节点全屏可聚焦时，
+    // Compose 焦点搜索从胶囊按右会把焦点截回根节点（变快进），魔盒实测选集移不过去；
+    // 改成选中下标 + 根节点按键拦截，不靠焦点搜索。
+    var pillSel by remember { mutableIntStateOf(-1) }
+    var pillActions by remember { mutableStateOf<List<() -> Unit>>(emptyList()) }
     val rootFocus = remember { FocusRequester() }
     val pillFocus = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
@@ -120,9 +125,10 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
             controls = false
         }
     }
-    LaunchedEffect(controls) { if (!controls && panel == null) runCatching { rootFocus.requestFocus() } }
+    LaunchedEffect(controls) { if (!controls) pillSel = -1; if (!controls && panel == null) runCatching { rootFocus.requestFocus() } }
 
     ZxBackHandler(enabled = panel != null) { panel = null; runCatching { rootFocus.requestFocus() } }
+    ZxBackHandler(enabled = panel == null && pillSel >= 0) { pillSel = -1; poke() }
 
     // 数字键选台（1.5 秒内连按拼两位数，停 0.8 秒执行）
     var digitBuf by remember { mutableIntStateOf(0) }
@@ -141,7 +147,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         val k = e.key
         if (k == Key.MediaPlayPause || k == Key.MediaPlay || k == Key.MediaPause) { ctl.togglePause(); poke(); return true }
         if (k == Key.Menu) {
-            if (ctl.isVod) { poke(); runCatching { pillFocus.requestFocus() } } else panel = Panel.Channels
+            if (ctl.isVod) { poke(); pillSel = 0 } else panel = Panel.Channels
             return true
         }
         if (!ctl.isVod) {
@@ -165,6 +171,22 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
             nudgeVolume(ctl, if (k == Key.Minus || k == Key.NumPadSubtract) -0.05f else 0.05f)
             return true
         }
+        if (panel == null && pillSel >= 0) {
+            poke()
+            when (k) {
+                Key.DirectionLeft -> pillSel = (pillSel - 1).coerceAtLeast(0)
+                Key.DirectionRight -> pillSel = (pillSel + 1).coerceAtMost((pillActions.size - 1).coerceAtLeast(0))
+                Key.DirectionUp -> pillSel = -1
+                Key.DirectionDown -> {}
+                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                    val act = pillActions.getOrNull(pillSel)
+                    pillSel = -1
+                    act?.invoke()
+                }
+                else -> return false
+            }
+            return true
+        }
         if (childFocused || panel != null) { tick++; return false }
         when (k) {
             Key.DirectionLeft, Key.DirectionRight -> {
@@ -180,7 +202,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
                     }
                     poke(); return true
                 }
-                poke(); runCatching { if (k == Key.DirectionUp) playFocus.requestFocus() else pillFocus.requestFocus() }; return true
+                poke(); pillSel = 0; return true
             }
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                 if (!ctl.isVod) panel = Panel.Channels else { ctl.togglePause(); poke() }
@@ -230,7 +252,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
 
         AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().onFocusChanged { childFocused = it.hasFocus && !it.isFocused }) {
-                ControlsOverlay(ctl, tv, playFocus, pillFocus, seekStep, onPanel = { panel = it; tick++ }, onPoke = { tick++ })
+                ControlsOverlay(ctl, tv, playFocus, pillFocus, seekStep, pillSel, { pillActions = it }, onPanel = { panel = it; tick++ }, onPoke = { tick++ })
             }
         }
         TopPill(ctl.hint, Modifier.align(Alignment.TopCenter).padding(top = if (tv) 56.dp else 20.dp), Icons.Outlined.Shield.takeIf { ctl.hint?.startsWith("已去除") == true })
@@ -275,6 +297,8 @@ private fun ControlsOverlay(
     playFocus: FocusRequester,
     pillFocus: FocusRequester,
     seekStep: SeekAccel,
+    pillSel: Int,
+    onPillActions: (List<() -> Unit>) -> Unit,
     onPanel: (Panel) -> Unit,
     onPoke: () -> Unit,
 ) {
@@ -378,31 +402,41 @@ private fun ControlsOverlay(
                 }
             }
             Spacer(Modifier.height(if (tv) 34.dp else 14.dp))
+            // 0.4.19：胶囊按出现顺序编号，动作表回传根节点（遥控 OK 触发）；selected 画亮绿圈
+            var pillIdx = 0
+            val acts = mutableListOf<() -> Unit>()
+            @Composable
+            fun Pill(icon: ImageVector, label: String, value: String, highlight: Boolean = false, onClick: () -> Unit) {
+                val i = pillIdx++
+                acts.add(onClick)
+                QuickPill(icon, label, value, tv, if (i == 0) pillFocus else null, highlight, selected = i == pillSel, onClick = onClick)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), modifier = Modifier.horizontalScrollIfPhone(tv)) {
                 if (ctl.isVod) {
-                    QuickPill(Icons.Outlined.FormatListBulleted, "选集", "${ctl.curIdx + 1} / ${ctl.playList.size}", tv, pillFocus) { onPanel(Panel.Episodes) }
-                    QuickPill(Icons.Outlined.Route, "线路", ctl.currentLineName.ifBlank { "—" }, tv) { if (ctl.lines.size > 1) onPanel(Panel.Lines) else app.toast("这部片只有一条线路") }
-                    QuickPill(Icons.Outlined.Speed, "倍速", formatSpeed(ctl.speed), tv) { onPanel(Panel.Speed) }
-                    QuickPill(Icons.Outlined.Subtitles, "字幕/音轨", subtitlePillValue(ctl), tv) { onPanel(Panel.Subtitles) }
-                    QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
-                    if (ctl.hasKernels) QuickPill(Icons.Outlined.Tune, "内核", ctl.kernel.label, tv) { onPanel(Panel.Kernel) }
+                    Pill(Icons.Outlined.FormatListBulleted, "选集", "${ctl.curIdx + 1} / ${ctl.playList.size}") { onPanel(Panel.Episodes) }
+                    Pill(Icons.Outlined.Route, "线路", ctl.currentLineName.ifBlank { "—" }) { if (ctl.lines.size > 1) onPanel(Panel.Lines) else app.toast("这部片只有一条线路") }
+                    Pill(Icons.Outlined.Speed, "倍速", formatSpeed(ctl.speed)) { onPanel(Panel.Speed) }
+                    Pill(Icons.Outlined.Subtitles, "字幕/音轨", subtitlePillValue(ctl)) { onPanel(Panel.Subtitles) }
+                    Pill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label) { onPanel(Panel.Scale) }
+                    if (ctl.hasKernels) Pill(Icons.Outlined.Tune, "内核", ctl.kernel.label) { onPanel(Panel.Kernel) }
                 } else {
-                    QuickPill(Icons.Outlined.FormatListBulleted, "台单", "${ctl.curCh + 1} / ${ctl.channels.size}", tv, pillFocus) { onPanel(Panel.Channels) }
+                    Pill(Icons.Outlined.FormatListBulleted, "台单", "${ctl.curCh + 1} / ${ctl.channels.size}") { onPanel(Panel.Channels) }
                     val n = ctl.currentChannel?.lines?.size ?: 0
-                    QuickPill(Icons.Outlined.Route, "线路", if (n > 0) "${ctl.lineIdx + 1} / $n" else "—", tv) { if (n > 1) ctl.selectLiveLine((ctl.lineIdx + 1) % n) }
-                    QuickPill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label, tv) { onPanel(Panel.Scale) }
-                    QuickPill(Icons.Outlined.Subtitles, "音轨", subtitlePillValue(ctl), tv) { onPanel(Panel.Subtitles) }
-                    if (ctl.hasKernels) QuickPill(Icons.Outlined.Tune, "内核", ctl.kernel.label, tv) { onPanel(Panel.Kernel) }
+                    Pill(Icons.Outlined.Route, "线路", if (n > 0) "${ctl.lineIdx + 1} / $n" else "—") { if (n > 1) ctl.selectLiveLine((ctl.lineIdx + 1) % n) }
+                    Pill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label) { onPanel(Panel.Scale) }
+                    Pill(Icons.Outlined.Subtitles, "音轨", subtitlePillValue(ctl)) { onPanel(Panel.Subtitles) }
+                    if (ctl.hasKernels) Pill(Icons.Outlined.Tune, "内核", ctl.kernel.label) { onPanel(Panel.Kernel) }
                     var fav by remember(ctl.curCh, ctl.lineIdx) { mutableStateOf(ctl.isLiveFav()) }
-                    QuickPill(if (fav) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, "收藏", if (fav) "已收藏" else "", tv, highlight = fav) {
+                    Pill(if (fav) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, "收藏", if (fav) "已收藏" else "", highlight = fav) {
                         fav = ctl.toggleLiveFav(); app.toast(if (fav) "已收藏" else "已取消收藏")
                     }
                 }
-                QuickPill(Icons.Outlined.Cast, "投屏", com.linas.zxys.cast.Cast.session.collectAsState().value?.takeIf { it.isOpen }?.tv?.name ?: "", tv) {
+                Pill(Icons.Outlined.Cast, "投屏", com.linas.zxys.cast.Cast.session.collectAsState().value?.takeIf { it.isOpen }?.tv?.name ?: "") {
                     app.openCast(com.linas.zxys.ui.cast.CastRequest(build = { eng -> ctl.castMedia(eng) }, onCasted = { ctl.pauseForCast() }))
                 }
-                DeviceControls.toggleFullscreen?.let { toggle -> QuickPill(Icons.Outlined.Fullscreen, "全屏", "F", tv) { toggle() } }
+                DeviceControls.toggleFullscreen?.let { toggle -> Pill(Icons.Outlined.Fullscreen, "全屏", "F") { toggle() } }
             }
+            SideEffect { onPillActions(acts.toList()) }
             Spacer(Modifier.height(if (tv) 10.dp else 6.dp))
             Text(
                 operationHint, color = c.text2, fontSize = if (tv) 15.sp else 12.sp,
@@ -462,13 +496,15 @@ private fun SeekBar(ctl: PlayerController, tv: Boolean, modifier: Modifier, seek
 @Composable
 private fun QuickPill(
     icon: ImageVector, label: String, value: String, tv: Boolean,
-    focusRequester: FocusRequester? = null, highlight: Boolean = false, onClick: () -> Unit,
+    focusRequester: FocusRequester? = null, highlight: Boolean = false, selected: Boolean = false, onClick: () -> Unit,
 ) {
     val c = ZxTheme.colors
     val shape = RoundedCornerShape(50)
     Row(
         Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester)
             .liquidGlass(shape, GlassLevel.Regular)
+            // 0.4.19：遥控选中亮绿圈（绿 = 光标在这）
+            .then(if (selected) Modifier.border(3.dp, Color(0xFF22C55E), shape) else Modifier)
             .then(if (tv) Modifier else Modifier.heightIn(min = 40.dp))
             .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 13.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
