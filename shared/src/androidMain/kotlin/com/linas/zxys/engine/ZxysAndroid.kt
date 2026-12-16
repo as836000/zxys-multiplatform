@@ -25,6 +25,18 @@ object ZxysAndroid {
 
     val isInitialized: Boolean get() = ctx != null
 
+    /** UDP 广播收发要的 MulticastLock（不拿的话很多安卓机收不到广播包）。 */
+    private fun acquireMulticastLock(app: Context): android.net.wifi.WifiManager.MulticastLock? = try {
+        val wm = app.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        wm?.createMulticastLock("zxys-sync")?.apply { setReferenceCounted(false); acquire() }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun releaseMulticastLock(lock: android.net.wifi.WifiManager.MulticastLock?) {
+        try { if (lock?.isHeld == true) lock.release() } catch (_: Throwable) { }
+    }
+
     /**
      * 0.4.10：一行内存读数（崩溃足迹用）：Java 堆已用 / 上限、原生堆已用、系统可用内存（低内存标记）。
      * 蓝叠转译机上直播中途无 Java 堆栈地退出，下次启动的崩溃日志里能看出是不是内存涨上去被杀。
@@ -67,6 +79,29 @@ object ZxysAndroid {
         // 0.4.16：spider parse=1 / CMS 解析页网页嗅探（fix16 WebSniffScreen：不挂界面的 WebView）
         com.linas.zxys.platform.WebSniff.host = { url, onUrl, onError -> com.linas.zxys.platform.AndroidWebSniffer(url, onUrl, onError) }
         com.linas.zxys.platform.ScanPush.start = { onText -> com.linas.zxys.platform.startScanPushServer(onText) }
+        com.linas.zxys.platform.LanSync.start = { onPayload -> com.linas.zxys.platform.startLanSyncServer(onPayload) }
+        // 自动发现：UDP 广播收发在安卓要 MulticastLock（魔盒安卓 5.1 同样），接收页开着期间持有、发现期间持有。
+        com.linas.zxys.platform.LanSync.startReceiver = { onPayload, onPushPayload ->
+            val lock = acquireMulticastLock(app)
+            val h = com.linas.zxys.platform.startLanSyncReceiver(
+                com.linas.zxys.platform.DeviceInfo.name.ifBlank { "ZXYS 电视" }, onPayload, onPushPayload
+            )
+            if (h == null) {
+                releaseMulticastLock(lock); null
+            } else object : com.linas.zxys.platform.ScanPushHandle {
+                override val url: String get() = h.url
+                override fun qrMatrix(): Array<BooleanArray>? = h.qrMatrix()
+                override fun stop() { h.stop(); releaseMulticastLock(lock) }
+            }
+        }
+        com.linas.zxys.platform.LanSync.discover = {
+            val lock = acquireMulticastLock(app)
+            try {
+                com.linas.zxys.platform.discoverSyncTvs()
+            } finally {
+                releaseMulticastLock(lock)
+            }
+        }
         // 4期：设备名（投屏列表）、截图存相册
         com.linas.zxys.platform.DeviceInfo.name = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
             .filter { !it.isNullOrBlank() }.distinct().joinToString(" ").ifBlank { "安卓设备" }

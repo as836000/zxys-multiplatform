@@ -1,58 +1,22 @@
 package com.linas.zxys.data
 
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /*
- * 0.4.20 多端同步源地址（Lin 定）：借文件快传的同步码房间（sync.win836.ggff.net）。
- * 同步码 = 房间钥匙，手机和电视填同一个码：手机点「同步到其他设备」把点播源地址列表 +
- * 直播订阅地址作为一条文字发进房间；其他设备打开 App 自动拉房间里最新一条合并导入
- *（去重、不覆盖本机已有的）。只传地址，不传凭据：源的 ext（可能带 token）、直播 UA、
- * 粘贴的脚本原文都不进同步包。数据带时间戳和设备名，拉取只认最新一条。
+ * 0.4.20 多端同步源地址（Lin 定局域网直连，不依附任何外部服务）：
+ * 电视端「接收同步」在本机开 HTTP 服务（platform.LanSync，端口 9960 起），
+ * 二维码内容 zxys://sync?h=电视IP&p=端口&t=一次性令牌，手机系统相机扫了打开本 App，
+ * App 把本机点播源地址列表 + 直播订阅地址直接 POST 给电视，电视合并去重导入。
+ * 也可手机端「同步到电视」手动填电视地址。只传地址，不传凭据：源的 ext
+ *（可能带 token）、直播 UA、粘贴的脚本原文都不进同步包。令牌一次性、10 分钟过期。
  */
 object MultiSync {
-    const val BASE = "https://sync.win836.ggff.net"
     private const val MARK = "zxysSync"
 
-    /** 归一化：只留字母数字、转大写；合法 = 12 位。 */
-    fun normalize(raw: String): String = raw.uppercase().filter { it.isLetterOrDigit() }
-
-    fun isValid(raw: String): Boolean = normalize(raw).length == 12
-
-    /** 显示格式 ABCD-EFGH-JKMN（与文件快传一致）。 */
-    fun format(raw: String): String {
-        val n = normalize(raw)
-        return if (n.length == 12) "${n.substring(0, 4)}-${n.substring(4, 8)}-${n.substring(8)}" else raw.trim()
-    }
-
-    /** 二维码内容：文件快传配对链接，手机扫了进同一房间。 */
-    fun pairUrl(code: String): String = "$BASE/#code=${format(code)}"
-
-    private fun codeHeader(code: String) = mapOf("X-Sync-Code" to format(code))
-
-    /** 生成新同步码（服务端生成，格式与文件快传一致）。失败抛 FetchException 带原因。 */
-    suspend fun createCode(): String {
-        val r = Http.rawPost("$BASE/api/room/create", "{}")
-        val o = parseJsonObjectOrNull(r.bytes.decodeToString())
-        val code = o?.optString("code").orEmpty()
-        if (r.code !in 200..299 || code.isBlank()) {
-            throw FetchException(FetchError.Http, o?.optString("msg")?.ifBlank { null } ?: "生成同步码失败（HTTP ${r.code}）")
-        }
-        return format(code)
-    }
-
-    /** 校验同步码可用（房间不存在/码不对时服务端回 ok=false）。 */
-    suspend fun checkCode(code: String): Boolean {
-        val r = Http.rawPost("$BASE/api/room/check", "{}", codeHeader(code))
-        if (r.code !in 200..299) return false
-        val o = parseJsonObjectOrNull(r.bytes.decodeToString()) ?: return false
-        return o.optBoolean("ok", true)
-    }
-
-    /** 组同步包：点播源地址 + 直播订阅地址（只地址，不含凭据）。 */
-    fun buildPayload(stores: Stores, device: String): String {
+    /** 组同步包：点播源地址 + 直播订阅地址（只地址，不含凭据）。senderId = 本机设备标识，电视靠它免确认。 */
+    fun buildPayload(stores: Stores, device: String, senderId: String = ""): String {
         val vod = stores.loadVodSources()
             .filter { it.api.startsWith("http://") || it.api.startsWith("https://") }
             .map { s ->
@@ -70,50 +34,28 @@ object MultiSync {
             put(MARK, 1)
             put("ts", nowMs())
             put("device", device)
+            if (senderId.isNotBlank()) put("senderId", senderId)
             put("vod", JsonArray(vod))
             put("live", JsonArray(live))
         }.toString()
     }
 
-    data class PushResult(val vod: Int, val live: Int)
-
-    /** 把本机源地址发到房间。 */
-    suspend fun push(stores: Stores, code: String, device: String): PushResult {
-        val payload = buildPayload(stores, device)
-        val body = buildJsonObject { put("text", payload) }.toString()
-        val r = Http.rawPost("$BASE/api/text", body, codeHeader(code))
-        val o = parseJsonObjectOrNull(r.bytes.decodeToString())
-        if (r.code !in 200..299 || o?.optBoolean("ok", true) == false) {
-            throw FetchException(FetchError.Http, o?.optString("msg")?.ifBlank { null } ?: "同步失败（HTTP ${r.code}）")
-        }
-        val p = parseJsonObjectOrNull(payload)
-        return PushResult(p?.optJSONArray("vod")?.size ?: 0, p?.optJSONArray("live")?.size ?: 0)
+    /** 只看同步包是谁发的（电视决定要不要弹窗确认用）：senderId to 设备名；包不对返 null。 */
+    fun peekSender(payload: String): Pair<String, String>? {
+        val p = parseJsonObjectOrNull(payload) ?: return null
+        if (p.optInt(MARK, 0) != 1) return null
+        return p.optString("senderId") to p.optString("device")
     }
 
-    data class PullResult(val addedVod: Int, val addedLive: Int, val device: String, val ts: Long, val found: Boolean)
+    data class ApplyResult(val addedVod: Int, val addedLive: Int, val totalVod: Int, val totalLive: Int, val device: String)
 
-    /**
-     * 拉房间里最新一条同步包并合并导入（去重、不覆盖本机已有）。
-     * 房间里没有同步包时 found=false。合并走 addVodSources / 直播按 url 去重，与手动导入同规则。
-     */
-    suspend fun pull(stores: Stores, code: String): PullResult {
-        val r = Http.rawGet("$BASE/api/list?since=0", headers = codeHeader(code))
-        if (r.code !in 200..299) throw FetchException(FetchError.Http, "拉取失败（HTTP ${r.code}）")
-        val root = parseJsonObjectOrNull(r.bytes.decodeToString())
-            ?: throw FetchException(FetchError.Parse, "同步服务回了看不懂的内容")
-        val items = root.optJSONArray("items") ?: root.optJSONArray("list") ?: JsonArray(emptyList())
-        var best: JsonObject? = null
-        var bestTs = -1L
-        for (i in 0 until items.size) {
-            val item = items.optJSONObject(i) ?: continue
-            if (item.optString("kind") != "text") continue
-            val p = parseJsonObjectOrNull(item.optString("text")) ?: continue
-            if (p.optInt(MARK, 0) != 1) continue
-            val ts = p.optLong("ts", 0L)
-            if (ts > bestTs) { bestTs = ts; best = p }
+    /** 电视端收到同步包后合并导入（去重、不覆盖本机已有，与手动导入同规则）。包不对抛 FetchException。 */
+    fun applyPayload(stores: Stores, payload: String): ApplyResult {
+        val p = parseJsonObjectOrNull(payload)
+        if (p == null || p.optInt(MARK, 0) != 1) {
+            throw FetchException(FetchError.Parse, "收到的不是同步包")
         }
-        val p = best ?: return PullResult(0, 0, "", 0L, found = false)
-        val vod = (p.optJSONArray("vod") ?: JsonArray(emptyList())).mapJson { o ->
+        val vodIn = (p.optJSONArray("vod") ?: JsonArray(emptyList())).mapJson { o ->
             VodSource(
                 id = randomId(),
                 name = o.optString("name"),
@@ -124,7 +66,7 @@ object MultiSync {
                 cmsType = o.optInt("type", -1)
             )
         }.filter { it.name.isNotBlank() && it.api.startsWith("http") }
-        val (addedVod, _, _) = stores.addVodSources(vod)
+        val (addedVod, _, _) = stores.addVodSources(vodIn)
         var addedLive = 0
         val liveIn = (p.optJSONArray("live") ?: JsonArray(emptyList())).mapJson { o ->
             LiveSubscription(randomId(), o.optString("name"), o.optString("url"))
@@ -142,6 +84,75 @@ object MultiSync {
                 if (addedLive > 0) stores.saveLiveSubs(cur)
             }
         }
-        return PullResult(addedVod, addedLive, p.optString("device"), bestTs, found = true)
+        return ApplyResult(addedVod, addedLive, vodIn.size, liveIn.size, p.optString("device"))
+    }
+
+    /** 电视接收地址：局域网 IP + 端口 + 一次性令牌。 */
+    data class Target(val host: String, val port: Int, val token: String) {
+        val httpUrl: String get() = "http://$host:$port/sync/$token"
+    }
+
+    /**
+     * 解析手机端填/扫到的电视地址，认四种写法：
+     * zxys://sync?h=IP&p=端口&t=令牌（扫电视二维码）、http://IP:端口/sync/令牌、
+     * IP:端口/令牌、IP:端口 令牌。认不出返 null。
+     */
+    fun parseTarget(raw: String): Target? {
+        val s = raw.trim()
+        if (s.isBlank()) return null
+        if (s.startsWith("zxys://sync")) {
+            val q = s.substringAfter('?', "").split('&')
+                .associate { it.substringBefore('=') to it.substringAfter('=', "") }
+            val h = q["h"].orEmpty()
+            val p = q["p"]?.toIntOrNull() ?: return null
+            val t = q["t"].orEmpty()
+            return if (isIpv4(h) && p in 1..65535 && t.isNotBlank()) Target(h, p, t) else null
+        }
+        val body = s.removePrefix("http://").removePrefix("https://")
+        // IP:端口/sync/令牌 或 IP:端口/令牌 或 IP:端口 令牌
+        val m = Regex("""^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?:/sync)?[/\s]+([A-Za-z0-9_-]+)/?$""").find(body)
+            ?: return null
+        val (h, p, t) = m.destructured
+        val port = p.toIntOrNull() ?: return null
+        return if (isIpv4(h) && port in 1..65535) Target(h, port, t) else null
+    }
+
+    private fun isIpv4(h: String): Boolean {
+        val parts = h.split('.')
+        return parts.size == 4 && parts.all { (it.toIntOrNull() ?: -1) in 0..255 }
+    }
+
+    data class SendResult(val sentVod: Int, val sentLive: Int, val addedVod: Int, val addedLive: Int)
+
+    /** 手机端把本机源地址直连 POST 给电视（扫码令牌路）。电视回 JSON {ok, addedVod, addedLive}。 */
+    suspend fun sendTo(stores: Stores, target: Target, device: String): SendResult =
+        postPayload(stores, target.httpUrl, device, timeoutMs = 15_000)
+
+    /**
+     * 自动发现路：点列表里一台电视直接推（无令牌）。电视第一次收到会弹窗确认，
+     * 手机这边等确认最长 65 秒；确认过这台手机后电视免确认，一键就到。
+     */
+    suspend fun sendToDiscovered(stores: Stores, host: String, port: Int, device: String): SendResult =
+        postPayload(stores, "http://$host:$port/sync-push", device, timeoutMs = 65_000)
+
+    private suspend fun postPayload(stores: Stores, url: String, device: String, timeoutMs: Long): SendResult {
+        val payload = buildPayload(stores, device, stores.syncDeviceId())
+        val r = Http.rawPost(url, payload, timeoutMs = timeoutMs)
+        val o = parseJsonObjectOrNull(r.bytes.decodeToString())
+        if (r.code !in 200..299 || o?.optBoolean("ok", false) != true) {
+            throw FetchException(
+                FetchError.Http,
+                o?.optString("msg")?.ifBlank { null }
+                    ?: if (r.code == 403) "令牌不对或已过期，电视上重新点「接收同步」再扫"
+                    else "电视没收下（HTTP ${r.code}），确认同一个 WiFi、电视上 ZXYS 开着"
+            )
+        }
+        val p = parseJsonObjectOrNull(payload)
+        return SendResult(
+            p?.optJSONArray("vod")?.size ?: 0,
+            p?.optJSONArray("live")?.size ?: 0,
+            o.optInt("addedVod", 0),
+            o.optInt("addedLive", 0)
+        )
     }
 }

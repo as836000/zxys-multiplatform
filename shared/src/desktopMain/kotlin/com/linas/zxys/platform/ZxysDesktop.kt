@@ -36,6 +36,12 @@ object ZxysDesktop {
         // 0.4.9：原生崩溃（JVM 写的 hs_err_pid*.log）下次启动读出来
         com.linas.zxys.data.CrashLog.nativeLogProvider = { findHsErr() }
         ScanPush.start = { onText -> startScanPushServer(onText) }
+        LanSync.start = { onPayload -> startLanSyncServer(onPayload) }
+        // 自动发现：接收页期间 UDP 广播自己；发现电视（桌面不用 MulticastLock）
+        LanSync.startReceiver = { onPayload, onPushPayload ->
+            startLanSyncReceiver(DeviceInfo.name.ifBlank { "ZXYS 电脑" }, onPayload, onPushPayload)
+        }
+        LanSync.discover = { discoverSyncTvs() }
         // 4期：设备名（投屏列表里显示）、工具箱选 APK、存截图
         DeviceInfo.name = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull()?.takeIf { it.isNotBlank() && it != "localhost" }
             ?: (System.getProperty("os.name") + " 电脑")

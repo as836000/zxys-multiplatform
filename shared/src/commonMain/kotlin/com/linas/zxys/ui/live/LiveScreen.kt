@@ -27,6 +27,7 @@ import com.linas.zxys.data.MergedChannel
 import com.linas.zxys.data.PlaylistParser
 import com.linas.zxys.data.nowMs
 import com.linas.zxys.theme.ZxTheme
+import androidx.compose.ui.graphics.Color
 import com.linas.zxys.ui.AppModel
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.Route
@@ -148,11 +149,11 @@ fun LiveScreen() {
                         val shape = RoundedCornerShape(14.dp)
                         Row(
                             Modifier.fillMaxWidth().zxFocusable(shape, { st.group = g }, 1.04f, glow = false, onHighlight = { if (it) st.group = g })
-                                .then(if (s) Modifier.glassSelected(shape, c.text) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = 14.dp),
+                                .then(if (s) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(g, color = if (s) c.bg else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            Text("${groups[g]?.size ?: 0}", color = if (s) c.bg.copy(alpha = 0.6f) else c.text3, fontSize = 15.sp)
+                            Text(g, color = if (s) Color.White else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("${groups[g]?.size ?: 0}", color = if (s) Color.White.copy(alpha = 0.75f) else c.text3, fontSize = 15.sp)
                         }
                     }
                 }

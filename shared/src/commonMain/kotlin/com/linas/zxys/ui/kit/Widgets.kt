@@ -311,7 +311,7 @@ fun ZxButton(
     }
 }
 
-/** 选择胶囊：选中 = 暖白底深字；未选 = 玻璃。[tail] 小号金色尾标（如 1080P）。 */
+/** 选择胶囊：选中 = 紫蓝底白字；未选 = 玻璃。[tail] 小号金色尾标（如 1080P）。 */
 @Composable
 fun ZxChip(
     text: String,
@@ -332,7 +332,7 @@ fun ZxChip(
             .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester, onHighlight = onFocus)
             .clip(shape)
             .then(
-                if (selected) Modifier.glassSelected(shape, c.text)
+                if (selected) Modifier.glassSelected(shape, c.accent)
                 else Modifier.liquidGlass(shape, GlassLevel.Clear)
             )
             .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp))
@@ -341,7 +341,7 @@ fun ZxChip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         val fg = when {
-            selected -> c.bg
+            selected -> Color.White
             dimmed -> c.text3
             else -> c.text2
         }
@@ -351,7 +351,7 @@ fun ZxChip(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1
         )
         if (tail.isNotBlank()) Text(
-            tail, color = if (selected) Color(0xFF9A6A1E) else c.accent, fontSize = if (tv) 13.sp else 10.sp,
+            tail, color = if (selected) Color.White.copy(alpha = 0.85f) else c.accent2, fontSize = if (tv) 13.sp else 10.sp,
             fontWeight = FontWeight.Bold, maxLines = 1
         )
     }

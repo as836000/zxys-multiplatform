@@ -477,19 +477,44 @@ class Stores(
     fun saveParseDefaultsEnabled(on: Boolean) =
         writeObject("parse_settings.json", buildJsonObject { put("defaults", on) })
 
-    // ---- 0.4.20 多端同步：sync.json = {code, lastPush, lastPull, lastSeenTs} ----
-    fun loadSyncCode(): String = readObject("sync.json").optString("code", "")
-    fun saveSyncCode(code: String) = transaction {
+    // ---- 0.4.20 多端同步（局域网直连）：sync.json 记上次电视地址、本机设备标识、已记住的发送设备 ----
+    fun loadSyncTarget(): String = readObject("sync.json").optString("target", "")
+    fun saveSyncTarget(target: String) = transaction {
         val o = readObject("sync.json")
-        writeObject("sync.json", o.with("code", JsonPrimitive(code)))
+        writeObject("sync.json", o.with("target", JsonPrimitive(target)))
     }
-    fun loadSyncSeenTs(): Long = readObject("sync.json").optLong("lastSeenTs", 0L)
-    fun saveSyncState(lastPush: Long = -1L, lastPull: Long = -1L, lastSeenTs: Long = -1L) = transaction {
-        var o = readObject("sync.json")
-        if (lastPush >= 0) o = o.with("lastPush", JsonPrimitive(lastPush))
-        if (lastPull >= 0) o = o.with("lastPull", JsonPrimitive(lastPull))
-        if (lastSeenTs >= 0) o = o.with("lastSeenTs", JsonPrimitive(lastSeenTs))
-        writeObject("sync.json", o)
+
+    /** 本机同步设备标识（首次生成后记住）：电视靠它认「这台手机推过、已确认」，之后免确认。 */
+    fun syncDeviceId(): String = transaction {
+        val o = readObject("sync.json")
+        val id = o.optString("deviceId", "")
+        if (id.isNotBlank()) id
+        else randomId().also { writeObject("sync.json", o.with("deviceId", JsonPrimitive(it))) }
+    }
+
+    /** 已记住的发送设备（电视端确认过、之后一键推免确认）：id → 显示名。 */
+    fun loadSyncTrusted(): List<Pair<String, String>> =
+        (readObject("sync.json").optJSONArray("trusted") ?: JsonArray(emptyList())).mapJson {
+            it.optString("id") to it.optString("name")
+        }.filter { it.first.isNotBlank() }
+
+    fun isSyncTrusted(id: String): Boolean = id.isNotBlank() && loadSyncTrusted().any { it.first == id }
+
+    fun addSyncTrusted(id: String, name: String) = transaction {
+        if (id.isBlank()) return@transaction
+        val cur = loadSyncTrusted().filterNot { it.first == id } + (id to name)
+        writeSyncTrusted(cur)
+    }
+
+    fun removeSyncTrusted(id: String) = transaction {
+        writeSyncTrusted(loadSyncTrusted().filterNot { it.first == id })
+    }
+
+    private fun writeSyncTrusted(list: List<Pair<String, String>>) {
+        val arr = JsonArray(list.map { (id, name) ->
+            buildJsonObject { put("id", id); put("name", name) }
+        })
+        writeObject("sync.json", readObject("sync.json").with("trusted", arr))
     }
 
     // ---- 上次自动查新版的时间：update_check.json = [ms] ----

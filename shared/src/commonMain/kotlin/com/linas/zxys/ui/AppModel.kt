@@ -19,9 +19,13 @@ import com.linas.zxys.data.optString
 import com.linas.zxys.ui.kit.Toaster
 import com.linas.zxys.ui.player.PlayerArgs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -52,6 +56,9 @@ sealed interface Route {
 }
 
 enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Fav("收藏"), Mine("我的") }
+
+/** 同步首次确认弹窗：某台手机第一次直推过来，电视上点允许才收并记住它。 */
+class SyncConfirmPrompt(val deviceName: String, val answer: CompletableDeferred<Boolean>)
 
 /** 首页「继续观看」一条（来自断点 watch_progress.json）。 */
 data class ContinueEntry(val p: WatchProgress, val pic: String, val src: VodSource?)
@@ -234,125 +241,195 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         }
     }
 
-    // ---- 0.4.20 多端同步源地址（文件快传同步码房间） ----
-    var syncCode by mutableStateOf(stores.loadSyncCode())
-        private set
+    // ---- 0.4.20 多端同步源地址（局域网直连，Lin 定不依附外部服务） ----
     var syncBusy by mutableStateOf(false)
         private set
     var syncStatus by mutableStateOf("")
         private set
+    /** 接收同步的服务句柄（电视端开着接收页时非 null；url = 二维码内容）。 */
+    var syncReceive by mutableStateOf<com.linas.zxys.platform.ScanPushHandle?>(null)
+        private set
+    /** 上次同步到的电视地址 IP:端口（手动填时预填，令牌一次性不记）。 */
+    val syncLastTarget: String get() = stores.loadSyncTarget()
+    /** 自动发现到的电视列表（手机端「同步到电视」打开时刷新）。 */
+    var syncTvs by mutableStateOf<List<com.linas.zxys.platform.SyncTvDevice>>(emptyList())
+        private set
+    var syncDiscovering by mutableStateOf(false)
+        private set
+    /** 首次直推确认弹窗（电视端，null = 不显示）。 */
+    var syncConfirm by mutableStateOf<SyncConfirmPrompt?>(null)
+    /** 已记住的发送设备（设置里可删，删了下次推要重新确认）。 */
+    var syncTrusted by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+
+    fun refreshSyncTrusted() { syncTrusted = stores.loadSyncTrusted() }
+
+    fun removeSyncTrusted(id: String) {
+        stores.removeSyncTrusted(id)
+        refreshSyncTrusted()
+        toast("已删除记住的设备，下次它同步要重新确认")
+    }
 
     private fun syncDeviceName(): String =
         com.linas.zxys.platform.DeviceInfo.name.ifBlank { com.linas.zxys.platform.platformName() }
 
-    /** 生成新同步码并记住（配对一次不用再输）。 */
-    fun createSyncCode() {
-        if (syncBusy) return
-        syncBusy = true; syncStatus = "正在生成同步码…"
-        scope.launch {
-            try {
-                val code = com.linas.zxys.data.MultiSync.createCode()
-                stores.saveSyncCode(code); syncCode = code
-                syncStatus = "同步码已生成，在其他设备填同一个码即可"
-                toast("同步码：$code")
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                syncStatus = "生成失败：" + (e.message ?: "网络不通").take(60); toast(syncStatus)
-            } finally { syncBusy = false }
+    /**
+     * 电视端「接收同步」：开本机服务显示二维码，并 UDP 广播自己让手机自动发现；
+     * 只在这页开着时广播/可被发现，关页即停（Lin 定不常驻广播，推一次能用很久）。
+     */
+    fun startSyncReceive() {
+        if (syncReceive != null) return
+        val receiver = com.linas.zxys.platform.LanSync.startReceiver
+        val starter = com.linas.zxys.platform.LanSync.start
+        if (receiver == null && starter == null) {
+            syncStatus = "这台设备不支持接收同步（安卓电视/桌面可以）"
+            toast(syncStatus)
+            return
         }
+        val handle = receiver?.invoke(
+            { payload -> onSyncPayload(payload) },
+            { payload -> onSyncPush(payload) }
+        ) ?: starter?.invoke { payload -> onSyncPayload(payload) }
+        if (handle == null || handle.url.isBlank()) {
+            handle?.stop()
+            syncStatus = "接收服务起不来，确认连着 WiFi 再试"
+            toast(syncStatus)
+            return
+        }
+        syncReceive = handle
+        syncStatus = "等手机同步…手机点「同步到电视」能自动找到这台，也可扫码"
     }
 
-    /** 填已有同步码配对：校验通过才记住，并立刻拉一次。 */
-    fun pairSyncCode(raw: String, onDone: (Boolean) -> Unit = {}) {
-        if (!com.linas.zxys.data.MultiSync.isValid(raw)) {
-            toast("同步码是 12 位，形如 ABCD-EFGH-JKMN"); onDone(false); return
-        }
-        if (syncBusy) return
-        syncBusy = true; syncStatus = "正在校验同步码…"
-        scope.launch {
-            try {
-                val code = com.linas.zxys.data.MultiSync.format(raw)
-                if (!com.linas.zxys.data.MultiSync.checkCode(code)) {
-                    syncStatus = "这个同步码不对，检查一下"; toast(syncStatus); onDone(false); return@launch
-                }
-                stores.saveSyncCode(code); syncCode = code
-                syncStatus = "已配对，正在拉取…"
-                onDone(true)
-                pullSyncLocked(manual = true)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                syncStatus = "配对失败：" + (e.message ?: "网络不通").take(60); toast(syncStatus); onDone(false)
-            } finally { syncBusy = false }
-        }
+    fun stopSyncReceive() {
+        syncReceive?.stop()
+        syncReceive = null
     }
 
-    fun exitSync() {
-        stores.saveSyncCode(""); syncCode = ""; syncStatus = ""
-        toast("已退出多端同步")
-    }
-
-    /** 把本机点播源+直播订阅地址发到房间（手机导入后点这个，电视就能收到）。 */
-    fun pushSync() {
-        if (syncCode.isBlank() || syncBusy) return
-        syncBusy = true; syncStatus = "正在同步到其他设备…"
-        scope.launch {
-            try {
-                val r = com.linas.zxys.data.MultiSync.push(stores, syncCode, syncDeviceName())
-                stores.saveSyncState(lastPush = com.linas.zxys.data.nowMs())
-                syncStatus = "已同步：点播源 ${r.vod} 个、直播订阅 ${r.live} 个，其他设备打开会自动收到"
-                toast("已同步到其他设备")
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                syncStatus = "同步失败：" + (e.message ?: "网络不通").take(60); toast(syncStatus)
-            } finally { syncBusy = false }
-        }
-    }
-
-    /** 手动「立即同步」：拉房间最新一条合并导入。 */
-    fun pullSync() {
-        if (syncCode.isBlank() || syncBusy) return
-        syncBusy = true
-        scope.launch {
-            try { pullSyncLocked(manual = true) } finally { syncBusy = false }
-        }
-    }
-
-    private suspend fun pullSyncLocked(manual: Boolean) {
-        try {
-            val r = com.linas.zxys.data.MultiSync.pull(stores, syncCode)
-            stores.saveSyncState(lastPull = com.linas.zxys.data.nowMs(), lastSeenTs = maxOf(stores.loadSyncSeenTs(), r.ts))
-            if (!r.found) {
-                syncStatus = "房间里还没有同步数据，先在手机上点「同步到其他设备」"
-                if (manual) toast(syncStatus)
-                return
-            }
-            if (r.addedVod > 0 || r.addedLive > 0) {
-                vod.refreshSources()
-                if (r.addedLive > 0) liveState().reload()
-                vod.ensureStarted()
-                importTick++
-                syncStatus = "已从${r.device.ifBlank { "其他设备" }}同步：新增点播源 ${r.addedVod} 个、直播订阅 ${r.addedLive} 个"
-                toast(syncStatus)
-            } else {
-                syncStatus = "已是最新（${r.device.ifBlank { "其他设备" }}的源都已在本机）"
-                if (manual) toast(syncStatus)
-            }
+    /** 收到手机同步包：合并导入、刷新列表、弹窗报条数，返回给手机的结果 JSON。 */
+    private suspend fun onSyncPayload(payload: String, fromPush: Boolean = false): String {
+        return try {
+            val r = com.linas.zxys.data.MultiSync.applyPayload(stores, payload)
+            vod.refreshSources()
+            if (r.addedLive > 0) liveState().reload()
+            vod.ensureStarted()
+            importTick++
+            syncStatus = "已收到${r.device.ifBlank { "手机" }}同步：点播源 ${r.totalVod} 个（新增 ${r.addedVod}）、直播订阅 ${r.totalLive} 个（新增 ${r.addedLive}）"
+            toast(syncStatus)
+            // 扫码路令牌一次性，服务端收完自停，清掉接收状态关二维码页；
+            // 自动发现直推路接收页还开着可继续收，不清。
+            if (!fromPush) syncReceive = null
+            """{"ok":true,"addedVod":${r.addedVod},"addedLive":${r.addedLive}}"""
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            syncStatus = "拉取失败：" + (e.message ?: "网络不通").take(60)
-            if (manual) toast(syncStatus)
+            val msg = (e.message ?: "同步包不对").take(60)
+            syncStatus = "同步失败：$msg"
+            toast(syncStatus)
+            """{"ok":false,"msg":"$msg"}"""
+        }
+    }
+
+    /**
+     * 自动发现直推（无令牌）：记住过的手机直接收；第一次弹窗确认，允许才收并记住，
+     * 之后一键推免确认。确认等最长 55 秒（手机等 65 秒），超时/拒绝回失败 JSON。
+     */
+    private suspend fun onSyncPush(payload: String): String {
+        val (senderId, device) = com.linas.zxys.data.MultiSync.peekSender(payload)
+            ?: return """{"ok":false,"msg":"收到的不是同步包"}"""
+        if (!stores.isSyncTrusted(senderId)) {
+            val answer = CompletableDeferred<Boolean>()
+            withContext(Dispatchers.Main) {
+                syncConfirm?.answer?.complete(false)
+                syncConfirm = SyncConfirmPrompt(device.ifBlank { "手机" }, answer)
+            }
+            val allowed = withTimeoutOrNull(55_000) { answer.await() } ?: false
+            withContext(Dispatchers.Main) {
+                if (syncConfirm?.answer === answer) syncConfirm = null
+            }
+            if (!allowed) {
+                syncStatus = "已拒绝${device.ifBlank { "手机" }}的同步"
+                return """{"ok":false,"msg":"电视上拒绝了这次同步"}"""
+            }
+            stores.addSyncTrusted(senderId, device.ifBlank { "手机" })
+            withContext(Dispatchers.Main) { refreshSyncTrusted() }
+        }
+        return onSyncPayload(payload, fromPush = true)
+    }
+
+    /** 手机端点「同步到电视」时搜索局域网电视（电视须开着接收同步页才会被发现）。 */
+    fun discoverSyncTvs() {
+        if (syncDiscovering) return
+        val discover = com.linas.zxys.platform.LanSync.discover
+        if (discover == null) {
+            syncTvs = emptyList()
+            return
+        }
+        syncDiscovering = true
+        scope.launch {
+            try {
+                syncTvs = discover()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                syncTvs = emptyList()
+            } finally {
+                syncDiscovering = false
+            }
+        }
+    }
+
+    /** 手机端点列表里一台电视直接推（首次电视弹窗确认，之后免确认）。 */
+    fun sendSyncToTv(tv: com.linas.zxys.platform.SyncTvDevice, onDone: (Boolean) -> Unit = {}) {
+        if (syncBusy) return
+        syncBusy = true
+        syncStatus = "正在同步到「${tv.name}」，第一次要在电视上点允许…"
+        scope.launch {
+            try {
+                val r = com.linas.zxys.data.MultiSync.sendToDiscovered(stores, tv.host, tv.port, syncDeviceName())
+                stores.saveSyncTarget("${tv.host}:${tv.port}")
+                syncStatus = "已同步到「${tv.name}」：点播源 ${r.sentVod} 个（电视新增 ${r.addedVod}）、直播订阅 ${r.sentLive} 个（新增 ${r.addedLive}）"
+                toast("已同步到电视")
+                onDone(true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                syncStatus = "同步失败：" + (e.message ?: "连不上电视，确认同一个 WiFi、电视接收页开着").take(80)
+                toast(syncStatus)
+                onDone(false)
+            } finally { syncBusy = false }
+        }
+    }
+
+    /** 手机端「同步到电视」：填/扫到的电视地址，把本机源地址直连 POST 过去。 */
+    fun sendSyncTo(rawTarget: String, onDone: (Boolean) -> Unit = {}) {
+        val target = com.linas.zxys.data.MultiSync.parseTarget(rawTarget)
+        if (target == null) {
+            toast("地址认不出：扫电视二维码，或填电视上显示的 IP:端口/令牌")
+            onDone(false)
+            return
+        }
+        if (syncBusy) return
+        syncBusy = true; syncStatus = "正在同步到电视 ${target.host}…"
+        scope.launch {
+            try {
+                val r = com.linas.zxys.data.MultiSync.sendTo(stores, target, syncDeviceName())
+                stores.saveSyncTarget("${target.host}:${target.port}")
+                syncStatus = "已同步到电视：点播源 ${r.sentVod} 个（电视新增 ${r.addedVod}）、直播订阅 ${r.sentLive} 个（新增 ${r.addedLive}）"
+                toast("已同步到电视")
+                onDone(true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                syncStatus = "同步失败：" + (e.message ?: "连不上电视，确认同一个 WiFi").take(80)
+                toast(syncStatus)
+                onDone(false)
+            } finally { syncBusy = false }
         }
     }
 
     fun startBackground() {
         if (backgroundStarted) return
         backgroundStarted = true
-        // 0.4.20：配过同步码的设备，打开 App 自动拉最新源地址合并导入（有新增才提示）
-        if (syncCode.isNotBlank()) scope.launch { runCatching { pullSyncLocked(manual = false) } }
         // 0.4.11：启动时查一次新版本（20 小时最多一次，后台查；播放页不弹）
         runCatching { checkUpdate(manual = false) }
         runCatching { com.linas.zxys.ui.cast.CastReceiver.ensure(this) }
@@ -390,6 +467,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             return
         }
         if (!url.startsWith("zxys://")) return
+        // 0.4.20：zxys://sync?h=电视IP&p=端口&t=令牌（手机扫电视「接收同步」二维码，直接把本机源推过去）
+        if (url.startsWith("zxys://sync")) { sendSyncTo(url); return }
         val q = url.substringAfter('?', "").split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
         val h = q["h"]?.takeIf { com.linas.zxys.net.LanScan.isIpv4(it) } ?: return
         val p = q["p"]?.toIntOrNull() ?: com.linas.zxys.cast.CAST_PORT

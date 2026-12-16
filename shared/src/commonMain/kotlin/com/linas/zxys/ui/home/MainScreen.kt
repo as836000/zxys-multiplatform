@@ -85,12 +85,12 @@ private fun TvShell() {
                     val shape = RoundedCornerShape(50)
                     Text(
                         t.label,
-                        color = if (sel) c.bg else c.text2,
+                        color = if (sel) Color.White else c.text2,
                         fontSize = 22.sp,
                         fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
                         modifier = Modifier
                             .zxFocusable(shape, { app.tab = t }, BUTTON_FOCUS_SCALE, glow = false)
-                            .then(if (sel) Modifier.glassSelected(shape, c.text) else Modifier.clip(shape))
+                            .then(if (sel) Modifier.glassSelected(shape, c.accent) else Modifier.clip(shape))
                             .padding(horizontal = 26.dp, vertical = 10.dp)
                     )
                 }

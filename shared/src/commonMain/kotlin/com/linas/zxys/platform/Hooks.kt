@@ -72,6 +72,33 @@ object ScanPush {
     var start: ((onText: suspend (String) -> String) -> ScanPushHandle?)? = null
 }
 
+/**
+ * 局域网直连同步接收（0.4.20）：电视端开本机 HTTP 服务，手机扫码直连 POST 同步包，
+ * 回调合并导入并返回结果 JSON。句柄复用 ScanPushHandle（url = zxys://sync 二维码内容）。
+ * 安卓/桌面注入，iOS 未注入 = 本机不能当接收端（发送端不受影响）。
+ *
+ * 自动发现（Lin 选）：电视只在打开「接收同步」页时才 UDP 广播自己（设备名+接收端口，
+ * 端口 9961，安卓 5.1 魔盒可用，不靠 mDNS），关掉页面就停，不常驻广播；
+ * 手机点「同步到电视」时才发 UDP 查询搜索，列出电视点一台直接推。
+ * 首次推电视弹窗确认，确认后记住这台手机免确认；扫码/手动填保留作兜底。
+ */
+data class SyncTvDevice(val name: String, val host: String, val port: Int)
+
+object LanSync {
+    /** 扫码接收：一次性令牌二维码服务（url = zxys://sync 二维码内容）。 */
+    var start: ((onPayload: suspend (String) -> String) -> ScanPushHandle?)? = null
+    /**
+     * 接收页服务（打开接收页时起、关页停）：同一服务同时给二维码令牌路（onPayload）
+     * 和自动发现直推路（onPushPayload，无令牌，靠电视弹窗确认/记住设备把关），并 UDP 广播自己。
+     */
+    var startReceiver: ((
+        onPayload: suspend (String) -> String,
+        onPushPayload: suspend (String) -> String
+    ) -> ScanPushHandle?)? = null
+    /** 手机端自动发现局域网里的电视（UDP 查询收集应答，约 2.5 秒）。iOS 未注入 = 只能扫码/手动填。 */
+    var discover: (suspend () -> List<SyncTvDevice>)? = null
+}
+
 /** 删配置后清引擎缓存（安卓：py → PyEngine.deleteScript(api)；jar → JarEngine.deleteJarCache(jarUrl)）。 */
 object EngineCache {
     var cleaner: (suspend (List<VodSource>) -> Unit)? = null

@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
@@ -419,11 +420,11 @@ private fun Results(
                         val shape = RoundedCornerShape(14.dp)
                         Row(
                             Modifier.fillMaxWidth().zxFocusable(shape, { picked = n }, 1.04f, glow = false, onHighlight = { if (it) picked = n })
-                                .then(if (s) Modifier.glassSelected(shape, c.text) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = 14.dp),
+                                .then(if (s) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(label(n), color = if (s) c.bg else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            Text("${count(n)} 部", color = if (s) c.bg.copy(alpha = 0.6f) else c.text3, fontSize = 15.sp)
+                            Text(label(n), color = if (s) Color.White else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("${count(n)} 部", color = if (s) Color.White.copy(alpha = 0.75f) else c.text3, fontSize = 15.sp)
                         }
                     }
                 }

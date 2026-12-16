@@ -425,7 +425,7 @@ private fun FloatingRemote(modifier: Modifier, key: (Int) -> Unit) {
                 .then(if (open) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Thick)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(if (open) Icons.Outlined.Close else Icons.Outlined.SettingsRemote, if (open) "收起遥控" else "遥控", tint = if (open) Color(0xFF15161B) else c.text, modifier = Modifier.size(if (tv) 32.dp else 26.dp))
+            Icon(if (open) Icons.Outlined.Close else Icons.Outlined.SettingsRemote, if (open) "收起遥控" else "遥控", tint = if (open) Color.White else c.text, modifier = Modifier.size(if (tv) 32.dp else 26.dp))
         }
     }
 }

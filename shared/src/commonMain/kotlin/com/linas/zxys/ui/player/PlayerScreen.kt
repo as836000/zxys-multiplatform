@@ -631,11 +631,11 @@ private fun ListPanel(title: String, sub: String, items: List<String>, selected:
                 val shape = RoundedCornerShape(14.dp)
                 Row(
                     Modifier.fillMaxWidth().zxFocusable(shape, { onPick(i) }, 1.04f, if (i == selected.coerceAtLeast(0)) first else null, glow = false)
-                        .then(if (sel) Modifier.glassSelected(shape, c.text) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 13.dp),
+                        .then(if (sel) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(s, color = if (sel) c.bg else c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (sel) Text("✓", color = c.bg, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold)
+                    Text(s, color = if (sel) Color.White else c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (sel) Text("✓", color = Color.White, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -656,12 +656,12 @@ private fun TrackRow(text: String, selected: Boolean, tv: Boolean, onClick: () -
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.04f, null, glow = false)
-            .then(if (selected) Modifier.glassSelected(shape, c.text) else Modifier.liquidGlass(shape, GlassLevel.Clear))
+            .then(if (selected) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Clear))
             .padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text, color = if (selected) c.bg else c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (selected) Text("✓", color = c.bg, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = if (selected) Color.White else c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (selected) Text("✓", color = Color.White, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -805,7 +805,7 @@ private fun DrawerItem(text: String, sel: Boolean, tv: Boolean, onClick: () -> U
     val c = ZxTheme.colors
     val shape = RoundedCornerShape(12.dp)
     Text(
-        text, color = if (sel) c.bg else c.text2, fontSize = if (tv) 18.sp else 13.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+        text, color = if (sel) Color.White else c.text2, fontSize = if (tv) 18.sp else 13.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).zxFocusable(shape, onClick, 1.04f, glow = false)
             .clip(shape).background(if (sel) c.text else Color.Transparent).padding(horizontal = 14.dp, vertical = if (tv) 11.dp else 8.dp)

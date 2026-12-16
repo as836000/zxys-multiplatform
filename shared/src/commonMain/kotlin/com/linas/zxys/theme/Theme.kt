@@ -21,9 +21,9 @@ data class ZxColors(
     val text: Color = Color(0xFFF4F1EA),
     val text2: Color = Color(0xFFF4F1EA).copy(alpha = 0.82f),
     val text3: Color = Color(0xFFF4F1EA).copy(alpha = 0.68f),
-    val accent: Color = Color(0xFFE9B872),
-    val accent2: Color = Color(0xFFF3D3A1),
-    val accentInk: Color = Color(0xFF1A1206),
+    val accent: Color = Color(0xFF4A6FE3), // 0.4.20 Lin 定：选中/主按钮改背景同款紫蓝，白字清晰
+    val accent2: Color = Color(0xFF8B7CF6),
+    val accentInk: Color = Color.White,
     val focus: Color = Color.White,
     val glass: Color = Color(0xFF1A202B).copy(alpha = 0.68f),
     /** 0.3.1：整页底色。开了背景图时是透明（露出 AppRoot 铺的背景图 + 暗罩），关了就是 bg。 */
@@ -31,7 +31,7 @@ data class ZxColors(
     /** 0.3.1：大图区（首页 / 详情剧照）左侧、底部渐暗用的色。开背景图时半透，关了就是 bg。 */
     val veil: Color = Color(0xFF11151D),
 ) {
-    /** .btn.primary 的香槟金渐变（上浅下深） */
+    /** 主按钮/选中态紫蓝渐变（上紫下蓝，配白字） */
     val accentGradient: Brush get() = Brush.verticalGradient(listOf(accent2, accent))
 }
 

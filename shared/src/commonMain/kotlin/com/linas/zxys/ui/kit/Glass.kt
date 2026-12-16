@@ -36,7 +36,7 @@ enum class GlassLevel(val fill: Float) {
 
 private val GlassTop = Color(0xFF2A303B)
 private val GlassBottom = Color(0xFF171C26)
-private val Amber = Color(0xFFE9B872)
+private val Amber = Color(0xFF7A7CF0) // 0.4.20：玻璃回光改紫蓝（原琥珀）
 
 /** 底色 + 高光 + 琥珀回光（不含描边）。 */
 fun Modifier.glassFill(level: GlassLevel = GlassLevel.Regular, alpha: Float = level.fill): Modifier {
