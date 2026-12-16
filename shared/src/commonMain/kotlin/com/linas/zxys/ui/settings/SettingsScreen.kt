@@ -98,34 +98,7 @@ fun SettingsScreen(standalone: Boolean) {
                 SettingRow("播放内核", why, com.linas.zxys.platform.backupPlayerName(), onClick = null)
             }
         }
-        // 0.4.17：parses 解析接口（旧版 12.52 同款）：默认五条开关 + 导入的列表可逐条删
-        Group("解析接口") {
-            var defaultsOn by remember { mutableStateOf(app.stores.loadParseDefaultsEnabled()) }
-            var imported by remember(app.importTick) { mutableStateOf(app.stores.loadParseApis()) }
-            SettingRow(
-                "默认解析线路",
-                "会员站链接（爱奇艺/腾讯/优酷/芒果）先过解析再播；关掉就只用导入配置里带的 parses",
-                if (defaultsOn) "已开" else "已关",
-            ) {
-                defaultsOn = !defaultsOn
-                app.stores.saveParseDefaultsEnabled(defaultsOn)
-            }
-            if (imported.isEmpty()) {
-                SettingRow("导入的解析接口", "还没有；导入带 parses 的接口配置后会出现在这里", "", onClick = null)
-            } else {
-                imported.forEach { api ->
-                    SettingRow(
-                        api.name.ifBlank { "解析接口" },
-                        "type ${api.type} · ${api.url}",
-                        "删除",
-                    ) {
-                        app.stores.removeParseApi(api.url)
-                        imported = app.stores.loadParseApis()
-                        app.toast("已删除解析接口：${api.name}")
-                    }
-                }
-            }
-        }
+        // 0.4.18：解析接口区藏起来不显示（Lin 定）；解析功能保留，默认线路照常工作
         Group("投屏与电视") {
             CastSettings()
         }
