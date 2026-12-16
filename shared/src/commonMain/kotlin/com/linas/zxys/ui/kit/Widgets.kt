@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.network.networkHeaders
 import com.linas.zxys.theme.ZxTheme
 
 /* ---------------- 图片 ---------------- */
