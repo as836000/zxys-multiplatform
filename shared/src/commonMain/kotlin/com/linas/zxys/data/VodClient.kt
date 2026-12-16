@@ -107,7 +107,7 @@ object VodClient {
             VodItem(
                 id = o.optString("vod_id"),
                 name = o.optString("vod_name"),
-                pic = o.optString("vod_pic"),
+                pic = picOf(o),
                 remarks = o.optString("vod_remarks"),
                 year = o.optString("vod_year"),
                 sourceName = sourceName,
@@ -116,6 +116,11 @@ object VodClient {
             )
         }.filterNot { isBlockedType(it.typeName) })
     }
+
+    /** 海报多字段依次备选（| 分隔，ZxImage 逐条试）：vod_pic / thumb / original / slide。 */
+    private fun picOf(o: JsonObject): String =
+        listOf("vod_pic", "vod_pic_thumb", "vod_pic_original", "vod_pic_slide")
+            .map { o.optString(it).trim() }.filter { it.isNotBlank() }.distinct().joinToString("|")
 
     /** 是不是 XML 采集站（xml.php；0.4.1 加 MacCMS 的 …/at/xml 写法——旧 WPF ConfigImporter 同款）。 */
     fun isXML(api: String): Boolean {
@@ -342,7 +347,7 @@ object VodClient {
             VodDetail(
                 id = o.optString("vod_id"),
                 name = o.optString("vod_name"),
-                pic = o.optString("vod_pic"),
+                pic = picOf(o),
                 year = o.optString("vod_year"),
                 area = o.optString("vod_area"),
                 actor = o.optString("vod_actor"),

@@ -57,11 +57,21 @@ fun ZxImage(
         var failed by remember(url) { mutableStateOf(url.isBlank()) }
         // 0.4.19：海报兜底链——老盒子 https 证书/TLS 或 webp 解不了时依次试 http、.jpg（魔盒列表海报全是文字占位）
         val candidates = remember(url) {
-            val out = linkedSetOf(url)
-            if (url.startsWith("https://")) out += "http://" + url.removePrefix("https://")
-            if (url.lowercase().substringBefore('?').endsWith(".webp")) {
-                out += url.replace(Regex("(?i)\\.webp(?=\\?|$)"), ".jpg")
-                if (url.startsWith("https://")) out += ("http://" + url.removePrefix("https://")).replace(Regex("(?i)\\.webp(?=\\?|$)"), ".jpg")
+            // 多字段备选（| 分隔）× 协议互换 × webp→jpg，哪条先出来用哪条
+            val out = linkedSetOf<String>()
+            for (base in url.split('|').map { it.trim() }.filter { it.isNotBlank() }) {
+                out += base
+                if (base.startsWith("https://")) out += "http://" + base.removePrefix("https://")
+                else if (base.startsWith("http://")) out += "https://" + base.removePrefix("http://")
+                if (base.lowercase().substringBefore('?').endsWith(".webp")) {
+                    out += base.replace(Regex("(?i)\\.webp(?=\\?|$)"), ".jpg")
+                    val swapped = when {
+                        base.startsWith("https://") -> "http://" + base.removePrefix("https://")
+                        base.startsWith("http://") -> "https://" + base.removePrefix("http://")
+                        else -> base
+                    }
+                    out += swapped.replace(Regex("(?i)\\.webp(?=\\?|$)"), ".jpg")
+                }
             }
             out.toList()
         }
@@ -80,8 +90,19 @@ fun ZxImage(
         if (painter != null) {
             Image(painter, null, Modifier.fillMaxSize(), alignment = alignment, contentScale = contentScale, alpha = alpha)
         } else if (override == null && url.isNotBlank()) {
+            val ctx = coil3.compose.LocalPlatformContext.current
+            val curUrl = candidates.getOrElse(candIdx) { url }
+            val req = remember(curUrl) {
+                coil3.request.ImageRequest.Builder(ctx).data(curUrl)
+                    .networkHeaders(
+                        coil3.network.NetworkHeaders.Builder()
+                            .set("User-Agent", com.linas.zxys.data.PlatformProfile.userAgent)
+                            .set("Referer", curUrl.substringBefore("://") + "://" + curUrl.substringAfter("://").substringBefore('/') + "/")
+                            .build()
+                    ).build()
+            }
             AsyncImage(
-                model = candidates.getOrElse(candIdx) { url },
+                model = req,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
