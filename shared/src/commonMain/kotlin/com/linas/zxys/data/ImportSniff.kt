@@ -85,17 +85,45 @@ object ImportSniff {
         val noSpace = s.filterNot { it == ' ' || it == '\t' }
         val schemeEnd = noSpace.indexOf("://")
         val looksUrl = (schemeEnd in 2..8) || HOST_LIKE.matches(noSpace.replace('。', '.'))
-        if (!looksUrl) return s
+        if (!looksUrl) {
+            // 没写协议又丢了冒号（8.137.121.6620241）：修得回来就补 http://
+            val repaired = repairGluedPort("http://" + noSpace, 7)
+            return if (repaired != "http://" + noSpace) repaired else s
+        }
         s = noSpace
         if (s.indexOf("://") !in 2..8) {
             val fixed = s.replace('。', '.')
             s = (if (IPV4.matches(fixed) || fixed.startsWith("localhost")) "http://" else "https://") + fixed
         }
         val se = s.indexOf("://") + 3
+        // 0.4.19：手机推送偶发丢冒号，IP 与端口粘连（8.137.121.6620241 = 8.137.121.66:20241）。
+        // 最后一段超过 255 且能拆出合法端口（末 5 位 / 末 4 位）时把冒号补回。
+        s = repairGluedPort(s, se)
         val rest = s.substring(se)
         val hostEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) rest.length else it }
         val scheme = s.substring(0, se).lowercase()
         return scheme + rest.substring(0, hostEnd).replace('。', '.').trimEnd('.') + rest.substring(hostEnd)
+    }
+
+    private fun repairGluedPort(s: String, se: Int): String {
+        val rest = s.substring(se)
+        val hostEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) rest.length else it }
+        val auth = rest.substring(0, hostEnd)
+        if (':' in auth || '@' in auth) return s
+        val parts = auth.split('.')
+        if (parts.size != 4 || parts.any { it.isEmpty() || !it.all { ch -> ch.isDigit() } }) return s
+        if (parts.take(3).any { it.toInt() > 255 }) return s
+        val last = parts[3]
+        if (last.length < 5 || last.toIntOrNull()?.let { it <= 255 } == true) return s
+        for (portLen in 5 downTo 4) {
+            if (last.length <= portLen) continue
+            val octet = last.dropLast(portLen)
+            val port = last.takeLast(portLen)
+            if (octet.toInt() <= 255 && port.toInt() in 1..65535 && !port.startsWith("0")) {
+                return s.substring(0, se) + parts.take(3).joinToString(".") + "." + octet + ":" + port + rest.substring(hostEnd)
+            }
+        }
+        return s
     }
 
     /** 补了协议的（用户没写 http(s)://）。 */
