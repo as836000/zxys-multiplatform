@@ -14,7 +14,6 @@ import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import platform.posix.AF_INET
 import platform.posix.INADDR_ANY
@@ -59,7 +58,7 @@ private fun sAddrToIpv4(v: UInt): String =
     "${(v and 0xffu).toInt()}.${((v shr 8) and 0xffu).toInt()}.${((v shr 16) and 0xffu).toInt()}.${((v shr 24) and 0xffu).toInt()}"
 
 @OptIn(ExperimentalForeignApi::class)
-suspend fun discoverSyncTvsIos(pairCode: String): List<SyncTvDevice> = withContext(Dispatchers.IO) {
+suspend fun discoverSyncTvsIos(pairCode: String): List<SyncTvDevice> = withContext(com.linas.zxys.data.ioDispatcher) {
     val codeId = syncPairCodeId(pairCode)
     val ownIps = localIpv4s().toSet()
     val found = LinkedHashMap<String, SyncTvDevice>()
