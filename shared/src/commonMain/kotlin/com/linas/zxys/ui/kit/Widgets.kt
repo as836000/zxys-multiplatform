@@ -55,6 +55,17 @@ fun ZxImage(
     Box(modifier) {
         val painter = if (url.isNotBlank()) override?.invoke(url) else null
         var failed by remember(url) { mutableStateOf(url.isBlank()) }
+        // 0.4.19：海报兜底链——老盒子 https 证书/TLS 或 webp 解不了时依次试 http、.jpg（魔盒列表海报全是文字占位）
+        val candidates = remember(url) {
+            val out = linkedSetOf(url)
+            if (url.startsWith("https://")) out += "http://" + url.removePrefix("https://")
+            if (url.lowercase().substringBefore('?').endsWith(".webp")) {
+                out += url.replace(Regex("(?i)\\.webp(?=\\?|$)"), ".jpg")
+                if (url.startsWith("https://")) out += ("http://" + url.removePrefix("https://")).replace(Regex("(?i)\\.webp(?=\\?|$)"), ".jpg")
+            }
+            out.toList()
+        }
+        var candIdx by remember(url) { mutableStateOf(0) }
         if (failed || (override != null && painter == null)) {
             Box(
                 Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF2A2418), Color(0xFF111217)))),
@@ -70,7 +81,7 @@ fun ZxImage(
             Image(painter, null, Modifier.fillMaxSize(), alignment = alignment, contentScale = contentScale, alpha = alpha)
         } else if (override == null && url.isNotBlank()) {
             AsyncImage(
-                model = url,
+                model = candidates.getOrElse(candIdx) { url },
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
@@ -78,7 +89,7 @@ fun ZxImage(
                 alpha = alpha,
                 // 0.4.4：高质量缩放（桌面 Skia 默认双线性，大图缩小 / 小图放大都发虚）
                 filterQuality = PerfFlags.imageQuality,
-                onError = { failed = true },
+                onError = { if (candIdx < candidates.lastIndex) candIdx++ else failed = true },
                 onSuccess = { failed = false },
             )
         }
