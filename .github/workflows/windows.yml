@@ -57,6 +57,23 @@ jobs:
           dir desktopApp\resources\windows\zxnative
           dumpbin /exports desktopApp\resources\windows\zxnative\zxnative.dll | findstr zx_
 
+
+      - name: 带上嵌入式 Python（py 爬虫源本机跑，不依赖用户装 Python；官方 embeddable + requests 依赖）
+        shell: bash
+        run: |
+          set -e
+          PY_VER=3.11.9
+          curl -fL --retry 3 --retry-all-errors -o python-embed.zip "https://www.python.org/ftp/python/$PY_VER/python-$PY_VER-embed-amd64.zip"
+          mkdir -p desktopApp/resources/windows/python
+          7z x -y -odesktopApp/resources/windows/python python-embed.zip > /dev/null
+          # embeddable 默认不带 site-packages：打开 ._pth 里的 import site，再把 requests 及其依赖轮子解进去
+          sed -i 's/^#import site/import site/' desktopApp/resources/windows/python/python311._pth
+          mkdir -p desktopApp/resources/windows/python/Lib/site-packages wheels
+          python -m pip download requests -d wheels --only-binary=:all: --platform win_amd64 --python-version 311 --implementation cp --abi cp311
+          for w in wheels/*.whl; do 7z x -y -odesktopApp/resources/windows/python/Lib/site-packages "$w" > /dev/null; done
+          desktopApp/resources/windows/python/python.exe -c "import requests, ssl; print('python embed ok', requests.__version__)"
+          ls desktopApp/resources/windows/python | head
+
       - name: createDistributable（ZXYS.exe + runtime + app）
         shell: bash
         run: ./gradlew :desktopApp:createReleaseDistributable --no-daemon --console=plain
@@ -66,7 +83,7 @@ jobs:
         run: |
           $app = "desktopApp/build/compose/binaries/main-release/app/ZXYS"
           Get-ChildItem $app | Format-Table Name, Length
-          foreach ($f in @("ZXYS.exe", "runtime/lib/modules", "runtime/bin/server/jvm.dll", "app/ZXYS.cfg", "app/resources/vlc/libvlc.dll", "app/resources/vlc/plugins/video_output/libvmem_plugin.dll")) {
+          foreach ($f in @("ZXYS.exe", "runtime/lib/modules", "runtime/bin/server/jvm.dll", "app/ZXYS.cfg", "app/resources/vlc/libvlc.dll", "app/resources/vlc/plugins/video_output/libvmem_plugin.dll", "app/resources/python/python.exe", "app/resources/py/runner.py", "app/resources/py/spider_host.py")) {
             if (-not (Test-Path "$app/$f")) { Write-Error "缺 $f"; exit 1 } else { Write-Host "ok $f" }
           }
           # 0.4.6：音频链路必须在（音频输出 mmdevice/directsound、解码 avcodec、TS/HLS 解复用、采样格式转换）

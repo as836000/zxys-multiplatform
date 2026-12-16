@@ -14,8 +14,11 @@ object PlatformProfile {
 
     val isAndroid: Boolean get() = flavor == Flavor.Android
 
-    /** jar / py / js 爬虫源只有安卓能跑；其他端（旧 iOS 不跑、旧 WPF 导入时就跳过）一律不显示、不导入。 */
+    /** jar 爬虫源只有安卓能跑（Guard .so 只有 ARM）；其他端不显示、不导入。 */
     val showsEngineSources: Boolean get() = flavor == Flavor.Android
+
+    /** py 爬虫源：安卓 Chaquopy、Windows 随包嵌入式 Python、Mac 系统 python3 都能跑；iOS 不显示。 */
+    val showsPySources: Boolean get() = flavor != Flavor.Apple || !platformIsIos()
 
     /** 默认 UA（请求采集接口 / 配置 / 台单）。 */
     val userAgent: String
@@ -58,9 +61,11 @@ expect fun defaultFlavor(): Flavor
 /** 是不是 iOS（macOS 桌面也是 Apple 风格，但 UA 用 Mac 那条）。 */
 expect fun platformIsIos(): Boolean
 
-/** 本端可见的点播源：非安卓去掉 jar/py/js 爬虫源。 */
-fun List<VodSource>.forThisPlatform(): List<VodSource> =
-    if (PlatformProfile.showsEngineSources) this else filterNot { it.isEngineKind }
+/** 本端可见的点播源：jar 源非安卓去掉；py 源 iOS 去掉、桌面保留（本机能跑）。 */
+fun List<VodSource>.forThisPlatform(): List<VodSource> = filterNot {
+    (it.kind == "jar" && !PlatformProfile.showsEngineSources) ||
+        (it.kind == "spider" && !PlatformProfile.showsPySources)
+}
 
 /** 0.4.2：给用户看的端名（提示文案用）。 */
 fun platformSideName(): String = when (PlatformProfile.flavor) {

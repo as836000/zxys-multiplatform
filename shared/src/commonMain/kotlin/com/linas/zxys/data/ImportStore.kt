@@ -290,7 +290,7 @@ object ImportStore {
             if (u.startsWith("{") || u.startsWith("[")) return importJson(stores, u, text)
             if (u.startsWith("http") && u != text) return importSourceTextOnIo(stores, u)
         }
-        if (!PlatformProfile.showsEngineSources && text.contains("def homeContent(") && text.contains("def playerContent(")) {
+        if (!PlatformProfile.showsPySources && text.contains("def homeContent(") && text.contains("def playerContent(")) {
             return ImportOutcome.Fail("没认出可导入的源（支持点播配置 JSON、采集接口、直播订阅）")
         }
         if (text.contains("def homeContent(") && text.contains("def playerContent(")) {
@@ -402,7 +402,7 @@ object ImportStore {
                 // 换出来的写法只认真配置，不拿它的报错顶替原地址
                 if (!isOriginal && parseJsonOrNull(body) == null) null else importJson(stores, body, text, baseUrl = text)
             }
-            !PlatformProfile.showsEngineSources && (text.substringBefore("?").lowercase().endsWith(".py") || kind == ImportSniff.Kind.PyScript) ->
+            !PlatformProfile.showsPySources && (text.substringBefore("?").lowercase().endsWith(".py") || kind == ImportSniff.Kind.PyScript) ->
                 ImportOutcome.Fail("没认出可导入的源（支持点播配置 JSON、采集接口、直播订阅）")
             text.substringBefore("?").lowercase().endsWith(".py") || kind == ImportSniff.Kind.PyScript -> {
                 val name = spiderNameOf(text)

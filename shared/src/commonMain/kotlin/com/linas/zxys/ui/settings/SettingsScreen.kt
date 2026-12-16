@@ -121,7 +121,12 @@ fun SettingsScreen(standalone: Boolean) {
             InfoLine("平台", platformName())
             InfoLine("播放内核", if (com.linas.zxys.platform.NativePlayers.factory != null) "系统原生（${com.linas.zxys.platform.nativePlayerName()}）+ 备用（${com.linas.zxys.platform.backupPlayerName()}）" else com.linas.zxys.platform.backupPlayerName())
             // 0.4.2：非安卓端 jar/py 一律隐藏（不提）
-            if (com.linas.zxys.data.PlatformProfile.showsEngineSources) InfoLine("jar / py 源", if (app.repo.spider.supportsJar) "本机可用" else app.repo.spider.unavailableReason)
+            if (com.linas.zxys.data.PlatformProfile.showsEngineSources || com.linas.zxys.data.PlatformProfile.showsPySources)
+                InfoLine("jar / py 源", when {
+                    app.repo.spider.supportsJar && app.repo.spider.supportsPy -> "本机可用"
+                    app.repo.spider.supportsPy -> "py 本机可用，jar 借电视"
+                    else -> app.repo.spider.unavailableReason
+                })
             InfoLine("说明", "纯外壳：不带内置源、不登录，源和订阅只存本机")
         }
     }
