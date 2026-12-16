@@ -13,6 +13,7 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.toKString
+import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import platform.posix.AF_INET
@@ -92,11 +93,11 @@ suspend fun discoverSyncTvsIos(pairCode: String): List<SyncTvDevice> = withConte
                 val p = ip.split('.')
                 if (p.size == 4) targets += "${p[0]}.${p[1]}.${p[2]}.255"
             }
-            val deadlineMs = platform.Foundation.NSDate().timeIntervalSince1970 * 1000 + 3_500
-            var nextQueryAt = 0.0
+            val started = kotlin.time.TimeSource.Monotonic.markNow()
+            var nextQueryAt = 0L
             val recvBuf = allocArray<ByteVar>(512)
-            while (platform.Foundation.NSDate().timeIntervalSince1970 * 1000 < deadlineMs) {
-                val nowMs = platform.Foundation.NSDate().timeIntervalSince1970 * 1000
+            while (started.elapsedNow().inWholeMilliseconds < 3_500) {
+                val nowMs = started.elapsedNow().inWholeMilliseconds
                 if (nowMs >= nextQueryAt) {
                     nextQueryAt = nowMs + 700
                     for (t in targets.distinct()) {
