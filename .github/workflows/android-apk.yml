@@ -28,18 +28,19 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :androidApp:assembleRelease -PzxysAbi=armeabi-v7a --no-daemon --console=plain
-          cp androidApp/build/outputs/apk/release/*.apk zxys-next-0.4.17-a7.apk
+          VER=$(grep -o 'versionName = "[^"]*"' androidApp/build.gradle.kts | cut -d'"' -f2)
+          cp androidApp/build/outputs/apk/release/*.apk zxys-next-$VER-a7.apk
           ./gradlew :androidApp:assembleRelease -PzxysAbi=arm64-v8a --no-daemon --console=plain
-          cp androidApp/build/outputs/apk/release/*.apk zxys-next-0.4.17-a8.apk
+          cp androidApp/build/outputs/apk/release/*.apk zxys-next-$VER-a8.apk
           ls -la zxys-next-*.apk
       - name: Upload to Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="android-build-${{ github.run_number }}"
-          gh release create "$TAG" zxys-next-0.4.17-a7.apk zxys-next-0.4.17-a8.apk \
-            --title "安卓构建 $TAG" --notes "0.4.17 parses 解析接口接入；a7=armeabi-v7a，a8=arm64-v8a" \
-            || gh release upload "$TAG" zxys-next-0.4.17-a7.apk zxys-next-0.4.17-a8.apk --clobber
+          gh release create "$TAG" zxys-next-*-a7.apk zxys-next-*-a8.apk \
+            --title "安卓构建 $TAG" --notes "a7=armeabi-v7a，a8=arm64-v8a" \
+            || gh release upload "$TAG" zxys-next-*-a7.apk zxys-next-*-a8.apk --clobber
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
