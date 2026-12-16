@@ -273,27 +273,31 @@ object VodClient {
             if (typeId.isNotEmpty() && !PlatformProfile.isAndroid) p["t"] = urlEncode(typeId)
             p["pg"] = page.toString()
             return Http.getTextResult(buildApiUrl(api, p), PlatformProfile.cmsTimeoutMs)
-                .fold(onSuccess = { parseXmlBrowse(it, sourceName, page, sourceId) }, onFailure = { Result.failure(it) })
+                .fold(onSuccess = { parseXmlBrowse(it, sourceName, page, sourceId).withAbsPics(api) }, onFailure = { Result.failure(it) })
         }
         val params = linkedMapOf("ac" to "videolist")
         if (typeId.isNotEmpty()) params["t"] = urlEncode(typeId)
         params["pg"] = page.toString()
         return Http.getTextResult(buildApiUrl(api, params), PlatformProfile.cmsTimeoutMs).fold(
-            onSuccess = { parseList(it, sourceName, sourceId) },
+            onSuccess = { parseList(it, sourceName, sourceId).withAbsPics(api) },
             onFailure = { Result.failure(it) }
         )
     }
+
+    /** 0.4.20：站内相对海报地址（/upload/…）按接口站点补全（PosterUrl.absolutize）。 */
+    private fun Result<List<VodItem>>.withAbsPics(api: String): Result<List<VodItem>> =
+        map { list -> list.map { if (it.pic.isBlank()) it else it.copy(pic = PosterUrl.absolutize(it.pic, api)) } }
 
     suspend fun search(api: String, sourceName: String, wd: String, sourceId: String = "", xml: Boolean = isXML(api)): Result<List<VodItem>> {
         val url = buildApiUrl(api, mapOf("ac" to "videolist", "wd" to urlEncode(wd)))
         if (xml) {
             return Http.getTextResult(url, PlatformProfile.cmsTimeoutMs).fold(
-                onSuccess = { xml -> parseXML(xml).map { (videos, _) -> videos.map { it.toItem(sourceName, sourceId) } } },
+                onSuccess = { xml -> parseXML(xml).map { (videos, _) -> videos.map { it.toItem(sourceName, sourceId) } }.withAbsPics(api) },
                 onFailure = { Result.failure(it) }
             )
         }
         return Http.getTextResult(url, PlatformProfile.cmsTimeoutMs).fold(
-            onSuccess = { parseList(it, sourceName, sourceId) },
+            onSuccess = { parseList(it, sourceName, sourceId).withAbsPics(api) },
             onFailure = { Result.failure(it) }
         )
     }
@@ -325,7 +329,7 @@ object VodClient {
     suspend fun detail(api: String, id: String, xml: Boolean = isXML(api)): Result<VodDetail> {
         val url = buildApiUrl(api, mapOf("ac" to "detail", "ids" to urlEncode(id)))
         return Http.getTextResult(url, PlatformProfile.cmsTimeoutMs).fold(
-            onSuccess = { if (xml) parseXmlDetail(it) else parseDetailListJson(it) },
+            onSuccess = { (if (xml) parseXmlDetail(it) else parseDetailListJson(it)).map { d -> if (d.pic.isBlank()) d else d.copy(pic = PosterUrl.absolutize(d.pic, api)) } },
             onFailure = { Result.failure(it) }
         )
     }

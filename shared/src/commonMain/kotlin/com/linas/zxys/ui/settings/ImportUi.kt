@@ -111,6 +111,8 @@ suspend fun importAndRefresh(app: AppModel, raw: String, mode: ImportMode? = nul
             app.vod.refreshSources()
             if (r is ImportOutcome.LiveOk || r.ok) app.liveState().reload()
             app.vod.ensureStarted()
+            // 0.4.20：导进了点播源 → 自动把第一个能出海报的源定为首页源（手动选过的不动）
+            if (r.ok && r !is ImportOutcome.LiveOk) app.vod.autoPickHomeSource()
             app.importTick++
         } catch (e: Throwable) {
             app.toast("导入后刷新出错：" + (e.message ?: ""))

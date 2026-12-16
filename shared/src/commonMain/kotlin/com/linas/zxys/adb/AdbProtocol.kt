@@ -85,6 +85,72 @@ object AdbText {
         return "input text '$esc'"
     }
 
+    /**
+     * 0.4.20：发到电视的文字 / 链接。以前整串一条 `input text`，链接常常到电视上缺一截或干脆没有：
+     *  - 安卓 `input text` 逐字按虚拟键盘的键码注入，键盘上没有的字（中文、全角符号、emoji）一个都打不出——
+     *    整条命令报 Exception 退出，**一个字都不落**（而界面照样提示「已发送」）。
+     *  - 粘贴来的链接常带换行 / 制表符：换行注入成回车键，输入框当场提交，后半截丢掉。
+     *  - 长串一口气注入，老盒子（安卓 5/6、YunOS）的输入法来不及收，会吞字（越长越容易丢后半截）。
+     * 现在：去掉首尾空白、换行 / 制表符；像链接的（xxx://… 或 www.…）把空格、中文等非 ASCII 按 UTF-8 百分号编码
+     *（浏览器 / 播放器都认，链接本身不变）；再按 [chunk] 个字一段，用 `;` 串成一条 shell 命令依次注入（一次 ADB 往返）。
+     * & ? # = ; | 等符号都在单引号里，电视上的 shell 不会解释。
+     */
+    fun sendTextCommand(text: String, chunk: Int = 24): String {
+        val t = normalizeForTv(text)
+        if (t.isEmpty()) return ""
+        return chunked(t, chunk).joinToString(";") { inputTextCommand(it) }
+    }
+
+    /** 像不像链接：有 scheme://，或 www. 开头。 */
+    fun looksLikeLink(text: String): Boolean {
+        val t = text.trim()
+        return Regex("^[A-Za-z][A-Za-z0-9+.-]*://\\S").containsMatchIn(t) || t.startsWith("www.", ignoreCase = true)
+    }
+
+    internal fun normalizeForTv(text: String): String {
+        val t = text.trim()
+        return if (looksLikeLink(t)) {
+            // 链接里本不该有空白：换行 / 制表符直接去掉；中间的空格、中文按百分号编码
+            val noCtl = t.filter { it != '\r' && it != '\n' && it != '\t' }
+            val sb = StringBuilder()
+            for (ch in noCtl) {
+                if (ch.code in 0x21..0x7E) sb.append(ch)
+                else for (b in ch.toString().encodeToByteArray()) {
+                    val v = b.toInt() and 0xFF
+                    sb.append('%').append("0123456789ABCDEF"[v shr 4]).append("0123456789ABCDEF"[v and 15])
+                }
+            }
+            sb.toString()
+        } else t.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+    }
+
+    /** 切段：不把 %XX 拆开、不在 "%s" 中间断（input text 只在同一段里把 %s 当空格）。 */
+    internal fun chunked(t: String, size: Int): List<String> {
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < t.length) {
+            var end = minOf(i + size, t.length)
+            // 段尾落在 %X / % 上就往前退到 % 之前（%XX 三个字符一起走）
+            val pct = t.lastIndexOf('%', end - 1)
+            if (pct >= i && pct > end - 3 && end < t.length && pct > i) end = pct
+            out += t.substring(i, end)
+            i = end
+        }
+        return out
+    }
+
+    /** 电视上 input 报错（键盘打不出某个字、命令不存在）时的输出 → 给用户的原因；没报错回 null。 */
+    fun inputError(out: String): String? {
+        val o = out.trim()
+        if (o.isEmpty()) return null
+        return when {
+            o.contains("Exception", true) || o.contains("Error", true) ->
+                "电视没收下（电视输入法打不出其中的字，如中文 / 全角符号）"
+            o.contains("not found", true) || o.contains("inaccessible", true) -> "电视上没有 input 命令"
+            else -> null
+        }
+    }
+
     /** CNXN 横幅里的型号：device::ro.product.name=x;ro.product.model=y;… */
     fun modelOf(banner: String): String =
         banner.split(';').firstOrNull { it.contains("ro.product.model=") }?.substringAfter("ro.product.model=")?.trim() ?: ""

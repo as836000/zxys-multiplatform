@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.network.httpHeaders
 import com.linas.zxys.theme.ZxTheme
 
 /* ---------------- 图片 ---------------- */
@@ -54,27 +55,11 @@ fun ZxImage(
     val override = LocalImageOverride.current
     Box(modifier) {
         val painter = if (url.isNotBlank()) override?.invoke(url) else null
-        var failed by remember(url) { mutableStateOf(url.isBlank()) }
         // 0.4.19：海报兜底链——老盒子 https 证书/TLS 或 webp 解不了时依次试 http、.jpg（魔盒列表海报全是文字占位）
-        val candidates = remember(url) {
-            // 多字段备选（| 分隔）× 协议互换 × webp→jpg，哪条先出来用哪条
-            val out = linkedSetOf<String>()
-            for (base in url.split('|').map { it.trim() }.filter { it.isNotBlank() }) {
-                out += base
-                if (base.startsWith("https://")) out += "http://" + base.removePrefix("https://")
-                else if (base.startsWith("http://")) out += "https://" + base.removePrefix("http://")
-                if (base.lowercase().substringBefore('?').endsWith(".webp")) {
-                    out += base.replace(Regex("(?i)\\.webp(?=\\?|$)"), ".jpg")
-                    val swapped = when {
-                        base.startsWith("https://") -> "http://" + base.removePrefix("https://")
-                        base.startsWith("http://") -> "https://" + base.removePrefix("http://")
-                        else -> base
-                    }
-                    out += swapped.replace(Regex("(?i)\\.webp(?=\\?|$)"), ".jpg")
-                }
-            }
-            out.toList()
-        }
+        // 多字段备选（| 分隔）× 协议互换 × webp→jpg，哪条先出来用哪条。
+        // 0.4.20：挪到 PosterUrl.candidates——另外整理 //、mac:、空格中文，拆出「地址@Referer=…」里的请求头。
+        val candidates = remember(url) { com.linas.zxys.data.PosterUrl.candidates(url) }
+        var failed by remember(url) { mutableStateOf(candidates.isEmpty()) }
         var candIdx by remember(url) { mutableStateOf(0) }
         if (failed || (override != null && painter == null)) {
             Box(
@@ -90,8 +75,11 @@ fun ZxImage(
         if (painter != null) {
             Image(painter, null, Modifier.fillMaxSize(), alignment = alignment, contentScale = contentScale, alpha = alpha)
         } else if (override == null && url.isNotBlank()) {
-            AsyncImage(
-                model = candidates.getOrElse(candIdx) { url },
+            val ctx = coil3.compose.LocalPlatformContext.current
+            val cand = candidates.getOrNull(candIdx)
+            val model = remember(cand) { cand?.let { posterRequest(ctx, it) } }
+            if (model != null) AsyncImage(
+                model = model,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
@@ -104,6 +92,18 @@ fun ZxImage(
             )
         }
     }
+}
+
+/** 0.4.20：一条海报候选 → Coil 请求（片源给了 Referer / UA 等就带上；默认 UA 由 Http.imageClient 补）。 */
+internal fun posterRequest(ctx: coil3.PlatformContext, c: com.linas.zxys.data.PosterUrl.Candidate, original: Boolean = false): coil3.request.ImageRequest {
+    val b = coil3.request.ImageRequest.Builder(ctx).data(c.url)
+    if (original) b.size(coil3.size.Size.ORIGINAL)
+    if (c.headers.isNotEmpty()) {
+        val h = coil3.network.NetworkHeaders.Builder()
+        c.headers.forEach { (k, v) -> h.set(k, v) }
+        b.httpHeaders(h.build())
+    }
+    return b.build()
 }
 
 /**
@@ -125,14 +125,19 @@ fun HeroImage(
     maxUpscale: Float = 1.5f,
 ) {
     val override = LocalImageOverride.current
-    if (LocalZxLayout.current.isTvDevice || url.isBlank() || (override != null && override(url) != null)) {
+    val cands = remember(url) { com.linas.zxys.data.PosterUrl.candidates(url) }
+    if (LocalZxLayout.current.isTvDevice || cands.isEmpty() || (override != null && override(url) != null)) {
         ZxImage(url, modifier.fadeEdges(fadeEnabled, left = fadeLeft, bottom = fadeBottom), alignment = alignment, alpha = alpha)
         return
     }
     val ctx = coil3.compose.LocalPlatformContext.current
-    val req = remember(url) { coil3.request.ImageRequest.Builder(ctx).data(url).size(coil3.size.Size.ORIGINAL).build() }
+    // 0.4.20：| 连的多条地址以前整串交给 Coil（必然失败，大图空白）；现在和 ZxImage 一样逐条试
+    var idx by remember(url) { mutableStateOf(0) }
+    val cand = cands[idx.coerceIn(0, cands.lastIndex)]
+    val req = remember(cand) { posterRequest(ctx, cand, original = true) }
     val painter = coil3.compose.rememberAsyncImagePainter(req, filterQuality = PerfFlags.imageQuality)
     val st by painter.state.collectAsState()
+    if (st is coil3.compose.AsyncImagePainter.State.Error && idx < cands.lastIndex) androidx.compose.runtime.LaunchedEffect(st) { idx++ }
     BoxWithConstraints(modifier) {
         val ok = st as? coil3.compose.AsyncImagePainter.State.Success ?: return@BoxWithConstraints
         val iw = ok.painter.intrinsicSize.width

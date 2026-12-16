@@ -35,7 +35,7 @@ import com.linas.zxys.ui.settings.SettingsScreen
 fun App(isTv: Boolean = false) {
     setSingletonImageLoaderFactory { ctx ->
         ImageLoader.Builder(ctx)
-            .components { add(KtorNetworkFetcherFactory()) }
+            .components { add(KtorNetworkFetcherFactory(httpClient = { com.linas.zxys.data.Http.imageClient })) } // 0.4.20：海报走和片源同一套网络（TlsTrust / 默认 UA）
             .crossfade(true)
             .build()
     }

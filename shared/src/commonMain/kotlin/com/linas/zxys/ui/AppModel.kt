@@ -376,11 +376,13 @@ class VodModel(private val app: AppModel) {
         }
     }
 
-    fun selectSource(src: VodSource) {
+    /** manual = 用户点的（源条 / 🏠 首页源）；0.4.20 自动选首页源时传 false，不记成手动。 */
+    fun selectSource(src: VodSource, manual: Boolean = true) {
         if (!app.repo.isRunnable(src)) {
-            app.toast("${src.name}：${app.repo.spider.unavailableReason}")
+            if (manual) app.toast("${src.name}：${app.repo.spider.unavailableReason}")
             return
         }
+        if (manual) try { app.stores.saveManualHomeVod(src.id) } catch (_: Throwable) { }
         current = src
         type = ""
         app.stores.saveLastVod(src.id, "")
@@ -459,6 +461,38 @@ class VodModel(private val app: AppModel) {
             loadHome()
         }
     }
+
+    private var autoPickJob: Job? = null
+
+    /**
+     * 0.4.20：导入后自动定首页源——按源列表顺序找第一个首页真能出海报的源（HomeSourcePicker）。
+     * 用户手动选过首页源（且那个源还在）就不动；找不到就保持现在的。
+     */
+    fun autoPickHomeSource() {
+        if (manualHomeId().let { m -> m.isNotEmpty() && sources.any { it.id == m } }) return
+        val list = sources.filter { it.enabled && app.repo.isRunnable(it) }
+        if (list.isEmpty()) return
+        autoPickJob?.cancel()
+        autoPickJob = app.scope.launch {
+            val picked = com.linas.zxys.data.HomeSourcePicker.pick(list) { s ->
+                val items = app.repo.browse(s, "", 1).getOrNull().orEmpty()
+                com.linas.zxys.data.HomeSourcePicker.sourceHasPosters(items)
+            } ?: return@launch
+            // 探测期间用户自己选了源 → 以用户为准
+            if (manualHomeId().let { m -> m.isNotEmpty() && sources.any { it.id == m } }) return@launch
+            try { app.stores.saveManualHomeVod("") } catch (_: Throwable) { } // 记下「当前是自动选的」
+            if (picked.id != current?.id) {
+                val fresh = sources.firstOrNull { it.id == picked.id } ?: return@launch
+                selectSource(fresh, manual = false)
+                app.toast("首页源已自动定为「${fresh.name}」（第一个能出海报的源）")
+            }
+        }
+    }
+
+    /** 用户手动定的首页源 id（"" = 没有）。0.4.20 以前没记，按 last_vod.json（旧版只在用户点源 / 点分类时写）。 */
+    private fun manualHomeId(): String = try {
+        app.stores.loadManualHomeVod() ?: app.stores.loadLastVod().first
+    } catch (e: CancellationException) { throw e } catch (_: Throwable) { "" }
 
     fun loadHome() {
         val src = current ?: return

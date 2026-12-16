@@ -525,7 +525,14 @@ class AdbConnection private constructor(
     suspend fun launch(pkg: String) { shell("monkey -p $pkg -c android.intent.category.LAUNCHER 1", 15_000) }
     suspend fun uninstall(pkg: String): String = shell("pm uninstall $pkg", 60_000).trim()
     suspend fun keyevent(code: Int) { shell("input keyevent $code", 10_000) }
-    suspend fun text(t: String) { shell(AdbText.inputTextCommand(t), 10_000) }
+    /** 0.4.20：整理 + 分段注入（AdbText.sendTextCommand）；电视上 input 报错就抛出原因，不再照样提示「已发送」。 */
+    suspend fun text(t: String) {
+        val cmd = AdbText.sendTextCommand(t)
+        if (cmd.isEmpty()) return
+        val parts = cmd.split(";input text ").size
+        val out = shell(cmd, 10_000L + parts * 4_000L)
+        AdbText.inputError(out)?.let { throw AdbException(it) }
+    }
     suspend fun reboot() { runCatching { open("reboot:").close() }.onFailure { shell("reboot", 5000) } }
 
     /** 0.4.8：电视系统版本 / CPU / 已装的壳版本。 */

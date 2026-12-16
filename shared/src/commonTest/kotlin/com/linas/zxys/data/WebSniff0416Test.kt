@@ -1,6 +1,5 @@
 package com.linas.zxys.data
 
-import com.linas.zxys.platform.AppInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -55,10 +54,5 @@ class WebSniff0416Test {
     fun sniffTimeoutIsFix16Value() {
         assertEquals(15_000L, PlayerConfig.sniffTimeoutMs)
     }
-
-    @Test
-    fun versionIs0416() {
-        assertEquals("0.4.16", AppInfo.VERSION_NAME)
-        assertEquals(29, AppInfo.VERSION_CODE)
-    }
+    // 0.4.20：版本号断言挪到 Release0420Test（每版只留一处）
 }

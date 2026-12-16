@@ -50,6 +50,7 @@ sardine-android = { module = "com.github.thegrizzlylabs:Sardine-Android", versio
 
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-network-ktor3 = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
+coil-network-core = { module = "io.coil-kt.coil3:coil-network-core", version.ref = "coil" }
 vlcj = { module = "uk.co.caprica:vlcj", version.ref = "vlcj" }
 bignum = { module = "com.ionspin.kotlin:bignum", version = "0.3.10" }
 jmdns = { module = "org.jmdns:jmdns", version = "3.5.12" }

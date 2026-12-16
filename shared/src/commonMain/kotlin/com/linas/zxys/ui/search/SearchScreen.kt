@@ -163,8 +163,10 @@ fun SearchScreen(route: Route.Search) {
         val remote = try { VodClient.suggestTitles(query).titles } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
         suggestions = SearchFilter.mergeSuggestions(local, remote)
     }
+    // 0.4.20：点片子跳过来的搜索（首页推荐 / 收藏 / 详情没这部 → 按片名搜）：结果页不显示顶部搜索栏，返回直接回上一页
+    val fromFilm = route.prefill.isNotBlank() && searched && query == route.prefill
     // 12.23：结果页按返回先回输入
-    ZxBackHandler(enabled = searched) { stopSearch(); searched = false }
+    ZxBackHandler(enabled = searched && !fromFilm) { stopSearch(); searched = false }
     DisposableEffect(Unit) { onDispose { job?.cancel() } }
 
     val openItem: (AggResult, VodItem) -> Unit = { agg, item ->
@@ -179,8 +181,12 @@ fun SearchScreen(route: Route.Search) {
             .then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
             .padding(top = if (tv) 44.dp else 4.dp)
     ) {
-        // ---- 顶栏：返回 + 搜索框 ----
-        Row(Modifier.fillMaxWidth().padding(horizontal = if (tv) 96.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        // ---- 顶栏：返回 + 搜索框（0.4.20：点片子跳来的结果页不显示；触屏端只留返回圆钮，iPhone 没有返回键） ----
+        if (fromFilm) {
+            if (!layout.isTvDevice) Row(Modifier.fillMaxWidth().padding(horizontal = if (tv) 96.dp else 14.dp)) {
+                IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() })
+            }
+        } else Row(Modifier.fillMaxWidth().padding(horizontal = if (tv) 96.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
             IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() })
             Spacer(Modifier.width(if (tv) 24.dp else 10.dp))
             SearchField(query, editable = !keypad, tv = tv, modifier = Modifier.weight(1f), autoFocus = !keypad && route.prefill.isBlank(),
@@ -193,7 +199,7 @@ fun SearchScreen(route: Route.Search) {
             }
         }
         if (hint.isNotBlank() && !searched) Text(hint, color = c.accent, fontSize = if (tv) 17.sp else 13.sp, modifier = Modifier.padding(horizontal = if (tv) 96.dp else 18.dp, vertical = 10.dp))
-        Spacer(Modifier.height(if (tv) 24.dp else 8.dp))
+        Spacer(Modifier.height(if (fromFilm) (if (tv) 8.dp else 4.dp) else if (tv) 24.dp else 8.dp))
 
         if (!searched) {
             if (keypad) {

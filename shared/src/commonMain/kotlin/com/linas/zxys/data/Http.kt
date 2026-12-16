@@ -68,6 +68,28 @@ object Http {
 
     private fun current(): HttpClient = clientOverride ?: client
 
+    /**
+     * 0.4.20：海报 / 图片专用客户端（Coil 的 KtorNetworkFetcherFactory 用它）。以前 Coil 自己建一个光秃秃的 HttpClient：
+     * 不带 TlsTrust（安卓 5 盒子缺新根证书，https 海报握手失败）、不放行 https→http 跳转、不带 UA（部分图床拒 okhttp/ktor UA），
+     * 首页海报就是一片文字占位。现在和片源接口同一套（安卓 TlsTrust、桌面照旧 WPF 共享客户端放行、默认 UA 按端走旧版——
+     * 旧 WPF Img 也是用共享 Http 客户端下海报），图片请求自己带了 UA / Referer（@User-Agent= 等）就用它的。
+     */
+    val imageClient: HttpClient by lazy {
+        (clientOverride ?: client).config {
+            install(HttpTimeout) {
+                connectTimeoutMillis = 15_000
+                socketTimeoutMillis = 20_000
+                requestTimeoutMillis = 40_000
+            }
+            install(io.ktor.client.plugins.api.createClientPlugin("ZxImageUa") {
+                onRequest { req, _ ->
+                    if (req.headers[HttpHeaders.UserAgent] == null) req.headers.append(HttpHeaders.UserAgent, UA)
+                    if (req.headers[HttpHeaders.Accept] == null) req.headers.append(HttpHeaders.Accept, "image/*,*/*;q=0.8")
+                }
+            })
+        }
+    }
+
     data class RawResponse(val code: Int, val bytes: ByteArray, val contentType: String?, val finalUrl: String)
 
     /**

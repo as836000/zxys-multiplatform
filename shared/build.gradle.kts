@@ -49,6 +49,8 @@ kotlin {
             implementation(compose.components.resources)
             implementation(libs.coil.compose)
             implementation(libs.coil.network.ktor3)
+            // 0.4.20：海报请求带片源给的 Referer / UA（ImageRequest.httpHeaders）
+            implementation(libs.coil.network.core)
             implementation(libs.kotlinx.coroutines.core)
             // 2a 数据层：org.json→kotlinx.serialization，HttpURLConnection→Ktor，文件→okio
             api(libs.kotlinx.serialization.json)
