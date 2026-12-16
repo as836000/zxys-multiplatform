@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.network.networkHeaders
 import com.linas.zxys.theme.ZxTheme
 
 /* ---------------- 图片 ---------------- */
@@ -91,19 +90,8 @@ fun ZxImage(
         if (painter != null) {
             Image(painter, null, Modifier.fillMaxSize(), alignment = alignment, contentScale = contentScale, alpha = alpha)
         } else if (override == null && url.isNotBlank()) {
-            val ctx = coil3.compose.LocalPlatformContext.current
-            val curUrl = candidates.getOrElse(candIdx) { url }
-            val req = remember(curUrl) {
-                coil3.request.ImageRequest.Builder(ctx).data(curUrl)
-                    .networkHeaders(
-                        coil3.network.NetworkHeaders.Builder()
-                            .set("User-Agent", com.linas.zxys.data.PlatformProfile.userAgent)
-                            .set("Referer", curUrl.substringBefore("://") + "://" + curUrl.substringAfter("://").substringBefore('/') + "/")
-                            .build()
-                    ).build()
-            }
             AsyncImage(
-                model = req,
+                model = candidates.getOrElse(candIdx) { url },
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
