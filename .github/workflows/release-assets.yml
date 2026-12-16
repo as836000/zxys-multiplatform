@@ -13,6 +13,9 @@ on:
       desktop_run:
         description: "desktop.yml 或 windows.yml 的 run id（留空跳过）"
         default: ""
+      android_run:
+        description: "android-apk.yml 的 run id（留空跳过）"
+        default: ""
       assets_branch:
         description: "放额外文件（如安卓包）的分支（留空跳过）"
         default: ""
@@ -47,6 +50,13 @@ jobs:
           run-id: ${{ inputs.desktop_run }}
           github-token: ${{ github.token }}
           path: dl
+      - name: Android artifact
+        if: ${{ inputs.android_run != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.android_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dl
       - name: Extra assets branch
         if: ${{ inputs.assets_branch != '' }}
         uses: actions/checkout@v4
@@ -61,6 +71,8 @@ jobs:
           f=$(ls dl/zxys-windows-x64/*.zip 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-windows.zip"
           f=$(ls dl/zxys-macos-x86_64-dmg/*.dmg 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-mac-intel.dmg"
           f=$(ls dl/zxys-windows-msi/*.msi 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" "up/ZXYS-Next-$V-windows.msi"
+          a7=$(ls dl/zxys-next-apk/*-a7.apk 2>/dev/null | head -1); [ -n "$a7" ] && (cd "$(dirname "$a7")" && zip -q "$OLDPWD/up/ZXYS-Next-$V-android-armeabi-v7a.zip" "$(basename "$a7")")
+          a8=$(ls dl/zxys-next-apk/*-a8.apk 2>/dev/null | head -1); [ -n "$a8" ] && (cd "$(dirname "$a8")" && zip -q "$OLDPWD/up/ZXYS-Next-$V-android-arm64-v8a.zip" "$(basename "$a8")")
           if [ -d extra ]; then find extra -maxdepth 1 -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.dmg' \) -exec cp {} up/ \; ; fi
           # 超过 100MB 的包（Git 单文件上限）在分支里切成 <名>.part-aa/ab/…，这里拼回原文件；有 <名>.sha256 就校验
           if [ -d extra ]; then
