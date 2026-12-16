@@ -16,7 +16,7 @@ on:
         default: "v0.4.2"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows-x64:
@@ -280,7 +280,15 @@ jobs:
           Pop-Location
           Get-Item "ZXYS-Next-$env:V-windows.zip" | Format-Table Name, Length
 
+      - name: Upload zip to Release（绕 artifact 额度）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="win-build-${{ github.run_number }}"
+          gh release create "$TAG" "ZXYS-Next-${{ inputs.version }}-windows.zip" --title "Windows 构建 $TAG" --notes "Windows x64 zip" || gh release upload "$TAG" "ZXYS-Next-${{ inputs.version }}-windows.zip" --clobber
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: zxys-windows-x64
           path: ZXYS-Next-${{ inputs.version }}-windows.zip

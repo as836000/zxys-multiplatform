@@ -8,6 +8,9 @@ on:
         description: "随包带的 VLC 版本（3.0.x）"
         default: "3.0.24"
 
+permissions:
+  contents: write
+
 jobs:
   macos-intel:
     # 方案原定 macos-13；GitHub 已下线 macos-13 镜像，改用 Intel 的 macos-15-intel。
@@ -58,7 +61,14 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :desktopApp:packageDmg --no-daemon --console=plain
+      - name: Upload dmg to Release（绕 artifact 额度）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="mac-build-${{ github.run_number }}"
+          gh release create "$TAG" desktopApp/build/compose/binaries/main/dmg/*.dmg --title "Mac 构建 $TAG" --notes "macOS Intel dmg" || gh release upload "$TAG" desktopApp/build/compose/binaries/main/dmg/*.dmg --clobber
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: zxys-macos-x86_64-dmg
           path: desktopApp/build/compose/binaries/main/dmg/*.dmg

@@ -4,6 +4,9 @@ name: ios
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   unsigned-ipa:
     runs-on: macos-15
@@ -87,7 +90,14 @@ jobs:
           cp -R "$APP" Payload/
           zip -qry ZXYS-unsigned.ipa Payload
           zip -q ZXYS-ios-unsigned-ipa.zip ZXYS-unsigned.ipa
+      - name: Upload IPA to Release（绕 artifact 额度）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ios-build-${{ github.run_number }}"
+          gh release create "$TAG" iosApp/ZXYS-ios-unsigned-ipa.zip --title "iOS 构建 $TAG" --notes "unsigned IPA" || gh release upload "$TAG" iosApp/ZXYS-ios-unsigned-ipa.zip --clobber
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: zxys-ios-unsigned-ipa
           path: iosApp/ZXYS-ios-unsigned-ipa.zip
