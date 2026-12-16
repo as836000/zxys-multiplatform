@@ -173,7 +173,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         if (ua.isNotBlank()) opts += ":http-user-agent=$ua"
         if (referer.isNotBlank()) opts += ":http-referrer=$referer"
         else if (VlcjRuntime.isCctvOrigin(originalUrl)) opts += ":http-referrer=https://tv.cctv.com/"
-        opts += ":adaptive-logic=highest"
+        // 0.4.19：解锁最高码率，自适应升降
         if (startMs > 0) opts += ":start-time=${startMs / 1000.0}"
         val mrl = toMrl(embedBasicAuth(playUrl, headers))
         val ok = try { p.media().play(mrl, *opts.toTypedArray()) } catch (_: Throwable) { false }

@@ -120,7 +120,6 @@ object VlcjRuntime {
             "--no-osd",
             "--http-reconnect",
             "--avcodec-hw=none",
-            "--adaptive-logic=highest",
             "--drop-late-frames",
             "--skip-frames",
             "--http-user-agent=$BROWSER_UA",

@@ -281,20 +281,18 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
                 if (live) 3_000 else 4_000
             )
             .build()
-        // 0.4.10「不清晰」：0.4.9 用 ExoPlayer 默认自适应码率——起步按「国家平均网速」估（国内估得低）从低档开始，
-        // 网一抖又降回去，一直糊。改成跟旧版 fix14/15 一样锁最高清：强制最高码率，>1080p 降权（盒子硬解吃不消，
-        // 只有 4K 一档时仍会选它），初始带宽估计给高。
+        // 0.4.19：解锁最高码率，改自适应（Lin 拍板）：按实测网速自动升降档，别锁最高硬拉导致卡。
+        // 只留 >1080p 降权（盒子硬解吃不消，只有 4K 一档时仍会选它）；初始带宽估计给中档起步。
         val selector = DefaultTrackSelector(ctx).apply {
             setParameters(
                 buildUponParameters()
-                    .setForceHighestSupportedBitrate(true)
                     .setMaxVideoSize(1920, 1088)
                     .setExceedVideoConstraintsIfNecessary(true)
                     .setExceedRendererCapabilitiesIfNecessary(true)
             )
         }
         selectorRef = selector
-        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(20_000_000L).build()
+        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(8_000_000L).build()
         // 硬解优先（MediaCodecSelector.DEFAULT 先列硬件解码器）；硬解初始化失败才退软解
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
