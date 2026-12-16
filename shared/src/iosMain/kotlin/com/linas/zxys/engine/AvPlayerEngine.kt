@@ -186,7 +186,7 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         val itm = AVPlayerItem.playerItemWithAsset(asset)
         // 0.4.10「卡 / 断」：点播往前多缓冲 30 秒（默认由系统定，通常只有几秒）；不限码率上限（0 = 不限），让它能升到最高清
         // 0.4.11 预缓存：点播往前缓冲 60 秒（内存里；AVPlayer 的 HLS 不能接磁盘缓存，见 notes）
-        if (!live && !req.audioOnly) itm.preferredForwardBufferDuration = 60.0
+        if (!live && !req.audioOnly) itm.preferredForwardBufferDuration = 10.0
         itm.preferredPeakBitRate = 0.0
         item = itm
         val p = player ?: AVPlayer().also { np -> player = np; host.playerLayer.player = np }

@@ -135,13 +135,12 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
             "--avcodec-hw=any",
             "--http-reconnect"
         )
-        // 点播：可以等一等求稳，网络缓存拉到 3000ms，网抖也不卡。
+        // 点播：起播优先（0.4.20 起播优化）：网络缓存 1500ms 就出画面，旧 5000 固定多等 3-5 秒；
+        // 网抖靠 http-reconnect 兜，播中攒的缓冲不受起播门槛影响。
         VlcProfile.VOD -> arrayListOf(
-            // fix13：去广告后是本地 m3u8（file://），分片仍走网络缓存；本地读缓存给到 2000ms。
-            // fix15：fix14 去掉跳帧+锁最高码率后安卓点播卡顿——缓存加到 5s，恢复跳帧。
-            "--network-caching=5000",
+            "--network-caching=1500",
             "--live-caching=300",
-            "--file-caching=3000",
+            "--file-caching=1000",
             "--drop-late-frames",
             "--skip-frames",
             "--avcodec-hw=any",

@@ -292,7 +292,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             )
         }
         selectorRef = selector
-        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(8_000_000L).build()
+        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(2_500_000L).build()
         // 硬解优先（MediaCodecSelector.DEFAULT 先列硬件解码器）；硬解初始化失败才退软解
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)

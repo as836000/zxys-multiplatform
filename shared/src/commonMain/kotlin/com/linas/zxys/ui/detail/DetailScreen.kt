@@ -54,6 +54,9 @@ import com.linas.zxys.ui.Route
 import com.linas.zxys.ui.kit.*
 import com.linas.zxys.ui.player.VodArgs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -166,6 +169,29 @@ fun DetailScreen(route: Route.Detail) {
         launchPlayer(t.detail, t.line, t.ep, result, emptyMap(), t.pos)
     }
 
+    // 起播优化：焦点预解析——遥控停在集数上就后台 resolvePlay，点下去地址已备好。
+    // 只对引擎源（CMS 直链不用解析）；停留 400ms 才打爬虫，快速划过不打；换集作废旧的。
+    var preKey by remember { mutableStateOf("") }
+    var preDeferred by remember { mutableStateOf<Deferred<Result<Pair<String, Map<String, String>>>>?>(null) }
+    var preJob by remember { mutableStateOf<Job?>(null) }
+    fun preResolve(line: PlayLine, ep: Episode) {
+        if (!src.isEngineKind) return
+        val key = line.name + "|" + ep.url
+        if (key == preKey) return
+        preJob?.cancel()
+        preKey = key
+        preDeferred = null
+        preJob = scope.launch {
+            delay(400)
+            if (preKey != key) return@launch
+            preDeferred = scope.async {
+                try { app.repo.resolvePlay(src, line.name, ep.url) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Throwable) { Result.failure(e) }
+            }
+        }
+    }
+
     /** 点集只解析被点那一集，其余集播放页后台接着解析。12.50：进播放页时把详情弹掉（返回直接回结果列表）。 */
     fun play(d: VodDetail, line: PlayLine, ep: Episode, pos: Long) {
         if (resolving) return
@@ -176,7 +202,10 @@ fun DetailScreen(route: Route.Detail) {
                 var headers: Map<String, String> = emptyMap()
                 val webSniff = WebSniff.host != null
                 if (src.isEngineKind) {
-                    val r = app.repo.resolvePlay(src, line.name, ep.url)
+                    // 焦点预解析命中就等它（多半已解析完），没命中照常现解析
+                    val key = line.name + "|" + ep.url
+                    val pre = if (key == preKey) preDeferred else null
+                    val r = pre?.await() ?: app.repo.resolvePlay(src, line.name, ep.url)
                     r.onSuccess { (u, h) -> url = u; headers = h }
                         .onFailure { e ->
                             if (e is NeedsSniffingException && e.pageUrl.isNotBlank()) {
@@ -399,7 +428,8 @@ fun DetailScreen(route: Route.Detail) {
                             Row(Modifier.fillMaxWidth().padding(vertical = if (tv) 7.dp else 5.dp), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp)) {
                                 row.forEach { ep ->
                                     val isNew = ep === line.episodes.last() && line.episodes.size > 1 && item.remarks.contains("更新")
-                                    EpisodeTile(ep.name, fracOf(ep.name), ep == target, isNew, tv, Modifier.weight(1f)) {
+                                    EpisodeTile(ep.name, fracOf(ep.name), ep == target, isNew, tv, Modifier.weight(1f),
+                                        onHighlight = { lit -> if (lit) preResolve(line, ep) }) {
                                         play(d, line, ep, posOf(ep.name))
                                     }
                                 }
@@ -436,7 +466,7 @@ private fun WebSniffSheet(queue: List<Pair<String, String>>, onFinish: (String?)
     var idx by remember { mutableIntStateOf(0) }
     val cancelFocus = remember { FocusRequester() }
     val cur = queue.getOrNull(idx)
-    // 0.4.17：队列逐条轮询（type 0 解析线路在前、原页面垫最后）；单条仍是原来的 15 秒，多条每条 12 秒
+    // 0.4.17：队列逐条轮询（type 0 解析线路在前、原页面垫最后）；单条仍是原来的 15 秒，多条每条 6 秒（起播优化）
     val perTimeout = if (queue.size <= 1) PlayerConfig.sniffTimeoutMs else PlayerConfig.sniffQueueTimeoutMs
     LaunchedEffect(Unit) { SniffBlackBox.log("嗅探页进入") }
     LaunchedEffect(idx) {
@@ -482,13 +512,13 @@ private fun WebSniffSheet(queue: List<Pair<String, String>>, onFinish: (String?)
 
 /** 选集格子：当前（断点）集金边；有进度画金色下划线；最新一集「新」角标。 */
 @Composable
-private fun EpisodeTile(name: String, frac: Float, current: Boolean, isNew: Boolean, tv: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun EpisodeTile(name: String, frac: Float, current: Boolean, isNew: Boolean, tv: Boolean, modifier: Modifier, onHighlight: ((Boolean) -> Unit)? = null, onClick: () -> Unit) {
     val c = ZxTheme.colors
     val shape = RoundedCornerShape(if (tv) 10.dp else 8.dp)
     Box(modifier) {
         Box(
             Modifier.fillMaxWidth().height(if (tv) 64.dp else 44.dp)
-                .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE)
+                .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, onHighlight = onHighlight)
                 .then(if (current) Modifier.clip(shape).background(c.accent.copy(alpha = 0.16f)).border(1.5.dp, c.accent, shape) else Modifier.liquidGlass(shape, GlassLevel.Clear)),
             contentAlignment = Alignment.Center
         ) {
