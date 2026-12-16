@@ -70,6 +70,13 @@ object Http {
         }
     }
 
+    /** 海报专用客户端（Coil 用）：同一套平台引擎（TlsTrust），默认补浏览器 UA。 */
+    val imageClient: HttpClient by lazy {
+        client.config {
+            install(io.ktor.client.plugins.DefaultRequest) { header(HttpHeaders.UserAgent, UA) }
+        }
+    }
+
     private fun current(): HttpClient = clientOverride ?: client
 
     data class RawResponse(val code: Int, val bytes: ByteArray, val contentType: String?, val finalUrl: String)

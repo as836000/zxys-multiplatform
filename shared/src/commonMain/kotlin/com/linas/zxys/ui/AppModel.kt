@@ -586,6 +586,24 @@ class VodModel(private val app: AppModel) {
         loadHome()
     }
 
+    /** 0.4.20：导入后自动把第一个真能出海报的源定为首页源（手动选过的不动）。 */
+    fun autoPickHomeSource() {
+        refreshSources()
+        val (lastId, _) = app.stores.loadLastVod()
+        if (lastId.isNotBlank() && sources.any { it.id == lastId }) return
+        val targets = sources.filter { app.repo.isRunnable(it) }
+        if (targets.isEmpty()) return
+        app.scope.launch {
+            val picked = try {
+                com.linas.zxys.data.HomeSourcePicker.pick(targets) { src ->
+                    val items = app.repo.browse(src, "", 1).getOrNull().orEmpty()
+                    items.isNotEmpty() && com.linas.zxys.data.HomeSourcePicker.sourceHasPosters(items)
+                }
+            } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+            if (picked != null && picked.id != current?.id) selectSource(picked)
+        }
+    }
+
     fun selectType(t: String) {
         type = t
         current?.let { app.stores.saveLastVod(it.id, t) }
