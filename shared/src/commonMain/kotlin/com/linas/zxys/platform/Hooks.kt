@@ -66,6 +66,20 @@ interface ScanPushHandle {
     /** 二维码点阵（true=黑）。 */
     fun qrMatrix(): Array<BooleanArray>?
     fun stop()
+    /** 局域网同步接收的 6 位配对码（Lin 定别二维码了、直接配对码）；非同步句柄为空。 */
+    val pairCode: String get() = ""
+    /** 手动填的地址文字 IP:端口/令牌；非同步句柄为空。 */
+    val addressText: String get() = ""
+}
+
+/** 配对码在广播/查询里的标识（FNV-1a 哈希，广播里不露明文码；各端算法一致）。 */
+fun syncPairCodeId(code: String): String {
+    var h = 0x811c9dc5.toInt()
+    for (ch in "zxys-sync:$code") {
+        h = h xor ch.code
+        h *= 0x01000193
+    }
+    return (h.toLong() and 0xffffffffL).toString(16).padStart(8, '0')
 }
 
 object ScanPush {
@@ -73,30 +87,32 @@ object ScanPush {
 }
 
 /**
- * 局域网直连同步接收（0.4.20）：电视端开本机 HTTP 服务，手机扫码直连 POST 同步包，
- * 回调合并导入并返回结果 JSON。句柄复用 ScanPushHandle（url = zxys://sync 二维码内容）。
- * 安卓/桌面注入，iOS 未注入 = 本机不能当接收端（发送端不受影响）。
+ * 局域网直连同步接收（0.4.20）：电视/电脑端开本机 HTTP 服务，手机直连 POST 同步包，
+ * 回调合并导入并返回结果 JSON。句柄复用 ScanPushHandle。
+ * 安卓/桌面注入接收端；iOS 只注入发送端发现（当不了接收端）。
  *
- * 自动发现（Lin 选）：电视只在打开「接收同步」页时才 UDP 广播自己（设备名+接收端口，
- * 端口 9961，安卓 5.1 魔盒可用，不靠 mDNS），关掉页面就停，不常驻广播；
- * 手机点「同步到电视」时才发 UDP 查询搜索，列出电视点一台直接推。
- * 首次推电视弹窗确认，确认后记住这台手机免确认；扫码/手动填保留作兜底。
+ * 配对码（Lin 实测后定：别二维码了，直接配对码）：接收端打开「接收同步」显示 6 位配对码，
+ * 只在这页开着时 UDP 广播自己（设备名+接收端口+配对码标识，端口 9961，
+ * 安卓 5.1 魔盒可用，不靠 mDNS），关掉页面就停，不常驻广播；
+ * 手机（含 iPhone）「同步到电视」输入配对码，广播查询只匹配这个码的接收端，找到直连推送。
+ * 首次推接收端弹窗确认，确认后记住这台手机免确认；手动填地址保留作兜底。
  */
 data class SyncTvDevice(val name: String, val host: String, val port: Int)
 
 object LanSync {
-    /** 扫码接收：一次性令牌二维码服务（url = zxys://sync 二维码内容）。 */
+    /** 令牌接收：一次性令牌服务（手动填地址兜底用）。 */
     var start: ((onPayload: suspend (String) -> String) -> ScanPushHandle?)? = null
     /**
-     * 接收页服务（打开接收页时起、关页停）：同一服务同时给二维码令牌路（onPayload）
-     * 和自动发现直推路（onPushPayload，无令牌，靠电视弹窗确认/记住设备把关），并 UDP 广播自己。
+     * 接收页服务（打开接收页时起、关页停）：同一服务同时给令牌路（onPayload，手动填地址兜底）
+     * 和配对码直推路（onPushPayload，无令牌，靠接收端弹窗确认/记住设备把关），并 UDP 广播自己。
+     * 句柄 pairCode = 这次的 6 位配对码，addressText = 手动填的地址文字。
      */
     var startReceiver: ((
         onPayload: suspend (String) -> String,
         onPushPayload: suspend (String) -> String
     ) -> ScanPushHandle?)? = null
-    /** 手机端自动发现局域网里的电视（UDP 查询收集应答，约 2.5 秒）。iOS 未注入 = 只能扫码/手动填。 */
-    var discover: (suspend () -> List<SyncTvDevice>)? = null
+    /** 手机端按配对码发现接收端（UDP 广播查询只匹配这个码，约 2.5 秒）。安卓/桌面/iOS 都注入。 */
+    var discover: (suspend (pairCode: String) -> List<SyncTvDevice>)? = null
 }
 
 /** 删配置后清引擎缓存（安卓：py → PyEngine.deleteScript(api)；jar → JarEngine.deleteJarCache(jarUrl)）。 */

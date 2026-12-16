@@ -41,7 +41,7 @@ object ZxysDesktop {
         LanSync.startReceiver = { onPayload, onPushPayload ->
             startLanSyncReceiver(DeviceInfo.name.ifBlank { "ZXYS 电脑" }, onPayload, onPushPayload)
         }
-        LanSync.discover = { discoverSyncTvs() }
+        LanSync.discover = { pairCode -> discoverSyncTvs(pairCode) }
         // 4期：设备名（投屏列表里显示）、工具箱选 APK、存截图
         DeviceInfo.name = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull()?.takeIf { it.isNotBlank() && it != "localhost" }
             ?: (System.getProperty("os.name") + " 电脑")

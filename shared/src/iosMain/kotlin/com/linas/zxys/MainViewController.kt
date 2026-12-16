@@ -47,6 +47,8 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
     }
     // 0.4.9：工具箱「安装本机 APK」用「文件」App 选择器
     com.linas.zxys.platform.IosFilePicker.install()
+    // 0.4.20：多端同步发送端发现（输配对码广播查询接收端）；iOS 当不了接收端，不注入 startReceiver
+    com.linas.zxys.platform.LanSync.discover = { pairCode -> com.linas.zxys.platform.discoverSyncTvsIos(pairCode) }
     DeviceControls.keepScreenOn = { on -> UIApplication.sharedApplication.idleTimerDisabled = on }
     DeviceControls.getBrightness = { UIScreen.mainScreen.brightness.toFloat() }
     DeviceControls.setBrightness = { v -> UIScreen.mainScreen.brightness = v.coerceIn(0f, 1f).toDouble() }

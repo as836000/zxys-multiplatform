@@ -90,14 +90,16 @@ object ZxysAndroid {
                 releaseMulticastLock(lock); null
             } else object : com.linas.zxys.platform.ScanPushHandle {
                 override val url: String get() = h.url
+                override val pairCode: String get() = h.pairCode
+                override val addressText: String get() = h.addressText
                 override fun qrMatrix(): Array<BooleanArray>? = h.qrMatrix()
                 override fun stop() { h.stop(); releaseMulticastLock(lock) }
             }
         }
-        com.linas.zxys.platform.LanSync.discover = {
+        com.linas.zxys.platform.LanSync.discover = { pairCode ->
             val lock = acquireMulticastLock(app)
             try {
-                com.linas.zxys.platform.discoverSyncTvs()
+                com.linas.zxys.platform.discoverSyncTvs(pairCode)
             } finally {
                 releaseMulticastLock(lock)
             }

@@ -246,7 +246,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         private set
     var syncStatus by mutableStateOf("")
         private set
-    /** 接收同步的服务句柄（电视端开着接收页时非 null；url = 二维码内容）。 */
+    /** 接收同步的服务句柄（接收页开着时非 null；pairCode = 6 位配对码，addressText = 手动填地址）。 */
     var syncReceive by mutableStateOf<com.linas.zxys.platform.ScanPushHandle?>(null)
         private set
     /** 上次同步到的电视地址 IP:端口（手动填时预填，令牌一次性不记）。 */
@@ -274,8 +274,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         com.linas.zxys.platform.DeviceInfo.name.ifBlank { com.linas.zxys.platform.platformName() }
 
     /**
-     * 电视端「接收同步」：开本机服务显示二维码，并 UDP 广播自己让手机自动发现；
-     * 只在这页开着时广播/可被发现，关页即停（Lin 定不常驻广播，推一次能用很久）。
+     * 接收端「接收同步」：开本机服务显示 6 位配对码，并 UDP 广播自己（带配对码标识）；
+     * 只在这页开着时广播/可被发现，关页即停（Lin 定不常驻广播，推一次能用很久；别二维码了）。
      */
     fun startSyncReceive() {
         if (syncReceive != null) return
@@ -290,14 +290,14 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             { payload -> onSyncPayload(payload) },
             { payload -> onSyncPush(payload) }
         ) ?: starter?.invoke { payload -> onSyncPayload(payload) }
-        if (handle == null || handle.url.isBlank()) {
+        if (handle == null || handle.pairCode.isBlank()) {
             handle?.stop()
             syncStatus = "接收服务起不来，确认连着 WiFi 再试"
             toast(syncStatus)
             return
         }
         syncReceive = handle
-        syncStatus = "等手机同步…手机点「同步到电视」能自动找到这台，也可扫码"
+        syncStatus = "等手机同步…手机「同步到电视」输入配对码 ${handle.pairCode} 就能找到这台"
     }
 
     fun stopSyncReceive() {
@@ -315,8 +315,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             importTick++
             syncStatus = "已收到${r.device.ifBlank { "手机" }}同步：点播源 ${r.totalVod} 个（新增 ${r.addedVod}）、直播订阅 ${r.totalLive} 个（新增 ${r.addedLive}）"
             toast(syncStatus)
-            // 扫码路令牌一次性，服务端收完自停，清掉接收状态关二维码页；
-            // 自动发现直推路接收页还开着可继续收，不清。
+            // 令牌路一次性，服务端收完自停，清掉接收状态关接收页；
+            // 配对码直推路接收页还开着可继续收，不清。
             if (!fromPush) syncReceive = null
             """{"ok":true,"addedVod":${r.addedVod},"addedLive":${r.addedLive}}"""
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -356,29 +356,57 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         return onSyncPayload(payload, fromPush = true)
     }
 
-    /** 手机端点「同步到电视」时搜索局域网电视（电视须开着接收同步页才会被发现）。 */
-    fun discoverSyncTvs() {
-        if (syncDiscovering) return
+    /**
+     * 手机端输配对码同步：广播查询只匹配这个码的接收端，找到一台直接推；
+     * 找到多台（撞码）列出来点选；没找到提示检查配对码/WiFi/接收页。
+     */
+    fun syncByPairCode(rawCode: String, onDone: (Boolean) -> Unit = {}) {
+        val code = rawCode.filter { it.isDigit() }
+        if (code.length != 6) {
+            toast("配对码是接收页显示的 6 位数字")
+            onDone(false)
+            return
+        }
+        if (syncDiscovering || syncBusy) return
         val discover = com.linas.zxys.platform.LanSync.discover
         if (discover == null) {
-            syncTvs = emptyList()
+            toast("这台设备不支持配对码发现，可手动填地址")
+            onDone(false)
             return
         }
         syncDiscovering = true
+        syncTvs = emptyList()
+        syncStatus = "正在按配对码 $code 找接收端…"
         scope.launch {
             try {
-                syncTvs = discover()
+                val found = discover(code)
+                syncTvs = found
+                when {
+                    found.isEmpty() -> {
+                        syncStatus = "没找到配对码 $code 的接收端：确认接收页开着、配对码没输错、同一个 WiFi"
+                        toast(syncStatus)
+                        onDone(false)
+                    }
+                    found.size == 1 -> sendSyncToTv(found[0], onDone)
+                    else -> {
+                        syncStatus = "找到 ${found.size} 台配对码相同的接收端，点一台同步"
+                        onDone(false)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 syncTvs = emptyList()
+                syncStatus = "查找失败，确认连着 WiFi 再试"
+                toast(syncStatus)
+                onDone(false)
             } finally {
                 syncDiscovering = false
             }
         }
     }
 
-    /** 手机端点列表里一台电视直接推（首次电视弹窗确认，之后免确认）。 */
+    /** 手机端点列表里一台接收端直接推（首次接收端弹窗确认，之后免确认）。 */
     fun sendSyncToTv(tv: com.linas.zxys.platform.SyncTvDevice, onDone: (Boolean) -> Unit = {}) {
         if (syncBusy) return
         syncBusy = true
@@ -400,11 +428,11 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         }
     }
 
-    /** 手机端「同步到电视」：填/扫到的电视地址，把本机源地址直连 POST 过去。 */
+    /** 手机端手动填接收端地址兜底：把本机源地址直连 POST 过去。 */
     fun sendSyncTo(rawTarget: String, onDone: (Boolean) -> Unit = {}) {
         val target = com.linas.zxys.data.MultiSync.parseTarget(rawTarget)
         if (target == null) {
-            toast("地址认不出：扫电视二维码，或填电视上显示的 IP:端口/令牌")
+            toast("地址认不出：填接收页显示的 IP:端口/令牌，或用配对码")
             onDone(false)
             return
         }
@@ -467,7 +495,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             return
         }
         if (!url.startsWith("zxys://")) return
-        // 0.4.20：zxys://sync?h=电视IP&p=端口&t=令牌（手机扫电视「接收同步」二维码，直接把本机源推过去）
+        // 0.4.20：zxys://sync?h=IP&p=端口&t=令牌（旧扫码深链兼容，直接把本机源推过去）
         if (url.startsWith("zxys://sync")) { sendSyncTo(url); return }
         val q = url.substringAfter('?', "").split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
         val h = q["h"]?.takeIf { com.linas.zxys.net.LanScan.isIpv4(it) } ?: return

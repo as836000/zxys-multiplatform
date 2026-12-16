@@ -18,16 +18,16 @@ import kotlin.concurrent.thread
 
 /**
  * 局域网直连同步的接收服务（0.4.20，Lin 定不依附外部服务）：
- * 电视端「接收同步」时起，端口 9960 起（避开投屏 9958、扫码推送/本地代理 9978 起），
- * 二维码 zxys://sync?h=局域网IP&p=端口&t=一次性令牌；手机 App 扫码后
- * POST /sync/<令牌> 把同步包直连发过来，[onPayload] 合并导入并回结果 JSON。
- * 令牌一次性：成功收一包就作废并停服务；10 分钟没收到自动过期停服务。
- * 安卓与桌面共用（jvmShared）；iOS 未注入，接收入口会提示不支持（发送端各平台都行）。
+ * 电视/电脑端「接收同步」时起，端口 9960 起（避开投屏 9958、扫码推送/本地代理 9978 起）。
+ * 配对码（Lin 实测后定：别二维码了）：接收页大字显示 6 位配对码，手机输码后广播查询
+ * 只匹配这个码的接收端，找到 POST /sync-push 直连推送（把关靠接收端弹窗确认+记住设备，
+ * 在 AppModel.onSyncPush）。手动填地址兜底走 POST /sync/<一次性令牌>，[onPayload]
+ * 合并导入并回结果 JSON；令牌一次性，成功收一包就作废并停服务，10 分钟没收到自动过期。
+ * 安卓与桌面共用（jvmShared）；iOS 只做发送端发现，接收入口会提示不支持。
  *
- * 接收页模式（persistent，自动发现用）：只在电视打开「接收同步」页期间运行，
- * 关页即停、不常驻广播。POST /sync-push 无令牌（把关靠电视弹窗确认+记住设备，
- * 在 AppModel.onSyncPush），同时 UDP 9961 广播自己（设备名+接收端口）并应答
- * 手机的发现查询；二维码令牌路照旧可用。UDP 广播安卓 5.1 魔盒可用，不靠 mDNS。
+ * 接收页模式（persistent）：只在打开「接收同步」页期间运行，关页即停、不常驻广播；
+ * UDP 9961 广播自己（设备名+接收端口+配对码标识）并应答带配对码标识的发现查询。
+ * UDP 广播安卓 5.1 魔盒可用，不靠 mDNS。
  */
 class LanSyncServer(
     private val onPayload: suspend (String) -> String,
@@ -38,6 +38,8 @@ class LanSyncServer(
     var port: Int = -1
         private set
     val token: String = newToken()
+    /** 这次接收的 6 位配对码（接收页大字显示，手机输这个码找这台）。 */
+    override val pairCode: String = "%06d".format(SecureRandom().nextInt(1_000_000))
     @Volatile private var server: ServerSocket? = null
     @Volatile private var udp: DatagramSocket? = null
     @Volatile private var running = false
@@ -45,12 +47,12 @@ class LanSyncServer(
     @Volatile private var consumed = false
     private val startedAt = System.currentTimeMillis()
 
-    /** 二维码内容：手机系统相机扫了打开本 App 并直连同步。拿不到局域网 IP 时为空。 */
+    /** 接收地址（zxys://sync 深链，旧扫码路保留兼容；界面不再显示二维码）。拿不到局域网 IP 时为空。 */
     override var url: String = ""
         private set
 
-    /** 地址文字（手动填用）：IP:端口/令牌。 */
-    val addressText: String get() = lanIpv4()?.let { "$it:$port/$token" } ?: ""
+    /** 地址文字（手动填兜底用，接收页显示）：IP:端口/令牌。 */
+    override val addressText: String get() = lanIpv4()?.let { "$it:$port/$token" } ?: ""
 
     fun tryStart(): Int {
         for (p in 9960..9977) {
@@ -82,13 +84,13 @@ class LanSyncServer(
         port = -1
     }
 
-    /** 广播报文：ZXYS-SYNC/1 + 接收端口 + 设备名（制表符分隔，名字先洗掉分隔符）。 */
+    /** 广播报文：ZXYS-SYNC/2 + 接收端口 + 设备名 + 配对码标识（制表符分隔，名字先洗掉分隔符；标识是哈希不露明文码）。 */
     private fun beaconBytes(): ByteArray {
         val name = deviceName.replace(Regex("[\\t\\r\\n]"), " ").trim().take(40).ifBlank { "ZXYS 电视" }
-        return "ZXYS-SYNC/1\t$port\t$name".toByteArray(StandardCharsets.UTF_8)
+        return "ZXYS-SYNC/2\t$port\t$name\t${syncPairCodeId(pairCode)}".toByteArray(StandardCharsets.UTF_8)
     }
 
-    /** 常驻广播：每 2 秒广播一次自己，同时应答手机的发现查询（ZXYS-SYNC?）。 */
+    /** 接收页期间广播：每 2 秒广播一次自己，同时应答带本机配对码标识的发现查询。 */
     private fun beaconLoop() {
         val sock = try {
             DatagramSocket(null).apply {
@@ -120,7 +122,7 @@ class LanSyncServer(
                     continue
                 }
                 val text = String(pkt.data, 0, pkt.length, StandardCharsets.UTF_8).trim()
-                if (text == QUERY) {
+                if (text == QUERY + syncPairCodeId(pairCode)) {
                     val data = beaconBytes()
                     try { sock.send(DatagramPacket(data, data.size, pkt.address, pkt.port)) } catch (_: Throwable) { }
                 }
@@ -190,7 +192,7 @@ class LanSyncServer(
             val expectPath = "/sync/$token"
             val tokenOk = constantTimeEquals(path, expectPath)
             when {
-                // 接收页模式（自动发现）：无令牌直推，把关在 onPushPayload（弹窗确认/记住设备）。
+                // 接收页模式（配对码直推）：无令牌，把关在 onPushPayload（弹窗确认/记住设备）。
                 persistent && method == "GET" && path == "/sync-info" -> {
                     val name = deviceName.replace("\\", "").replace("\"", "").take(40)
                     sendJson(out, 200, """{"ok":true,"name":"$name","port":$port}""")
@@ -214,13 +216,13 @@ class LanSyncServer(
                         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
                             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
                             "<title>同步到电视</title></head><body style=\"font-family:sans-serif;padding:16px\">" +
-                            "<h2>同步到电视</h2><p>用手机系统相机扫电视上的二维码，会打开 ZXYS 并把本机源地址直接同步过来；" +
-                            "或在手机 ZXYS「设置 → 多端同步 → 同步到电视」里填电视上显示的地址。</p></body></html>"
+                            "<h2>同步到电视</h2><p>在手机 ZXYS「设置 → 多端同步 → 同步到电视」里输入接收页显示的 6 位配对码；" +
+                            "或手动填接收页显示的地址。</p></body></html>"
                     )
                 }
                 method == "POST" && tokenOk -> {
                     when {
-                        consumed || expired() -> sendJson(out, 403, """{"ok":false,"msg":"令牌已用过或已过期，电视上重新点「接收同步」再扫"}""")
+                        consumed || expired() -> sendJson(out, 403, """{"ok":false,"msg":"令牌已用过或已过期，接收端重新点「接收同步」"}""")
                         contentLength < 0 || contentLength > MAX_BODY ->
                             sendJson(out, 413, """{"ok":false,"msg":"同步包太大（上限 2MB）"}""")
                         else -> {
@@ -277,6 +279,7 @@ class LanSyncServer(
         private const val EXPIRE_MS = 10L * 60 * 1000
         /** 自动发现 UDP 端口（广播+查询应答）。 */
         const val DISCOVERY_PORT = 9961
+        /** 发现查询前缀，后面拼配对码标识，只应答码对上的查询。 */
         const val QUERY = "ZXYS-SYNC?"
         private val IPV4 = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
@@ -332,7 +335,7 @@ fun startLanSyncServer(onPayload: suspend (String) -> String): ScanPushHandle? {
     return if (s.tryStart() > 0) s else null
 }
 
-/** 给 [LanSync.startReceiver] 用的工厂：接收页期间广播自己 + 收直推/扫码。 */
+/** 给 [LanSync.startReceiver] 用的工厂：接收页期间广播自己 + 收配对码直推/令牌兜底。 */
 fun startLanSyncReceiver(
     deviceName: String,
     onPayload: suspend (String) -> String,
@@ -343,10 +346,10 @@ fun startLanSyncReceiver(
 }
 
 /**
- * 手机端自动发现电视：UDP 广播查询 + 收应答/广播，约 2.5 秒。
- * 绑发现端口（reuse）既能收电视的周期广播，也能收查询应答；本机自己不列。
+ * 手机端按配对码发现接收端：UDP 广播带码标识的查询 + 收应答/广播，约 2.5 秒，
+ * 只认配对码标识对上的接收端。绑发现端口（reuse）既能收周期广播，也能收查询应答；本机自己不列。
  */
-suspend fun discoverSyncTvs(): List<SyncTvDevice> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+suspend fun discoverSyncTvs(pairCode: String): List<SyncTvDevice> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     val found = LinkedHashMap<String, SyncTvDevice>()
     val sock = try {
         DatagramSocket(null).apply {
@@ -359,7 +362,7 @@ suspend fun discoverSyncTvs(): List<SyncTvDevice> = kotlinx.coroutines.withConte
         return@withContext emptyList()
     }
     try {
-        val query = LanSyncServer.QUERY.toByteArray(StandardCharsets.UTF_8)
+        val query = (LanSyncServer.QUERY + syncPairCodeId(pairCode)).toByteArray(StandardCharsets.UTF_8)
         val deadline = System.currentTimeMillis() + 2_500
         var nextQuery = 0L
         val buf = ByteArray(512)
@@ -382,7 +385,7 @@ suspend fun discoverSyncTvs(): List<SyncTvDevice> = kotlinx.coroutines.withConte
             val host = pkt.address?.hostAddress ?: continue
             if (host.contains(':') || host == lanIpv4()) continue
             val parts = String(pkt.data, 0, pkt.length, StandardCharsets.UTF_8).trim().split('\t')
-            if (parts.size < 3 || parts[0] != "ZXYS-SYNC/1") continue
+            if (parts.size < 4 || parts[0] != "ZXYS-SYNC/2" || parts[3] != syncPairCodeId(pairCode)) continue
             val port = parts[1].toIntOrNull() ?: continue
             if (port !in 1..65535) continue
             found["$host:$port"] = SyncTvDevice(parts[2].ifBlank { "ZXYS 电视" }, host, port)

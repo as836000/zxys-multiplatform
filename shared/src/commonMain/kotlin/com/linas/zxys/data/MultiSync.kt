@@ -5,12 +5,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /*
- * 0.4.20 多端同步源地址（Lin 定局域网直连，不依附任何外部服务）：
- * 电视端「接收同步」在本机开 HTTP 服务（platform.LanSync，端口 9960 起），
- * 二维码内容 zxys://sync?h=电视IP&p=端口&t=一次性令牌，手机系统相机扫了打开本 App，
- * App 把本机点播源地址列表 + 直播订阅地址直接 POST 给电视，电视合并去重导入。
- * 也可手机端「同步到电视」手动填电视地址。只传地址，不传凭据：源的 ext
- *（可能带 token）、直播 UA、粘贴的脚本原文都不进同步包。令牌一次性、10 分钟过期。
+ * 0.4.20 多端同步源地址（Lin 定局域网直连，不依附任何外部服务；实测后定别二维码了、直接配对码）：
+ * 接收端「接收同步」在本机开 HTTP 服务（platform.LanSync，端口 9960 起）大字显示 6 位配对码，
+ * 手机「同步到电视」输码广播查询匹配的接收端，找到把本机点播源地址列表 + 直播订阅地址
+ * 直接 POST 过去，接收端合并去重导入。手动填 IP:端口/令牌保留作兜底（令牌一次性、10 分钟过期）。
+ * 只传地址，不传凭据：源的 ext（可能带 token）、直播 UA、粘贴的脚本原文都不进同步包。
  */
 object MultiSync {
     private const val MARK = "zxysSync"
@@ -49,7 +48,7 @@ object MultiSync {
 
     data class ApplyResult(val addedVod: Int, val addedLive: Int, val totalVod: Int, val totalLive: Int, val device: String)
 
-    /** 电视端收到同步包后合并导入（去重、不覆盖本机已有，与手动导入同规则）。包不对抛 FetchException。 */
+    /** 接收端收到同步包后合并导入（去重、不覆盖本机已有，与手动导入同规则）。包不对抛 FetchException。 */
     fun applyPayload(stores: Stores, payload: String): ApplyResult {
         val p = parseJsonObjectOrNull(payload)
         if (p == null || p.optInt(MARK, 0) != 1) {
@@ -87,14 +86,14 @@ object MultiSync {
         return ApplyResult(addedVod, addedLive, vodIn.size, liveIn.size, p.optString("device"))
     }
 
-    /** 电视接收地址：局域网 IP + 端口 + 一次性令牌。 */
+    /** 接收端地址：局域网 IP + 端口 + 一次性令牌（手动填兜底）。 */
     data class Target(val host: String, val port: Int, val token: String) {
         val httpUrl: String get() = "http://$host:$port/sync/$token"
     }
 
     /**
-     * 解析手机端填/扫到的电视地址，认四种写法：
-     * zxys://sync?h=IP&p=端口&t=令牌（扫电视二维码）、http://IP:端口/sync/令牌、
+     * 解析手机端手动填的接收端地址，认四种写法：
+     * zxys://sync?h=IP&p=端口&t=令牌（旧深链兼容）、http://IP:端口/sync/令牌、
      * IP:端口/令牌、IP:端口 令牌。认不出返 null。
      */
     fun parseTarget(raw: String): Target? {
@@ -124,13 +123,13 @@ object MultiSync {
 
     data class SendResult(val sentVod: Int, val sentLive: Int, val addedVod: Int, val addedLive: Int)
 
-    /** 手机端把本机源地址直连 POST 给电视（扫码令牌路）。电视回 JSON {ok, addedVod, addedLive}。 */
+    /** 手机端把本机源地址直连 POST 给接收端（手动填地址令牌路）。接收端回 JSON {ok, addedVod, addedLive}。 */
     suspend fun sendTo(stores: Stores, target: Target, device: String): SendResult =
         postPayload(stores, target.httpUrl, device, timeoutMs = 15_000)
 
     /**
-     * 自动发现路：点列表里一台电视直接推（无令牌）。电视第一次收到会弹窗确认，
-     * 手机这边等确认最长 65 秒；确认过这台手机后电视免确认，一键就到。
+     * 配对码路：输码找到接收端直接推（无令牌）。接收端第一次收到会弹窗确认，
+     * 手机这边等确认最长 65 秒；确认过这台手机后免确认，一键就到。
      */
     suspend fun sendToDiscovered(stores: Stores, host: String, port: Int, device: String): SendResult =
         postPayload(stores, "http://$host:$port/sync-push", device, timeoutMs = 65_000)
@@ -143,8 +142,8 @@ object MultiSync {
             throw FetchException(
                 FetchError.Http,
                 o?.optString("msg")?.ifBlank { null }
-                    ?: if (r.code == 403) "令牌不对或已过期，电视上重新点「接收同步」再扫"
-                    else "电视没收下（HTTP ${r.code}），确认同一个 WiFi、电视上 ZXYS 开着"
+                    ?: if (r.code == 403) "令牌不对或已过期，接收端重新点「接收同步」"
+                    else "接收端没收下（HTTP ${r.code}），确认同一个 WiFi、接收页开着"
             )
         }
         val p = parseJsonObjectOrNull(payload)

@@ -38,8 +38,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        # 投屏发现（第四期用）
-        NSLocalNetworkUsageDescription: 用于在局域网中发现电视并投屏
+        # 投屏发现（第四期用）+ 多端同步配对码发现接收端
+        NSLocalNetworkUsageDescription: 用于在局域网中发现电视投屏、按配对码同步源地址
         NSBonjourServices:
           - _zxys._tcp
           - _adb._tcp
