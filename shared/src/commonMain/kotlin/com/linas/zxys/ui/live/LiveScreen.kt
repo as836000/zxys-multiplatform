@@ -143,17 +143,18 @@ fun LiveScreen() {
         if (tv) {
             Row(Modifier.weight(1f).padding(start = pad, end = pad, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
                 val gl = androidx.compose.foundation.lazy.rememberLazyListState()
-                LazyColumn(Modifier.width(280.dp).gentleWheel(gl), state = gl, flingBehavior = rememberZxFling(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
+                // 分组栏调小给频道网格让地方（Lin 2026-12-17）：280→220dp
+                LazyColumn(Modifier.width(220.dp).gentleWheel(gl), state = gl, flingBehavior = rememberZxFling(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
                     itemsIndexed(groups.keys.toList()) { _, g ->
                         val s = g == curGroup
                         val shape = RoundedCornerShape(14.dp)
                         Row(
                             Modifier.fillMaxWidth().zxFocusable(shape, { st.group = g }, 1.04f, glow = false, onHighlight = { if (it) st.group = g })
-                                .then(if (s) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 20.dp, vertical = 14.dp),
+                                .then(if (s) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(g, color = if (s) Color.White else c.text, fontSize = 19.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            Text("${groups[g]?.size ?: 0}", color = if (s) Color.White.copy(alpha = 0.75f) else c.text3, fontSize = 15.sp)
+                            Text(g, color = if (s) Color.White else c.text, fontSize = 17.sp, fontWeight = if (s) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("${groups[g]?.size ?: 0}", color = if (s) Color.White.copy(alpha = 0.75f) else c.text3, fontSize = 14.sp)
                         }
                     }
                 }

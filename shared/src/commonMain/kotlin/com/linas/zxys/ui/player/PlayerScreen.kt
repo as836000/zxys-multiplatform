@@ -245,12 +245,13 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         if (ctl.buffering && !ctl.userPaused) CircularProgressIndicator(
             color = c.accent, strokeWidth = 4.dp, modifier = Modifier.align(Alignment.Center).size(if (tv) 64.dp else 44.dp)
         )
-        if (ctl.userPaused && !controls) Box(
+        if (ctl.userPaused && !controls && panel == null) Box(
             Modifier.align(Alignment.Center).size(if (tv) 120.dp else 76.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
             contentAlignment = Alignment.Center
         ) { Icon(Icons.Filled.Pause, null, tint = c.text, modifier = Modifier.size(if (tv) 64.dp else 40.dp)) }
 
-        AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+        // 面板开着时藏控制层：台名/胶囊透过面板和台单文字叠在一起（Lin 2026-12-17 实机）
+        AnimatedVisibility(controls && panel == null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().onFocusChanged { childFocused = it.hasFocus && !it.isFocused }) {
                 ControlsOverlay(ctl, tv, playFocus, pillFocus, seekStep, pillSel, { pillActions = it }, onPanel = { panel = it; tick++ }, onPoke = { tick++ })
             }
@@ -605,9 +606,11 @@ private fun GestureLayer(ctl: PlayerController, onTap: () -> Unit) {
 @Composable
 private fun PanelBox(title: String, sub: String, tv: Boolean, content: @Composable ColumnScope.() -> Unit) {
     val c = ZxTheme.colors
+    val panelShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
     Column(
         Modifier.fillMaxHeight().width(if (tv) 560.dp else 320.dp)
-            .liquidGlass(RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp), GlassLevel.Thick, 0.9f)
+            .clip(panelShape).background(c.bg.copy(alpha = 0.97f))
+            .liquidGlass(panelShape, GlassLevel.Thick, 0.9f)
             // 吃掉面板内空白处的点击（不穿透到外面的「点外面关闭」）
             .clickable(remember { MutableInteractionSource() }, null) {}
             .padding(horizontal = if (tv) 40.dp else 18.dp, vertical = if (tv) 56.dp else 18.dp)
@@ -757,13 +760,17 @@ private fun ChannelDrawer(ctl: PlayerController, tv: Boolean, onPick: () -> Unit
         delay(80)
         runCatching { curFocus.requestFocus() }
     }
+    val drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)
     Row(
         Modifier.fillMaxHeight().width(if (tv) 860.dp else 420.dp)
-            .liquidGlass(RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp), GlassLevel.Thick, 0.92f)
+            // 近不透明实底：以前只有半透明玻璃，播放页台名/暂停钮透出来和台单文字叠在一起（Lin 实机）
+            .clip(drawerShape).background(c.bg.copy(alpha = 0.97f))
+            .liquidGlass(drawerShape, GlassLevel.Thick, 0.92f)
             .clickable(remember { MutableInteractionSource() }, null) {}
             .padding(vertical = if (tv) 48.dp else 14.dp)
     ) {
-        Column(Modifier.width(if (tv) 260.dp else 130.dp).padding(start = if (tv) 40.dp else 12.dp, end = 12.dp)) {
+        // 左栏调小给频道列表让地方（Lin 2026-12-17）：260→200dp，内边距同步收
+        Column(Modifier.width(if (tv) 200.dp else 112.dp).padding(start = if (tv) 28.dp else 10.dp, end = 10.dp)) {
             if (la.sourceNames.size > 1) {
                 Text("源", color = c.text3, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(bottom = 8.dp))
                 la.sourceNames.forEach { s ->
@@ -772,11 +779,13 @@ private fun ChannelDrawer(ctl: PlayerController, tv: Boolean, onPick: () -> Unit
                 Spacer(Modifier.height(16.dp))
             }
             Text("分组", color = c.text3, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(bottom = 8.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(groups) { _, g -> DrawerItem(g, g == group, tv) { group = g } }
             }
         }
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).gentleWheel(listState).padding(end = if (tv) 32.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // 左右栏分隔，源/分组和频道列表分开不贴
+        Box(Modifier.fillMaxHeight().width(1.dp).background(Color.White.copy(alpha = 0.08f)))
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).gentleWheel(listState).padding(start = if (tv) 20.dp else 10.dp, end = if (tv) 32.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(inGroup, key = { _, iv -> iv.index }) { _, iv ->
                 val ch = iv.value
                 val cur = iv.index == ctl.curCh
@@ -805,10 +814,11 @@ private fun DrawerItem(text: String, sel: Boolean, tv: Boolean, onClick: () -> U
     val c = ZxTheme.colors
     val shape = RoundedCornerShape(12.dp)
     Text(
-        text, color = if (sel) Color.White else c.text2, fontSize = if (tv) 18.sp else 13.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+        text, color = if (sel) Color.White else c.text2, fontSize = if (tv) 16.sp else 12.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).zxFocusable(shape, onClick, 1.04f, glow = false)
-            .clip(shape).background(if (sel) c.text else Color.Transparent).padding(horizontal = 14.dp, vertical = if (tv) 11.dp else 8.dp)
+            // 选中紫蓝底白字（以前背景用 c.text 近白色 + 白字 = 白块看不见字，Lin 2026-12-17 实机）
+            .clip(shape).background(if (sel) c.accent else Color.Transparent).padding(horizontal = 12.dp, vertical = if (tv) 9.dp else 7.dp)
     )
 }
 
