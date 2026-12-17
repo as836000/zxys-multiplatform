@@ -356,14 +356,10 @@ private fun ControlsOverlay(
                 }
                 if (sub.isNotBlank()) Text(sub, color = c.text2, fontSize = if (tv) 20.sp else 14.sp, maxLines = 1, modifier = Modifier.padding(top = 8.dp))
             }
-            // 右上只留图标：投屏 / 首页 / 菜单（源标签和时钟去掉，Lin 2026-12-17）；其余选项收纳进菜单
-            Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp)) {
-                IconCircle(Icons.Outlined.Cast, {
-                    app.openCast(com.linas.zxys.ui.cast.CastRequest(build = { eng -> ctl.castMedia(eng) }, onCasted = { ctl.pauseForCast() }))
-                }, size = backSize)
-                IconCircle(Icons.Outlined.Home, { app.goHome() }, size = backSize)
-                IconCircle(Icons.Outlined.MoreVert, { onPanel(Panel.More) }, size = backSize)
-            }
+            // 右上只留投屏图标，和首页投屏图标一样（源标签和时钟去掉，Lin 2026-12-17）；其余选项收纳进底部「更多」
+            IconCircle(Icons.Outlined.Cast, {
+                app.openCast(com.linas.zxys.ui.cast.CastRequest(build = { eng -> ctl.castMedia(eng) }, onCasted = { ctl.pauseForCast() }))
+            }, size = backSize)
         }
 
         // ---- 底部：播放键 + 时间 + 进度；胶囊行 ----
