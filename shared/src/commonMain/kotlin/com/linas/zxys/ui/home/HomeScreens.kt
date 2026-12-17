@@ -73,13 +73,14 @@ fun TvHome() {
     }
     // 大图海报作背景铺底保留（无继续观看文字/按钮/横排），暗罩保证导航和推荐可读；导航与热门压在大图上
     val c = ZxTheme.colors
-    val bgPic = hot.firstOrNull()?.pic ?: data.favs.firstOrNull()?.pic.orEmpty()
+    val bgPic = hot.firstOrNull()?.let { it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) } }
+        ?: data.favs.firstOrNull()?.let { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }.orEmpty()
     Box(Modifier.fillMaxSize()) {
         Crossfade(targetState = bgPic, animationSpec = if (PerfFlags.animations) tween(450) else androidx.compose.animation.core.snap(), label = "homeBg") { pic ->
             Box(Modifier.fillMaxSize()) {
                 if (pic.isNotBlank()) HeroImage(
                     pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight(0.78f),
-                    alignment = Alignment.TopEnd, alpha = 0.95f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.4f, fadeBottom = 0.35f
+                    alignment = Alignment.TopEnd, alpha = 0.95f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.4f, fadeBottom = 0.35f, maxUpscale = 4f
                 )
             }
         }
@@ -175,11 +176,12 @@ fun PhoneHome() {
     val density = androidx.compose.ui.platform.LocalDensity.current
     var hotCols by remember { mutableStateOf(3) }
     // 大图海报作背景铺底保留（无轮播卡/继续观看），暗罩保证导航和推荐可读
-    val bgPic = hot.firstOrNull()?.pic ?: data.favs.firstOrNull()?.pic.orEmpty()
+    val bgPic = hot.firstOrNull()?.let { it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) } }
+        ?: data.favs.firstOrNull()?.let { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }.orEmpty()
     Box(Modifier.fillMaxSize()) {
         if (bgPic.isNotBlank()) HeroImage(
             bgPic, Modifier.align(Alignment.TopCenter).fillMaxWidth().height(360.dp),
-            alignment = Alignment.TopCenter, alpha = 0.9f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.15f, fadeBottom = 0.45f
+            alignment = Alignment.TopCenter, alpha = 0.9f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.15f, fadeBottom = 0.45f, maxUpscale = 4f
         )
         Box(Modifier.fillMaxWidth().height(360.dp).background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.45f), 0.45f to Color.Transparent, 1f to c.veil)))
     LazyColumn(

@@ -120,6 +120,47 @@ object PosterUrl {
         return out.values.toList()
     }
 
+    /**
+     * 高清背景链：一条图地址 → 尺寸升级版在前、原图兜底（| 分隔，逐条试，升级版 404 自动退原图）。
+     * 认常见小图写法：TMDB /w185/、?w=300、/300x450/、_thumb/_small 后缀。
+     */
+    fun hdChain(raw: String): String {
+        val out = LinkedHashSet<String>()
+        for (part in raw.split('|').map { it.trim() }.filter { it.isNotBlank() }) {
+            val (u, headers) = splitHeaders(part)
+            val suffix = part.substring(u.length)
+            hdVariants(u).forEach { out.add(it + suffix) }
+            if (headers.isEmpty()) out.add(part)
+        }
+        return out.joinToString("|")
+    }
+
+    private fun hdVariants(u: String): List<String> {
+        val out = LinkedHashSet<String>()
+        var v = u
+        // TMDB 式 /w185/ /w342/ /w500/ → /w1280/
+        v = Regex("/w(\\d{2,4})/").replace(v) { m ->
+            if (m.groupValues[1].toInt() < 1280) "/w1280/" else m.value
+        }
+        // ?w=300 / &width=300 → 1280；高同步放大到 720
+        v = Regex("([?&](?:w|width)=)(\\d+)").replace(v) { m ->
+            if (m.groupValues[2].toInt() < 1280) m.groupValues[1] + "1280" else m.value
+        }
+        v = Regex("([?&](?:h|height)=)(\\d+)").replace(v) { m ->
+            if (m.groupValues[2].toInt() < 720) m.groupValues[1] + "720" else m.value
+        }
+        // /300x450/ → /1280x720/
+        v = Regex("/(\\d{2,4})x(\\d{2,4})/").replace(v) { m ->
+            if (m.groupValues[1].toInt() < 1280) "/1280x720/" else m.value
+        }
+        if (v != u) out.add(v)
+        // _thumb / -small 后缀去掉试原图
+        val noThumb = Regex("(?i)[_-](thumb|small|mini)(?=\\.[a-z0-9]+(?:\\?|$))").replace(u, "")
+        if (noThumb != u) out.add(noThumb)
+        out.add(u)
+        return out.toList()
+    }
+
     /** 第一条能请求的地址（投屏 / 大图等只要一条的地方用）。 */
     fun first(raw: String): String = candidates(raw).firstOrNull()?.url.orEmpty()
 

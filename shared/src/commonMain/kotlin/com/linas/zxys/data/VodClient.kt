@@ -112,7 +112,8 @@ object VodClient {
                 year = o.optString("vod_year"),
                 sourceName = sourceName,
                 typeName = o.optString("type_name"),
-                sourceId = sourceId
+                sourceId = sourceId,
+                backdrop = backdropOf(o)
             )
         }.filterNot { isBlockedType(it.typeName) })
     }
@@ -121,6 +122,12 @@ object VodClient {
     private fun picOf(o: JsonObject): String =
         listOf("vod_pic", "vod_pic_thumb", "vod_pic_original", "vod_pic_slide")
             .map { o.optString(it).trim() }.filter { it.isNotBlank() }.distinct().joinToString("|")
+
+    /** 高清横版背景：slide（横版大图）→ original（原图）→ vod_pic → thumb，每条再尺寸升级、原图兜底。 */
+    private fun backdropOf(o: JsonObject): String =
+        listOf("vod_pic_slide", "vod_pic_original", "vod_pic", "vod_pic_thumb")
+            .map { o.optString(it).trim() }.filter { it.isNotBlank() }.distinct()
+            .joinToString("|") { PosterUrl.hdChain(it) }
 
     /** 是不是 XML 采集站（xml.php；0.4.1 加 MacCMS 的 …/at/xml 写法——旧 WPF ConfigImporter 同款）。 */
     fun isXML(api: String): Boolean {

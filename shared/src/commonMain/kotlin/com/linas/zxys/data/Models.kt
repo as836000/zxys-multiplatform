@@ -82,7 +82,9 @@ data class VodItem(
     val year: String = "",
     val sourceName: String = "",
     val typeName: String = "",
-    val sourceId: String = ""
+    val sourceId: String = "",
+    /** 高清横版背景图链（| 分隔，slide/original 优先 + 尺寸升级）；空则用 pic。 */
+    val backdrop: String = ""
 )
 
 data class Episode(val name: String, val url: String)
