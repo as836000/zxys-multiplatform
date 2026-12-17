@@ -125,7 +125,7 @@ object VodClient {
 
     /** 高清横版背景：slide（横版大图）→ original（原图）→ vod_pic → thumb，每条再尺寸升级、原图兜底。 */
     private fun backdropOf(o: JsonObject): String =
-        listOf("vod_pic_slide", "vod_pic_original", "vod_pic", "vod_pic_thumb")
+        listOf("vod_pic_slide", "vod_pic_bg", "vod_bg", "backdrop_path", "vod_pic_original", "vod_pic", "vod_pic_thumb")
             .map { o.optString(it).trim() }.filter { it.isNotBlank() }.distinct()
             .joinToString("|") { PosterUrl.hdChain(it) }
 

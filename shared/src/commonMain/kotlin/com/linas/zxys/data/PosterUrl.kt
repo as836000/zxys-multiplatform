@@ -153,9 +153,14 @@ object PosterUrl {
         v = Regex("/(\\d{2,4})x(\\d{2,4})/").replace(v) { m ->
             if (m.groupValues[1].toInt() < 1280) "/1280x720/" else m.value
         }
+        // 豆瓣小图 /photo/s_ratio_poster/ → 大图
+        v = v.replace("/photo/s_ratio_poster/", "/photo/l_ratio_poster/")
+        // OSS/七牛裁剪参数整段去掉试原图（x-oss-process / imageView2）
+        v = Regex("([?&])(x-oss-process|imageView2)=[^&]*&?").replace(v) { m -> if (m.groupValues[1] == "?") "?" else "" }
+            .trimEnd('?', '&')
         if (v != u) out.add(v)
         // _thumb / -small 后缀去掉试原图
-        val noThumb = Regex("(?i)[_-](thumb|small|mini)(?=\\.[a-z0-9]+(?:\\?|$))").replace(u, "")
+        val noThumb = Regex("(?i)([_-](thumb|small|mini|mobile)|!thumbnail|@thumb)(?=\\.[a-z0-9]+(?:\\?|$)|$)").replace(u, "")
         if (noThumb != u) out.add(noThumb)
         out.add(u)
         return out.toList()

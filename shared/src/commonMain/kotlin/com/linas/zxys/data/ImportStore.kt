@@ -58,6 +58,9 @@ object ImportStore {
             val o = arr.optJSONObject(i) ?: continue
             val url = o.optString("url").trim()
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            // 播放直链列表（.m3u8/.mp4）不是多仓配置，别误杀
+            val low = url.lowercase().substringBefore("?")
+            if (low.endsWith(".m3u8") || low.endsWith(".mp4") || low.endsWith(".flv") || low.endsWith(".mkv")) continue
             val name = o.optString("name").trim().ifBlank { hostOf(url) }
             if (seen.add("$name|$url")) out.add(MultiRepoEntry(name, url))
         }

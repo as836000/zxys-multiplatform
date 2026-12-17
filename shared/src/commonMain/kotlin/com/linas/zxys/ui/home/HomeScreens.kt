@@ -88,7 +88,13 @@ fun TvHome() {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 0.16f to Color.Transparent, 0.48f to Color.Transparent, 0.72f to c.veil, 1f to c.veil)))
         TvHomeRows(data, hot, firstFocus, Modifier.fillMaxSize().padding(top = 168.dp))
     }
-    LaunchedEffect(Unit) { delay(150); runCatching { firstFocus.requestFocus() } }
+    var focusAsked by remember { mutableStateOf(false) }
+    LaunchedEffect(hot.isNotEmpty(), data.favs.isNotEmpty()) {
+        if (!focusAsked && (hot.isNotEmpty() || data.favs.isNotEmpty())) {
+            focusAsked = true
+            delay(150); runCatching { firstFocus.requestFocus() }
+        }
+    }
 }
 
 /** TV 首页的行（热门 / 收藏）。纵向一次对齐一整行；横向行看得见就不滚、要滚就留边。 */
