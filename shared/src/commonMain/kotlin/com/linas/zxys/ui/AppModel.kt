@@ -125,6 +125,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     // ---- 导航 ----
     fun push(r: Route) { stack.add(r) }
     fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    /** 回首页（播放页右上首页图标）：清栈回主界面首页 tab。 */
+    fun goHome() { stack.clear(); stack.add(Route.Main); tab = HomeTab.Home }
     fun replaceTop(r: Route) {
         if (stack.size > 1) stack[stack.lastIndex] = r else stack.add(r)
     }

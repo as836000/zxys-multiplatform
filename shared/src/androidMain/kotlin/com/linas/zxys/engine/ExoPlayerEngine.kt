@@ -282,17 +282,19 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             )
             .build()
         // 0.4.19：解锁最高码率，改自适应（Lin 拍板）：按实测网速自动升降档，别锁最高硬拉导致卡。
-        // 只留 >1080p 降权（盒子硬解吃不消，只有 4K 一档时仍会选它）；初始带宽估计给中档起步。
+        // 清晰度（Lin 2026-12-17「总感觉不够清晰」）：封顶按屏幕——4K 屏放开到 4K（以前一律封 1080p，
+        // 4K 源在 4K 电视上也被压到 1080）；1080 屏照旧封 1080 保盒子硬解。初始带宽 2.5M→5M，起播后更快升最高档。
+        val maxW = if (com.linas.zxys.data.DisplayCaps.maxPixels > com.linas.zxys.data.DisplayCaps.CAP_1080P) 3840 else 1920
         val selector = DefaultTrackSelector(ctx).apply {
             setParameters(
                 buildUponParameters()
-                    .setMaxVideoSize(1920, 1088)
+                    .setMaxVideoSize(maxW, if (maxW > 1920) 2176 else 1088)
                     .setExceedVideoConstraintsIfNecessary(true)
                     .setExceedRendererCapabilitiesIfNecessary(true)
             )
         }
         selectorRef = selector
-        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(2_500_000L).build()
+        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(5_000_000L).build()
         // 硬解优先（MediaCodecSelector.DEFAULT 先列硬件解码器）；硬解初始化失败才退软解
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)

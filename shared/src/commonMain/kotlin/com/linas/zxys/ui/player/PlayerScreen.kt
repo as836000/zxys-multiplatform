@@ -65,7 +65,7 @@ import kotlin.math.abs
 /** 截图测试注入的假引擎（非空时不起播，画面区画影片图）。 */
 val LocalPreviewEngine = androidx.compose.runtime.staticCompositionLocalOf<com.linas.zxys.platform.PlayerEngine?> { null }
 
-private enum class Panel { Episodes, Lines, Speed, Scale, Channels, Kernel, Subtitles }
+private enum class Panel { Episodes, Lines, Speed, Scale, Channels, Kernel, Subtitles, More }
 
 private val RATES = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
 
@@ -280,6 +280,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
                         ctl.changeKernel(com.linas.zxys.platform.PlayerKernel.entries[i]); panel = null
                     }
                     Panel.Subtitles -> SubtitlePanel(ctl, tv) { panel = null }
+                    Panel.More -> MorePanel(ctl, tv, onPanel = { panel = it }, onDone = { panel = null })
                     Panel.Channels -> ChannelDrawer(ctl, tv, onPick = { panel = null })
                     null -> {}
                 }
@@ -355,20 +356,14 @@ private fun ControlsOverlay(
                 }
                 if (sub.isNotBlank()) Text(sub, color = c.text2, fontSize = if (tv) 20.sp else 14.sp, maxLines = 1, modifier = Modifier.padding(top = 8.dp))
             }
-            val right = if (ctl.isVod) {
-                listOfNotNull((ctl.args as? VodArgs)?.src?.name, ctl.currentLineName.ifBlank { null }).joinToString("  ·  ")
-            } else {
-                val n = ctl.currentChannel?.lines?.size ?: 0
-                listOfNotNull(ctl.liveSourceName.ifBlank { null }, if (n > 1) "线路 ${ctl.lineIdx + 1}/$n" else null).joinToString("  ·  ")
+            // 右上只留图标：投屏 / 首页 / 菜单（源标签和时钟去掉，Lin 2026-12-17）；其余选项收纳进菜单
+            Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp)) {
+                IconCircle(Icons.Outlined.Cast, {
+                    app.openCast(com.linas.zxys.ui.cast.CastRequest(build = { eng -> ctl.castMedia(eng) }, onCasted = { ctl.pauseForCast() }))
+                }, size = backSize)
+                IconCircle(Icons.Outlined.Home, { app.goHome() }, size = backSize)
+                IconCircle(Icons.Outlined.MoreVert, { onPanel(Panel.More) }, size = backSize)
             }
-            if (right.isNotBlank()) Text(
-                right, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1,
-                modifier = Modifier.liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(horizontal = if (tv) 18.dp else 10.dp, vertical = if (tv) 9.dp else 5.dp)
-            )
-            if (tv) Text(
-                localTimeLabel().substring(6, 11), color = c.text2, fontSize = 16.sp,
-                modifier = Modifier.padding(start = 12.dp).liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(horizontal = 18.dp, vertical = 9.dp)
-            )
         }
 
         // ---- 底部：播放键 + 时间 + 进度；胶囊行 ----
@@ -412,30 +407,18 @@ private fun ControlsOverlay(
                 acts.add(onClick)
                 QuickPill(icon, label, value, tv, if (i == 0) pillFocus else null, highlight, selected = i == pillSel, onClick = onClick)
             }
+            // 底部只留选集/台单（+直播收藏）和「更多」；线路/倍速/字幕音轨/画面/内核/全屏收纳进菜单（Lin 2026-12-17）
             Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), modifier = Modifier.horizontalScrollIfPhone(tv)) {
                 if (ctl.isVod) {
                     Pill(Icons.Outlined.FormatListBulleted, "选集", "${ctl.curIdx + 1} / ${ctl.playList.size}") { onPanel(Panel.Episodes) }
-                    Pill(Icons.Outlined.Route, "线路", ctl.currentLineName.ifBlank { "—" }) { if (ctl.lines.size > 1) onPanel(Panel.Lines) else app.toast("这部片只有一条线路") }
-                    Pill(Icons.Outlined.Speed, "倍速", formatSpeed(ctl.speed)) { onPanel(Panel.Speed) }
-                    Pill(Icons.Outlined.Subtitles, "字幕/音轨", subtitlePillValue(ctl)) { onPanel(Panel.Subtitles) }
-                    Pill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label) { onPanel(Panel.Scale) }
-                    if (ctl.hasKernels) Pill(Icons.Outlined.Tune, "内核", ctl.kernel.label) { onPanel(Panel.Kernel) }
                 } else {
                     Pill(Icons.Outlined.FormatListBulleted, "台单", "${ctl.curCh + 1} / ${ctl.channels.size}") { onPanel(Panel.Channels) }
-                    val n = ctl.currentChannel?.lines?.size ?: 0
-                    Pill(Icons.Outlined.Route, "线路", if (n > 0) "${ctl.lineIdx + 1} / $n" else "—") { if (n > 1) ctl.selectLiveLine((ctl.lineIdx + 1) % n) }
-                    Pill(Icons.Outlined.AspectRatio, "画面", ctl.scale.label) { onPanel(Panel.Scale) }
-                    Pill(Icons.Outlined.Subtitles, "音轨", subtitlePillValue(ctl)) { onPanel(Panel.Subtitles) }
-                    if (ctl.hasKernels) Pill(Icons.Outlined.Tune, "内核", ctl.kernel.label) { onPanel(Panel.Kernel) }
                     var fav by remember(ctl.curCh, ctl.lineIdx) { mutableStateOf(ctl.isLiveFav()) }
                     Pill(if (fav) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, "收藏", if (fav) "已收藏" else "", highlight = fav) {
                         fav = ctl.toggleLiveFav(); app.toast(if (fav) "已收藏" else "已取消收藏")
                     }
                 }
-                Pill(Icons.Outlined.Cast, "投屏", com.linas.zxys.cast.Cast.session.collectAsState().value?.takeIf { it.isOpen }?.tv?.name ?: "") {
-                    app.openCast(com.linas.zxys.ui.cast.CastRequest(build = { eng -> ctl.castMedia(eng) }, onCasted = { ctl.pauseForCast() }))
-                }
-                DeviceControls.toggleFullscreen?.let { toggle -> Pill(Icons.Outlined.Fullscreen, "全屏", "F") { toggle() } }
+                Pill(Icons.Outlined.MoreVert, "更多", "") { onPanel(Panel.More) }
             }
             SideEffect { onPillActions(acts.toList()) }
             Spacer(Modifier.height(if (tv) 10.dp else 6.dp))
@@ -711,6 +694,49 @@ private fun SubtitlePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit
             }
         }
     }
+}
+
+/** 收纳菜单：线路/倍速/字幕音轨/画面/内核/全屏（底部胶囊行收起来，Lin 2026-12-17）。遥控焦点落第一项。 */
+@Composable
+private fun MorePanel(ctl: PlayerController, tv: Boolean, onPanel: (Panel) -> Unit, onDone: () -> Unit) {
+    val c = ZxTheme.colors
+    val app = LocalApp.current
+    val first = remember { FocusRequester() }
+    val items = mutableListOf<Triple<String, String, () -> Unit>>()
+    if (ctl.isVod) {
+        items += Triple("线路", ctl.currentLineName.ifBlank { "—" }) {
+            if (ctl.lines.size > 1) onPanel(Panel.Lines) else app.toast("这部片只有一条线路")
+        }
+        items += Triple("倍速", formatSpeed(ctl.speed)) { onPanel(Panel.Speed) }
+        items += Triple("字幕/音轨", subtitlePillValue(ctl)) { onPanel(Panel.Subtitles) }
+    } else {
+        val n = ctl.currentChannel?.lines?.size ?: 0
+        items += Triple("线路", if (n > 0) "${ctl.lineIdx + 1} / $n" else "—") {
+            if (n > 1) { ctl.selectLiveLine((ctl.lineIdx + 1) % n); onDone() } else app.toast("这个台只有一条线路")
+        }
+        items += Triple("音轨", subtitlePillValue(ctl)) { onPanel(Panel.Subtitles) }
+    }
+    items += Triple("画面", ctl.scale.label) { onPanel(Panel.Scale) }
+    if (ctl.hasKernels) items += Triple("内核", ctl.kernel.label) { onPanel(Panel.Kernel) }
+    DeviceControls.toggleFullscreen?.let { toggle -> items += Triple("全屏", "F") { toggle(); onDone() } }
+    PanelBox("菜单", "", tv) {
+        val state = rememberLazyListState()
+        LazyColumn(Modifier.gentleWheel(state), state = state, verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
+            itemsIndexed(items) { i, (label, value, act) ->
+                val shape = RoundedCornerShape(14.dp)
+                Row(
+                    Modifier.fillMaxWidth().zxFocusable(shape, act, 1.04f, if (i == 0) first else null, glow = false)
+                        .liquidGlass(shape, GlassLevel.Clear).padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(label, color = c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+                    if (value.isNotBlank()) Text(value, color = c.text3, fontSize = if (tv) 17.sp else 13.sp, maxLines = 1)
+                    Text(" ›", color = c.text3, fontSize = if (tv) 20.sp else 15.sp)
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { if (tv) { delay(80); runCatching { first.requestFocus() } } }
 }
 
 @Composable
