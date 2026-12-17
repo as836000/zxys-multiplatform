@@ -67,15 +67,13 @@ private fun TvShell() {
             HomeTab.Fav -> FavoritesTab()
             HomeTab.Mine -> SettingsScreen(standalone = false)
         }
-        // 顶部导航（浮在首页大图上）
-        Row(
-            Modifier.fillMaxWidth().padding(start = 96.dp, end = 96.dp, top = 44.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // 顶部导航（浮在首页大图上）：胶囊居中，搜索/投屏/设置靠右；左上角「壳」和图标已去掉
+        Box(
+            Modifier.fillMaxWidth().padding(start = 96.dp, end = 96.dp, top = 44.dp)
         ) {
-            // 主页左上角「壳」字和图标已去掉（Lin 2026-12-17），导航胶囊直接靠左
             // 0.2.8：导航放进一条液态玻璃胶囊（压在大图上也读得清）
             Row(
-                Modifier.liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(6.dp),
+                Modifier.align(Alignment.TopCenter).liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -94,12 +92,15 @@ private fun TvShell() {
                     )
                 }
             }
-            Spacer(Modifier.weight(1f))
-            IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
-            Spacer(Modifier.width(16.dp))
-            IconCircle(Icons.Outlined.Cast, { app.openCast() })
-            Spacer(Modifier.width(16.dp))
-            IconCircle(Icons.Outlined.Settings, { app.push(Route.Settings) })
+            Row(
+                Modifier.align(Alignment.TopEnd),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
+                IconCircle(Icons.Outlined.Cast, { app.openCast() })
+                IconCircle(Icons.Outlined.Settings, { app.push(Route.Settings) })
+            }
         }
     }
 }
