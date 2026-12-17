@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linas.zxys.data.ImportOutcome
 import com.linas.zxys.data.ImportStore
+import com.linas.zxys.data.MultiRepoEntry
 import com.linas.zxys.data.PlatformProfile
 import com.linas.zxys.data.SourceTestState
 import com.linas.zxys.data.SourceTestStatus
@@ -189,9 +190,12 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     val remote = LocalZxLayout.current.isTvDevice
     // 0.4.15：已导列表每行「删」的焦点（删完把焦点送到下一条的「删」，连删不用回头找）
     var focusDelAt by remember { mutableStateOf(-1) }
+    // 多仓：认出后列条目点选（返回先收列表，再按才关弹窗）
+    var multi by remember { mutableStateOf<List<MultiRepoEntry>?>(null) }
+    val multiFocus = remember { FocusRequester() }
     val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
-    ZxBackHandler(enabled = true) { onClose() }
+    ZxBackHandler(enabled = true) { if (multi != null) multi = null else onClose() }
 
     fun reloadHistory() {
         history = app.stores.loadImportHistory()
@@ -227,8 +231,13 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             try {
                 val r = importAndRefresh(app, raw, mode)
                 msg = r.message
-                msgOk = r.ok || r is ImportOutcome.LiveOk
-                if (msgOk) input = ""
+                if (r is ImportOutcome.MultiRepo) {
+                    multi = r.entries
+                    msgOk = true
+                } else {
+                    msgOk = r.ok || r is ImportOutcome.LiveOk
+                    if (msgOk) { input = ""; multi = null }
+                }
                 reloadHistory()
             } finally { busy = false }
         }
@@ -326,6 +335,29 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                 onClick = { doImport(input) }
             )
             ZxButton("取消", primary = false, onClick = onClose)
+        }
+        // 多仓条目：点一条按普通配置地址导入；遥控上下选、OK 导入（焦点亮绿圈）
+        multi?.let { entries ->
+            Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
+            Text("多仓：选一条导入（共 ${entries.size} 条）", color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                entries.forEachIndexed { i, e ->
+                    key(e.name + "|" + e.url) {
+                        val shape = RoundedCornerShape(12.dp)
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .zxFocusable(shape, { if (!busy) doImport(e.url) }, 1.02f, if (i == 0) multiFocus else null, glow = false)
+                                .liquidGlass(shape, GlassLevel.Regular)
+                                .padding(horizontal = 12.dp, vertical = if (tv) 12.dp else 9.dp)
+                        ) {
+                            Text(e.name, color = c.text, fontSize = if (tv) 16.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(e.url, color = c.text3, fontSize = if (tv) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            LaunchedEffect(entries) { delay(80); runCatching { multiFocus.requestFocus() } }
         }
         Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
         Text(
@@ -529,8 +561,10 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
     val current = remember { currentConfigOf(app.stores, live = mode == ImportMode.LIVE) }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
+    var multi by remember { mutableStateOf<List<MultiRepoEntry>?>(null) }
     val firstFocus = remember { FocusRequester() }
-    ZxBackHandler(enabled = true) { onClose() }
+    val multiFocus = remember { FocusRequester() }
+    ZxBackHandler(enabled = true) { if (multi != null) multi = null else onClose() }
     SheetFrame(onClose, widthTv = 0.66f) {
         SheetTitle("导入历史", "点一条重新导入（换配置）")
         if (msg.isNotBlank()) Text(msg, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp))
@@ -547,7 +581,11 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
                             busy = true
                             msg = "导入中…"
                             scope.launch {
-                                try { msg = importAndRefresh(app, raw).message } finally { busy = false }
+                                try {
+                                    val r = importAndRefresh(app, raw)
+                                    msg = r.message
+                                    if (r is ImportOutcome.MultiRepo) multi = r.entries
+                                } finally { busy = false }
                             }
                         }, 1.02f, if (i == 0) firstFocus else null, glow = false)
                             .then(if (sel) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Regular))
@@ -555,6 +593,37 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
                     )
                 }
             }
+        }
+        multi?.let { entries ->
+            Spacer(Modifier.height(14.dp))
+            Text("多仓：选一条导入（共 ${entries.size} 条）", color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                entries.forEachIndexed { i, e ->
+                    key(e.name + "|" + e.url) {
+                        val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
+                        Column(
+                            Modifier.fillMaxWidth().zxFocusable(shape, {
+                                if (busy) return@zxFocusable
+                                busy = true; msg = "导入中…"
+                                scope.launch {
+                                    try {
+                                        val r = importAndRefresh(app, e.url)
+                                        msg = r.message
+                                        if (r is ImportOutcome.MultiRepo) multi = r.entries else if (r.ok) multi = null
+                                    } finally { busy = false }
+                                }
+                            }, 1.02f, if (i == 0) multiFocus else null, glow = false)
+                                .liquidGlass(shape, GlassLevel.Regular)
+                                .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 12.dp else 9.dp)
+                        ) {
+                            Text(e.name, color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(e.url, color = c.text3, fontSize = if (tv) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            LaunchedEffect(entries) { delay(80); runCatching { multiFocus.requestFocus() } }
         }
         Spacer(Modifier.height(14.dp))
         ZxButton("关闭", primary = false, onClick = onClose, focusRequester = if (history.isEmpty()) firstFocus else null)

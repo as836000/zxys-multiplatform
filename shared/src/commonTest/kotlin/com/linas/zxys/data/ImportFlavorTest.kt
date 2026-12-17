@@ -214,6 +214,33 @@ class ImportFlavorTest {
     }
 
     @Test
+    fun multiRepoDisguisedAsCmsUrl() = runTest {
+        // tv.1788.space 实查结构：地址像采集接口，返回 {"code","count","urls":[{name,url}]}，个别 url 为空
+        val multi = """{"code":200,"message":"success","count":4,"urls":[{"name":"白茶杯狐|推荐","url":"https://www.ls660.com/TV/chabeihu.json"},{"name":"小虎斑","url":"https://x.top/xhb.json"},{"name":"DIY上传↓","url":""},{"name":"","url":"https://y.top/a.json"}]}"""
+        for (flavor in listOf(Flavor.Apple, Flavor.Android, Flavor.Windows)) {
+            PlatformProfile.flavor = flavor
+            Http.clientOverride = mock { req ->
+                if (req.url.toString().startsWith("https://tv.1788.space/")) respond(multi, HttpStatusCode.OK)
+                else respond("", HttpStatusCode.NotFound)
+            }
+            val stores = newStores()
+            // 之前误加的假采集源，认出多仓时清掉
+            stores.addVodSources(listOf(VodSource(id = "", name = "tv.1788", api = "https://tv.1788.space/api.php/provide/vod/", kind = "api")))
+            val r = ImportStore.importSourceText(stores, "https://tv.1788.space/api.php/provide/vod/")
+            assertIs<ImportOutcome.MultiRepo>(r, "$flavor: ${r.message}")
+            assertEquals(listOf("白茶杯狐|推荐", "小虎斑", "y.top"), r.entries.map { it.name })
+            assertEquals(0, stores.loadVodSources().size, "$flavor 假源应清掉")
+            assertEquals("https://tv.1788.space/api.php/provide/vod/", stores.loadImportHistory().first())
+        }
+        // 直接粘贴多仓 JSON 也认；真配置（带 sites）不误伤
+        PlatformProfile.flavor = Flavor.Apple
+        val r2 = ImportStore.importSourceText(newStores(), multi)
+        assertIs<ImportOutcome.MultiRepo>(r2, r2.message)
+        assertEquals(null, ImportStore.parseMultiRepo("""{"sites":[],"urls":[{"name":"a","url":"https://a.com/1.json"},{"name":"b","url":"https://b.com/2.json"}]}"""))
+        assertEquals(null, ImportStore.parseMultiRepo(cmsJson))
+    }
+
+    @Test
     fun batchLinesWithNames() = runTest {
         PlatformProfile.flavor = Flavor.Windows
         Http.clientOverride = mock { respond(cmsJson, HttpStatusCode.OK) }

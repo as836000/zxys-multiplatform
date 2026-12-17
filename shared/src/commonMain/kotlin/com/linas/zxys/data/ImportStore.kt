@@ -16,7 +16,13 @@ sealed class ImportOutcome(val message: String, val ok: Boolean) {
     class Ok(message: String) : ImportOutcome(message, true)
     class Fail(message: String) : ImportOutcome(message, false)
     class LiveOk(message: String) : ImportOutcome(message, true)
+
+    /** 多仓列表（{"urls":[{"name","url"}]}）：还没导入，调用方列出条目让用户点选一条再走普通导入。 */
+    class MultiRepo(val entries: List<MultiRepoEntry>, message: String) : ImportOutcome(message, false)
 }
+
+/** 多仓里的一条配置。 */
+data class MultiRepoEntry(val name: String, val url: String)
 
 /**
  * 导入识别核心（导入页 / 扫码推送 / 以后的投屏共用）。来源 android data/ImportStore.kt（fix16，418 行），
@@ -34,6 +40,45 @@ object ImportStore {
     fun isCmsApiUrl(url: String): Boolean {
         val u = url.substringBefore("?").lowercase()
         return u.contains("api.php") || u.contains("xml.php") || u.contains("/provide/")
+    }
+
+    /**
+     * 多仓识别：{"code":200,"count":129,"urls":[{"name":"白茶杯狐","url":"https://…/x.json"},…]}
+     * 地址常伪装成采集接口（…/api.php/provide/vod/），当采集源拉是 0 条。认出后列条目让用户点选。
+     * 要求：没有 sites/lives/list（真配置/采集数据不误伤），urls 至少 2 条且过半是带 http 地址的对象；空 url 不列。
+     */
+    fun parseMultiRepo(text: String): List<MultiRepoEntry>? {
+        val root = parseJsonObjectOrNull(text.trim()) ?: return null
+        if (root.has("sites") || root.has("lives") || root.has("list")) return null
+        val arr = root.optJSONArray("urls") ?: return null
+        if (arr.size < 2) return null
+        val out = mutableListOf<MultiRepoEntry>()
+        val seen = HashSet<String>()
+        for (i in 0 until arr.size) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("url").trim()
+            if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            val name = o.optString("name").trim().ifBlank { hostOf(url) }
+            if (seen.add("$name|$url")) out.add(MultiRepoEntry(name, url))
+        }
+        return if (out.size >= 2 && out.size * 2 >= arr.size) out else null
+    }
+
+    /** 多仓地址之前被误加成采集源的，清掉那个假源（导入历史留着，点它能重新打开多仓列表）。 */
+    private fun dropBogusCmsSource(stores: Stores, url: String) {
+        try {
+            val clean = cleanCmsUrl(url)
+            val doomed = stores.loadVodSources().filter { cleanCmsUrl(it.api) == clean }
+            if (doomed.isNotEmpty()) stores.deleteVodSources(doomed.map { it.id }.toSet())
+        } catch (_: Throwable) { }
+    }
+
+    private fun multiRepoOutcome(stores: Stores, entries: List<MultiRepoEntry>, fromUrl: String?): ImportOutcome {
+        if (fromUrl != null) {
+            dropBogusCmsSource(stores, fromUrl)
+            stores.recordImportHistory(fromUrl)
+        }
+        return ImportOutcome.MultiRepo(entries, "这是多仓列表，共 ${entries.size} 条配置，选一条导入")
     }
 
     /** 12.43：CMS 源名从域名取，去一级后缀（hhzyapi.com → hhzyapi）。 */
@@ -112,6 +157,10 @@ object ImportStore {
         val root = parseJsonObjectOrNull(jsonText)
         if (parseJsonOrNull(jsonText) == null) {
             return ImportOutcome.Fail("内容不是有效的 JSON（${jsonErrorHint(jsonText)}）")
+        }
+        // 多仓列表不是配置：列条目让用户点选（地址伪装成采集接口时也走这里）
+        parseMultiRepo(jsonText)?.let {
+            return multiRepoOutcome(stores, it, historyText.takeIf { h -> h.startsWith("http") })
         }
         // 12.43：直接粘贴/拉回的 CMS 数据列表不是配置。
         if (root != null && !root.has("sites") && root.has("code") && root.has("list")) {
@@ -314,7 +363,12 @@ object ImportStore {
         if (text.startsWith("http://") || text.startsWith("https://")) {
             // 0.4.5：只写到 …/api.php（没参数）的苹果 CMS 地址补成 …/api.php/provide/vod/
             val t = if (!text.contains('?') && text.trimEnd('/').lowercase().endsWith("/api.php")) text.trimEnd('/') + "/provide/vod/" else text
-            if (!PlatformProfile.isAndroid && isCmsApiUrl(t)) return importCmsUrl(stores, t)
+            if (!PlatformProfile.isAndroid && isCmsApiUrl(t)) {
+                // 多仓地址常伪装成采集接口：先拉一遍认内容，是多仓就列条目选，不是再走采集导入
+                val body = VodClient.fetchTextResult(cleanCmsUrl(t)).getOrNull()?.trim().orEmpty()
+                if (body.startsWith("{")) parseMultiRepo(body)?.let { return multiRepoOutcome(stores, it, cleanCmsUrl(t)) }
+                return importCmsUrl(stores, t)
+            }
             return importHttp(stores, t)
         }
         // 12.14：兜底文案回显收到的串（空白折叠、截 60 字）。
@@ -385,6 +439,8 @@ object ImportStore {
             recordMapping(stores, text, emptyList(), listOf(text))
             return ImportOutcome.LiveOk("已加直播订阅「$name」，去直播页刷新就能看")
         }
+        // 多仓：地址长得像采集接口、返回的却是配置列表——先认它，别当采集源加（安卓捷径在下面）
+        if (body0.startsWith("{")) parseMultiRepo(body0)?.let { return multiRepoOutcome(stores, it, text) }
         // 12.43：单个 CMS 采集接口地址——URL 本身就是源（安卓：拉通就加）
         if (PlatformProfile.isAndroid && isCmsApiUrl(text) && (isOriginal || kind == ImportSniff.Kind.CmsJson || kind == ImportSniff.Kind.CmsXml)) {
             val name = cmsNameOf(text)
