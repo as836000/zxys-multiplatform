@@ -72,8 +72,7 @@ private fun TvShell() {
             Modifier.fillMaxWidth().padding(start = 96.dp, end = 96.dp, top = 44.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Logo(big = true)
-            Spacer(Modifier.width(44.dp))
+            // 主页左上角「壳」字和图标已去掉（Lin 2026-12-17），导航胶囊直接靠左
             // 0.2.8：导航放进一条液态玻璃胶囊（压在大图上也读得清）
             Row(
                 Modifier.liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(6.dp),
@@ -159,13 +158,13 @@ private fun PhoneBottomBar(modifier: Modifier) {
     }
 }
 
-/** 手机顶部：Logo + 搜索 + 投屏。 */
+/** 手机顶部：标题（主页不显示「壳」和图标）+ 搜索 + 投屏。 */
 @Composable
 fun PhoneHeader(title: String? = null) {
     val app = LocalApp.current
     val c = ZxTheme.colors
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (title == null) Logo(big = false) else Text(title, color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Black)
+        if (title != null) Text(title, color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.weight(1f))
         IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
         Spacer(Modifier.width(12.dp))
