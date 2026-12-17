@@ -27,13 +27,27 @@ android {
             abiFilters += if (one != null) listOf(one) else listOf("armeabi-v7a", "arm64-v8a")
         }
     }
+    signingConfigs {
+        create("release") {
+            // 正式签名（Lin 2026-12-17 定这批换）：密钥库与口令只从环境变量读，CI 由 GitHub Secrets 注入，
+            // 绝不提交进仓库。本地没设环境变量时此配置为空，release 退回 debug 签（见下）。
+            val ksPath = System.getenv("ZXYS_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("ZXYS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ZXYS_KEY_ALIAS")
+                keyPassword = System.getenv("ZXYS_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
-            // 0.4.3：发布包走 release + R8 保守裁剪（不混淆不优化，只删没用到的 Compose 类，见 proguard-rules.pro），
-            // 仍用同一把 debug key 签（证书 SHA-256 aa8f6345…8dbe），可覆盖安装 0.4.2 及以前的 debug 包。
+            // 0.4.3：发布包走 release + R8 保守裁剪（不混淆不优化，只删没用到的 Compose 类，见 proguard-rules.pro）。
+            // 2026-12-17 起正式证书签名（旧 debug 签包不能覆盖装，须卸载重装、源重导）；无密钥环境时退 debug。
             isMinifyEnabled = true
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (!System.getenv("ZXYS_KEYSTORE_PATH").isNullOrBlank())
+                signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
         }
     }

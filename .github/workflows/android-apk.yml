@@ -24,9 +24,18 @@ jobs:
           python-version: "3.10"
       - uses: gradle/actions/setup-gradle@v4
       # 0.4.17：分架构出两个 release 包（a7=armeabi-v7a 给魔盒等 32 位盒子，a8=arm64-v8a）
+      # 2026-12-17：正式证书签名，密钥库/口令走 Secrets 注入到 runner 临时目录，不进仓库
       - name: Build release APKs (a7 + a8)
+        env:
+          ZXYS_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ZXYS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ZXYS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ZXYS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
+          test -n "$ZXYS_KEYSTORE_BASE64" || { echo "缺正式签名 Secrets，停构建别出 debug 包"; exit 1; }
+          echo "$ZXYS_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/zxys-release.keystore"
+          export ZXYS_KEYSTORE_PATH="$RUNNER_TEMP/zxys-release.keystore"
           ./gradlew :androidApp:assembleRelease -PzxysAbi=armeabi-v7a --no-daemon --console=plain
           VER=$(grep -o 'versionName = "[^"]*"' androidApp/build.gradle.kts | cut -d'"' -f2)
           cp androidApp/build/outputs/apk/release/*.apk zxys-next-$VER-a7.apk
