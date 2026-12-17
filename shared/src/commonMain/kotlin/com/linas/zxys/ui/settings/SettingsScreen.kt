@@ -86,30 +86,20 @@ fun SettingsScreen(standalone: Boolean) {
             SyncSettings()
         }
         // 0.4.9：播放内核（用户要求加回这一项）：系统原生默认，播不了自动换备用
-        Group("播放") {
-            if (com.linas.zxys.platform.NativePlayers.factory != null) {
-                SettingRow(
-                    "播放内核",
-                    "系统原生（${com.linas.zxys.platform.nativePlayerName()}）更省电更流畅；播不了会自动换备用（${com.linas.zxys.platform.backupPlayerName()}）",
-                    app.playerKernel.label,
-                ) {
-                    val next = if (app.playerKernel == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.PlayerKernel.Backup else com.linas.zxys.platform.PlayerKernel.Native
-                    app.changePlayerKernel(next)
-                    app.toast("默认播放内核：${next.label}")
-                }
-            } else com.linas.zxys.platform.NativePlayers.unavailableReason?.let { why ->
-                // 0.4.15：本机系统原生内核用不了（如天猫魔盒 YunOS 旧组件冲突）：只说一句原因，不放假开关
-                SettingRow("播放内核", why, com.linas.zxys.platform.backupPlayerName(), onClick = null)
-            }
-            // 杜比直通：AC3/EAC3 原码给电视/功放解码（环绕声）；关 = 本机解码出声（默认）。
-            // 设备不支持直通时开了可能没声，接功放/支持杜比的电视再开；下次播放生效。
+        if (com.linas.zxys.platform.NativePlayers.factory != null) Group("播放") {
             SettingRow(
-                "杜比直通",
-                "杜比音轨原码输出给电视/功放解码；关则本机解码出声。设备不支持直通开了可能没声，下次播放生效",
-                if (app.dolbyPassthrough) "已开" else "已关",
+                "播放内核",
+                "系统原生（${com.linas.zxys.platform.nativePlayerName()}）更省电更流畅；播不了会自动换备用（${com.linas.zxys.platform.backupPlayerName()}）",
+                app.playerKernel.label,
             ) {
-                app.changeDolbyPassthrough(!app.dolbyPassthrough)
-                app.toast(if (app.dolbyPassthrough) "杜比直通已开，下次播放生效" else "杜比直通已关，本机解码出声")
+                val next = if (app.playerKernel == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.PlayerKernel.Backup else com.linas.zxys.platform.PlayerKernel.Native
+                app.changePlayerKernel(next)
+                app.toast("默认播放内核：${next.label}")
+            }
+        } else com.linas.zxys.platform.NativePlayers.unavailableReason?.let { why ->
+            // 0.4.15：本机系统原生内核用不了（如天猫魔盒 YunOS 旧组件冲突）：只说一句原因，不放假开关
+            Group("播放") {
+                SettingRow("播放内核", why, com.linas.zxys.platform.backupPlayerName(), onClick = null)
             }
         }
         // 0.4.18：解析接口区藏起来不显示（Lin 定）；解析功能保留，默认线路照常工作

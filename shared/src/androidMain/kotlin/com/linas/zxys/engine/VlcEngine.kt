@@ -116,8 +116,6 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         private set
 
     private fun libVlcOptions(): ArrayList<String> = baseOptions().apply {
-        // 杜比直通（设置开关）：AC3/EAC3 原码输出给电视/功放；关 = VLC 本机解码下混出声
-        if (com.linas.zxys.platform.NativePlayers.audioPassthrough) add("--spdif")
         if (safeMode && profile != VlcProfile.MUSIC) {
             // 0.2.2 兼容模式：不走 MediaCodec，全软解（32 位老机型硬解 + surface 组合最容易原生崩）。
             remove("--avcodec-hw=any")

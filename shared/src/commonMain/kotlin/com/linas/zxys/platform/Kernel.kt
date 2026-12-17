@@ -42,12 +42,6 @@ object NativePlayers {
     }
     /** 设置里选的默认内核（AppModel 启动时读 ui_prefs.json 写进来）。 */
     var preferred: PlayerKernel = PlayerKernel.Native
-    /**
-     * 杜比直通（AC3/EAC3 原码输出给电视/功放解码，设置开关，默认关）。
-     * VLC 内核靠 --spdif；ExoPlayer 设备上报支持时本就直通；MPV/AVPlayer 解码出声。
-     * 开了但设备不支持直通可能没声，所以默认关、用户接功放再开。
-     */
-    var audioPassthrough: Boolean = false
     /** 0.4.15：用户没在设置里选过时的默认内核（安卓 6.0 以下 = 备用 libVLC，同 fix16 只用 libVLC）。 */
     var defaultKernel: PlayerKernel = PlayerKernel.Native
     /** 0.4.15：本机系统原生内核用不了的原因（null = 能用；非 null 时 [factory] 也已置空，界面只用备用并明说）。 */
