@@ -1,5 +1,8 @@
 package com.linas.zxys.ui.home
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -9,6 +12,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,8 +71,22 @@ fun TvHome() {
         }
         return
     }
-    // 顶部导航浮层下面直接是热门行（英雄大图区已去掉）；初始焦点落第一张热门卡，没有热门落收藏
-    TvHomeRows(data, hot, firstFocus, Modifier.fillMaxSize().padding(top = 168.dp))
+    // 大图海报作背景铺底保留（无继续观看文字/按钮/横排），暗罩保证导航和推荐可读；导航与热门压在大图上
+    val c = ZxTheme.colors
+    val bgPic = hot.firstOrNull()?.pic ?: data.favs.firstOrNull()?.pic.orEmpty()
+    Box(Modifier.fillMaxSize()) {
+        Crossfade(targetState = bgPic, animationSpec = if (PerfFlags.animations) tween(450) else androidx.compose.animation.core.snap(), label = "homeBg") { pic ->
+            Box(Modifier.fillMaxSize()) {
+                if (pic.isNotBlank()) HeroImage(
+                    pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight(0.78f),
+                    alignment = Alignment.TopEnd, alpha = 0.95f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.4f, fadeBottom = 0.35f
+                )
+            }
+        }
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.40f to c.veil, 0.62f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to Color.Transparent)))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 0.16f to Color.Transparent, 0.48f to Color.Transparent, 0.72f to c.veil, 1f to c.veil)))
+        TvHomeRows(data, hot, firstFocus, Modifier.fillMaxSize().padding(top = 168.dp))
+    }
     LaunchedEffect(Unit) { delay(150); runCatching { firstFocus.requestFocus() } }
 }
 
@@ -155,6 +174,14 @@ fun PhoneHome() {
     // 0.4.5：「热门推荐」列数按宽度（手机 3 列；iPad 竖屏 / 大屏手机横放以前也是 3 列，海报大得离谱）——每列约 ≥120dp
     val density = androidx.compose.ui.platform.LocalDensity.current
     var hotCols by remember { mutableStateOf(3) }
+    // 大图海报作背景铺底保留（无轮播卡/继续观看），暗罩保证导航和推荐可读
+    val bgPic = hot.firstOrNull()?.pic ?: data.favs.firstOrNull()?.pic.orEmpty()
+    Box(Modifier.fillMaxSize()) {
+        if (bgPic.isNotBlank()) HeroImage(
+            bgPic, Modifier.align(Alignment.TopCenter).fillMaxWidth().height(360.dp),
+            alignment = Alignment.TopCenter, alpha = 0.9f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.15f, fadeBottom = 0.45f
+        )
+        Box(Modifier.fillMaxWidth().height(360.dp).background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.45f), 0.45f to Color.Transparent, 1f to c.veil)))
     LazyColumn(
         Modifier.fillMaxSize().gentleWheel(list)
             .onSizeChanged { sz -> hotCols = (with(density) { sz.width.toDp() }.value - 40f).let { w -> ((w + 12f) / 132f).toInt().coerceIn(3, 8) } },
@@ -224,5 +251,6 @@ fun PhoneHome() {
                 }
             }
         }
+    }
     }
 }
