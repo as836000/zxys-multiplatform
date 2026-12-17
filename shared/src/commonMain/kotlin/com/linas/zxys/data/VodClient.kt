@@ -123,9 +123,13 @@ object VodClient {
         listOf("vod_pic", "vod_pic_thumb", "vod_pic_original", "vod_pic_slide")
             .map { o.optString(it).trim() }.filter { it.isNotBlank() }.distinct().joinToString("|")
 
-    /** 高清横版背景：slide（横版大图）→ original（原图）→ vod_pic → thumb，每条再尺寸升级、原图兜底。 */
+    /**
+     * 高清横版背景：只认 slide / bg / backdrop_path / original 这类大图字段，每条再尺寸升级、原图兜底。
+     * 不再把 vod_pic / thumb 塞进来——采集站常只有 270px 竖海报，混进来首页分不清真假大图，
+     * 拿小海报放大铺半屏必然糊（Lin 2026-12-17 实机）。没有大图字段就回空，首页再决定怎么兜底。
+     */
     private fun backdropOf(o: JsonObject): String =
-        listOf("vod_pic_slide", "vod_pic_bg", "vod_bg", "backdrop_path", "vod_pic_original", "vod_pic", "vod_pic_thumb")
+        listOf("vod_pic_slide", "vod_pic_bg", "vod_bg", "backdrop_path", "vod_pic_original")
             .map { o.optString(it).trim() }.filter { it.isNotBlank() }.distinct()
             .joinToString("|") { PosterUrl.hdChain(it) }
 

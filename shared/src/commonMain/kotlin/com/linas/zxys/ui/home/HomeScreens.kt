@@ -36,6 +36,16 @@ private class HomeData(app: com.linas.zxys.ui.AppModel) {
     var favs by mutableStateOf(app.favorites())
 }
 
+/**
+ * 首页背景图选图：优先挑带真高清横版大图（backdrop 字段）的那条，没有的片跳过看下一条；
+ * 全都没有才退回第一条的海报（hdChain 升级版在前），再退收藏海报。
+ */
+private fun homeBackdrop(hot: List<VodItem>, favs: List<com.linas.zxys.data.FavoriteVod>): String =
+    hot.firstOrNull { it.backdrop.isNotBlank() }?.backdrop
+        ?: hot.firstOrNull()?.let { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }
+        ?: favs.firstOrNull()?.let { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }
+        ?: ""
+
 /** 12.49：点海报不直接进当前源详情（源一坏就全坏）——带片名去聚合搜索，各源版本列出来再挑。 */
 fun openBySearch(app: com.linas.zxys.ui.AppModel, item: VodItem) {
     if (item.name.isNotBlank()) app.push(Route.Search(prefill = item.name, origin = item))
@@ -73,20 +83,25 @@ fun TvHome() {
     }
     // 大图海报作背景铺底保留（无继续观看文字/按钮/横排），暗罩保证导航和推荐可读；导航与热门压在大图上
     val c = ZxTheme.colors
-    val bgPic = hot.firstOrNull()?.let { it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) } }
-        ?: data.favs.firstOrNull()?.let { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }.orEmpty()
-    Box(Modifier.fillMaxSize()) {
+    val bgPic = homeBackdrop(hot, data.favs)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         Crossfade(targetState = bgPic, animationSpec = if (PerfFlags.animations) tween(450) else androidx.compose.animation.core.snap(), label = "homeBg") { pic ->
             Box(Modifier.fillMaxSize()) {
                 if (pic.isNotBlank()) HeroImage(
-                    pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.62f).fillMaxHeight(0.78f),
-                    alignment = Alignment.TopEnd, alpha = 0.95f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.4f, fadeBottom = 0.35f, maxUpscale = 4f
+                    pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.68f).fillMaxHeight(0.82f),
+                    // maxUpscale 压回 1.6：采集站只有 270px 竖海报时不再放大 4 倍铺半屏（糊+发白，Lin 实机），
+                    // 小图按 1.6 倍封顶靠右显示、边缘淡出；真高清横版图本身够大，不受影响照样铺满。
+                    alignment = Alignment.TopEnd, alpha = 1f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.28f, fadeBottom = 0.25f, maxUpscale = 1.6f
                 )
             }
         }
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.40f to c.veil, 0.62f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 0.16f to Color.Transparent, 0.48f to Color.Transparent, 0.72f to c.veil, 1f to c.veil)))
-        TvHomeRows(data, hot, firstFocus, Modifier.fillMaxSize().padding(top = 168.dp))
+        // 罩子减淡：右边大图区不加雾，只在左侧文字区和底部热门行处压暗
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.30f to c.veil, 0.52f to c.veil.copy(alpha = c.veil.alpha * 0.32f), 0.72f to Color.Transparent, 1f to Color.Transparent)))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.35f), 0.14f to Color.Transparent, 0.55f to Color.Transparent, 0.85f to c.veil.copy(alpha = c.veil.alpha * 0.72f), 1f to c.veil)))
+        // 热门行下推到下部，上半留给大图展示（Lin 2026-12-17）；按屏高 40% 算，矮屏至少 240dp、高屏封顶 430dp。
+        // 中间没有可聚焦元素，遥控从导航按「下」几何焦点直达热门卡，路径不断。
+        val topPad = (maxHeight * 0.40f).coerceIn(240.dp, 430.dp)
+        TvHomeRows(data, hot, firstFocus, Modifier.fillMaxSize().padding(top = topPad))
     }
     var focusAsked by remember { mutableStateOf(false) }
     LaunchedEffect(hot.isNotEmpty(), data.favs.isNotEmpty()) {
@@ -182,14 +197,14 @@ fun PhoneHome() {
     val density = androidx.compose.ui.platform.LocalDensity.current
     var hotCols by remember { mutableStateOf(3) }
     // 大图海报作背景铺底保留（无轮播卡/继续观看），暗罩保证导航和推荐可读
-    val bgPic = hot.firstOrNull()?.let { it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) } }
-        ?: data.favs.firstOrNull()?.let { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }.orEmpty()
+    val bgPic = homeBackdrop(hot, data.favs)
     Box(Modifier.fillMaxSize()) {
         if (bgPic.isNotBlank()) HeroImage(
-            bgPic, Modifier.align(Alignment.TopCenter).fillMaxWidth().height(360.dp),
-            alignment = Alignment.TopCenter, alpha = 0.9f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.15f, fadeBottom = 0.45f, maxUpscale = 4f
+            bgPic, Modifier.align(Alignment.TopCenter).fillMaxWidth().height(430.dp),
+            // 同 TV：小海报不放大 4 倍（糊），1.6 倍封顶；真高清图照样铺满
+            alignment = Alignment.TopCenter, alpha = 1f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.12f, fadeBottom = 0.35f, maxUpscale = 1.6f
         )
-        Box(Modifier.fillMaxWidth().height(360.dp).background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.45f), 0.45f to Color.Transparent, 1f to c.veil)))
+        Box(Modifier.fillMaxWidth().height(430.dp).background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.30f), 0.40f to Color.Transparent, 0.78f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to c.veil)))
     LazyColumn(
         Modifier.fillMaxSize().gentleWheel(list)
             .onSizeChanged { sz -> hotCols = (with(density) { sz.width.toDp() }.value - 40f).let { w -> ((w + 12f) / 132f).toInt().coerceIn(3, 8) } },
@@ -211,6 +226,8 @@ fun PhoneHome() {
                 }
             }
         }
+        // 热门/收藏下推，上半留给大图展示（同 TV，Lin 2026-12-17）；没片时不留空
+        if (hot.isNotEmpty() || data.favs.isNotEmpty()) item("heroSpace") { Spacer(Modifier.height(150.dp)) }
         if (data.favs.isNotEmpty()) item("favs") {
             Column {
                 SectionTitle("我的收藏", modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp))
