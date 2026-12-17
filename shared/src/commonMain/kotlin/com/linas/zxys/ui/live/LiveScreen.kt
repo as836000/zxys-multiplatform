@@ -188,6 +188,8 @@ private fun ChannelCard(ch: MergedChannel, epg: Map<String, List<EpgProg>>, tv: 
             .padding(horizontal = if (tv) 24.dp else 16.dp, vertical = if (tv) 20.dp else 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            ChannelLogo(ch.name, ch.logo, Modifier.size(width = if (tv) 64.dp else 46.dp, height = if (tv) 38.dp else 28.dp))
+            Spacer(Modifier.width(if (tv) 14.dp else 10.dp))
             Text(ch.name, color = if (lit) c.accent2 else c.text, fontSize = if (tv) 23.sp else 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (ch.lines.size > 1) Text("${ch.lines.size} 线", color = c.accent, fontSize = if (tv) 14.sp else 11.sp)
         }

@@ -797,7 +797,9 @@ private fun ChannelDrawer(ctl: PlayerController, tv: Boolean, onPick: () -> Unit
                         .padding(horizontal = 18.dp, vertical = if (tv) 14.dp else 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${iv.index + 1}", color = c.text3, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.width(if (tv) 52.dp else 34.dp))
+                    Text("${iv.index + 1}", color = c.text3, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.width(if (tv) 44.dp else 30.dp))
+                    ChannelLogo(ch.name, ch.logo, Modifier.size(width = if (tv) 64.dp else 44.dp, height = if (tv) 38.dp else 28.dp))
+                    Spacer(Modifier.width(if (tv) 16.dp else 10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(ch.name, color = if (cur) c.accent2 else c.text, fontSize = if (tv) 21.sp else 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (now != null) Text(now.title, color = c.text3, fontSize = if (tv) 15.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

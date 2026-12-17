@@ -48,7 +48,7 @@ object PlaylistParser {
                     if (n.isEmpty()) n = attrs["tvg-name"].orEmpty()
                     name = n
                     group = attrs["group-title"]?.takeIf { it.isNotEmpty() } ?: extGrp ?: ""
-                    logo = attrs["tvg-logo"].orEmpty()
+                    logo = attrs["tvg-logo"]?.takeIf { it.isNotEmpty() } ?: attrs["logo"].orEmpty()
                     catchup = attrs["catchup-source"].orEmpty()
                     catchupDays = attrs["catchup-days"]?.toIntOrNull() ?: 0
                     ua = attrs["http-user-agent"].orEmpty()

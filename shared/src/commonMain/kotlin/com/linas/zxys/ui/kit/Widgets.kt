@@ -41,6 +41,24 @@ import com.linas.zxys.theme.ZxTheme
 
 /* ---------------- 图片 ---------------- */
 
+/**
+ * 直播台标（m3u tvg-logo）：等比完整显示不裁；没台标/拉不到给深色占位 + 台名首字，绝不白块。
+ */
+@Composable
+fun ChannelLogo(name: String, logo: String, modifier: Modifier = Modifier) {
+    val c = ZxTheme.colors
+    Box(
+        modifier.clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.06f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (logo.isNotBlank()) {
+            ZxImage(logo, Modifier.fillMaxSize().padding(3.dp), contentScale = ContentScale.Fit)
+        } else {
+            Text(name.take(1), color = c.accent2.copy(alpha = 0.7f), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 /** 网络图（Coil 3）。地址为空或加载失败时画占位（深色渐变 + 片名首字）。 */
 @Composable
 fun ZxImage(

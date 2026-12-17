@@ -124,7 +124,10 @@ data class MergedChannel(
     val group: String = "",
     val source: String = "",
     val lines: List<LiveChannel>
-)
+) {
+    /** 台标：取第一条带 tvg-logo 的线路（合并时各线路台标可能不全）。 */
+    val logo: String get() = lines.firstOrNull { it.logo.isNotBlank() }?.logo.orEmpty()
+}
 
 data class LiveSubscription(val id: String, val name: String, val url: String, val ua: String = "") {
     fun toJson() = buildJsonObject { put("id", id); put("name", name); put("url", url); put("ua", ua) }
