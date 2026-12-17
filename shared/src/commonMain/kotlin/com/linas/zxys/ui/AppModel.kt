@@ -93,7 +93,18 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         else com.linas.zxys.platform.PlayerKernel.of(k)
     })
         private set
-    init { com.linas.zxys.platform.NativePlayers.preferred = playerKernel }
+    /** 杜比直通开关（默认关，接电视/功放再开；开了设备不支持可能没声）。 */
+    var dolbyPassthrough by mutableStateOf(prefsObj().optBoolean("dolbyPassthrough", false))
+        private set
+    init {
+        com.linas.zxys.platform.NativePlayers.preferred = playerKernel
+        com.linas.zxys.platform.NativePlayers.audioPassthrough = dolbyPassthrough
+    }
+    fun changeDolbyPassthrough(on: Boolean) {
+        dolbyPassthrough = on
+        com.linas.zxys.platform.NativePlayers.audioPassthrough = on
+        savePrefs()
+    }
     fun changePlayerKernel(k: com.linas.zxys.platform.PlayerKernel) {
         playerKernel = k
         com.linas.zxys.platform.NativePlayers.preferred = k
@@ -107,6 +118,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             put("focusOutline", focusOutline)
             put("backdrop", backdropLevel)
             put("kernel", playerKernel.id)
+            put("dolbyPassthrough", dolbyPassthrough)
         })
     }
 

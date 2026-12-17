@@ -32,6 +32,7 @@ object VlcjRuntime {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
     private val factories = HashMap<VlcjProfile, MediaPlayerFactory>()
+    private var factoriesPassthrough: Boolean? = null
     @Volatile private var discovery: Boolean? = null
 
     /** 上一次找库/建实例失败的原因（给播放页报错用）。 */
@@ -129,6 +130,8 @@ object VlcjRuntime {
             VlcjProfile.LIVE -> listOf("--network-caching=5000", "--live-caching=300", "--file-caching=300")
             VlcjProfile.VOD -> listOf("--network-caching=1500", "--live-caching=300", "--file-caching=1000") // 起播优化：旧 5000 固定多等几秒
         }
+        // 杜比直通（设置开关）：AC3/EAC3 原码输出给电视/功放；关 = VLC 本机解码下混出声
+        if (com.linas.zxys.platform.NativePlayers.audioPassthrough) base += "--spdif"
         return base
     }
 
@@ -141,6 +144,11 @@ object VlcjRuntime {
     /** 每个档一个 libVLC 实例（进程内复用，不释放；播放器每一路新建、后台释放）。失败返回 null，原因在 [lastError]。 */
     @Synchronized
     fun factory(profile: VlcjProfile): MediaPlayerFactory? {
+        // 杜比直通开关变了：旧实例选项里没带/带了 --spdif，丢弃重建（旧实例不释放，同进程复用策略）
+        if (factoriesPassthrough != com.linas.zxys.platform.NativePlayers.audioPassthrough) {
+            factories.clear()
+            factoriesPassthrough = com.linas.zxys.platform.NativePlayers.audioPassthrough
+        }
         factories[profile]?.let { return it }
         if (!discover()) return null
         return try {
