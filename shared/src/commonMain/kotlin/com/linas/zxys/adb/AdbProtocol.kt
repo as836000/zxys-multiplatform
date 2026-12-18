@@ -164,6 +164,40 @@ object AdbText {
     fun parsePackages(out: String): List<String> =
         out.lines().map { it.trim() }.filter { it.startsWith("package:") }.map { it.removePrefix("package:").substringAfterLast('=').trim() }
             .filter { it.isNotBlank() }.distinct().sorted()
+
+    // ---- 电视桌面（HOME）：解析默认桌面 / 某个包的桌面入口 ----
+    private val componentRe = Regex("([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+)/[A-Za-z0-9_.$]+")
+
+    /** 组件名能不能直接拼进 shell 命令（只许包名/类名字符；读不出的、带空格引号的绝不拼）。 */
+    fun isSafeComponent(c: String): Boolean =
+        c.length in 4..300 && componentRe.matchEntire(c) != null
+
+    /** `cmd package resolve-activity --brief ... HOME` 输出 → 组件（相对类名展开成全名）；认不出 null。 */
+    fun parseHomeResolve(out: String): String? {
+        for (line in out.lines().reversed()) {
+            val m = componentRe.find(line.trim()) ?: continue
+            val pkg = m.groupValues[1]
+            val act = m.value.substringAfter('/')
+            return if (act.startsWith(".")) "$pkg/$pkg$act" else "$pkg/$act"
+        }
+        return null
+    }
+
+    /** dumpsys 包信息里找该包声明的 HOME 入口：Resolver Table 的 HOME 段内、属于该包的第一个组件。 */
+    fun parseHomeComponent(dumpsysOut: String, pkg: String): String? {
+        var inHome = false
+        for (raw in dumpsysOut.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty()) { inHome = false; continue }
+            if (line.startsWith("android.intent.category.HOME")) { inHome = true; continue }
+            if (!inHome) continue
+            val m = componentRe.find(line) ?: continue
+            if (m.groupValues[1] != pkg) continue
+            val act = m.value.substringAfter('/')
+            return if (act.startsWith(".")) "$pkg/$pkg$act" else "$pkg/$act"
+        }
+        return null
+    }
 }
 
 /** 0.4.8：电视的系统 / CPU / 已装版本（一条 shell 读全）。 */

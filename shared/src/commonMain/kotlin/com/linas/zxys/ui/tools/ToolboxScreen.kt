@@ -157,7 +157,7 @@ fun ToolboxScreen() {
                 color = if (conn?.isConnected == true) c.accent else c.text2, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold
             )
             if (busy.isNotBlank() || msg.isNotBlank()) Text(
-                listOf(if (busy.isNotBlank() && busy != "安装" && busy != "装壳" && msg.isBlank()) "正在$busy…" else "", msg).filter { it.isNotBlank() }.joinToString("  "),
+                listOf(if (busy.isNotBlank() && busy != "安装" && busy != "装壳" && busy != "装桌面" && busy != "恢复桌面" && msg.isBlank()) "正在$busy…" else "", msg).filter { it.isNotBlank() }.joinToString("  "),
                 color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp)
             )
             Spacer(Modifier.height(10.dp))
@@ -183,6 +183,11 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     var reinstall by remember(d.key) { mutableStateOf(false) }
     var fail by remember(d.key) { mutableStateOf("") }
     var localApk by remember { mutableStateOf<ApkSource?>(null) }
+    var desktopApk by remember { mutableStateOf<ApkSource?>(null) }
+    var desktopLink by remember { mutableStateOf("") }
+    var deskStep by remember { mutableStateOf("") }
+    var deskFail by remember { mutableStateOf("") }
+    var origHome by remember(d.key) { mutableStateOf(TvToolbox.homeOriginal(d.key)) }
     val pickScope = rememberCoroutineScope()
     // 拖进来的文件（桌面）
     DisposableEffect(Unit) {
@@ -221,6 +226,68 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
         }
         step = "安装完成 ✓"
         return "$label 安装完成"
+    }
+
+    // ---- 给电视装桌面：记原桌面 → 查兼容 → 装 → 找入口 → 试设默认并回读验证。只改默认选择，绝不禁用原桌面 ----
+    suspend fun installDesktopApk(cn: AdbConnection, apk: ApkSource): String {
+        deskFail = ""
+        val ti = cn.tvInfo()
+        info = "电视：${ti.summary.ifBlank { "未知系统" }}"
+        TvToolbox.desktopIncompatibleReason(ti, apk.name)?.let { why ->
+            deskStep = ""; deskFail = why; return why
+        }
+        val before = runCatching { cn.listPackages(true) }.getOrDefault(emptyList())
+        val original = runCatching { cn.homeActivity() }.getOrNull()
+        if (original != null) {
+            TvToolbox.rememberHomeOriginal(d.key, original)
+            origHome = original
+        }
+        deskStep = "正在把桌面装到电视上…"
+        installApk(cn, apk, "桌面 ${apk.name}")
+        step = ""
+        deskStep = "装好了，正在找桌面入口…"
+        val after = runCatching { cn.listPackages(true) }.getOrDefault(emptyList())
+        var component: String? = null
+        for (p in after.filter { it !in before }) {
+            component = cn.homeComponentForPackage(p)
+            if (component != null) break
+        }
+        if (component == null) {
+            deskStep = ""
+            val why = "桌面已装到电视上，但没找到它的桌面入口，没自动设默认。请在电视上打开一次这个桌面（在应用列表里找它），系统询问时选它为默认；想换回原来的可点「恢复原桌面」。" +
+                (original?.let { " 原来的默认桌面是：$it（不会被禁用）。" } ?: "")
+            deskFail = why
+            return why
+        }
+        deskStep = "找到桌面入口 $component，正在设为默认桌面…"
+        runCatching { cn.setHomeActivity(component) }
+        val nowHome = runCatching { cn.homeActivity() }.getOrNull()
+        deskStep = ""
+        return if (nowHome == component) {
+            "桌面已装好并设为默认 ✓（$component）\n按遥控器主页键试试；想换回原来的，进工具箱点「恢复原桌面」。" +
+                (original?.let { "\n原来的桌面已记下：$it，不会被禁用。" } ?: "")
+        } else {
+            val why = "桌面已装到电视上，但没能自动设成默认（电视上读到的默认桌面：${nowHome ?: "未知"}）。请在电视上打开一次新桌面并选它为默认，或在系统设置里选默认桌面。原来的桌面不会被禁用，随时可点「恢复原桌面」。"
+            deskFail = why
+            why
+        }
+    }
+
+    fun restoreDesktop() {
+        val orig = TvToolbox.homeOriginal(d.key) ?: run { app.toast("还没记下原桌面，先装一次桌面再试恢复"); return }
+        deskFail = ""
+        act("恢复桌面") { cn ->
+            deskStep = "正在恢复原来的默认桌面…"
+            runCatching { cn.setHomeActivity(orig) }
+            val nowHome = runCatching { cn.homeActivity() }.getOrNull()
+            deskStep = ""
+            if (nowHome == orig) "已恢复原来的默认桌面 ✓（$orig）"
+            else {
+                val why = "没能自动恢复默认桌面（当前：${nowHome ?: "未知"}）。请在电视上打开原来的桌面并选它为默认；原来的桌面组件：$orig"
+                deskFail = why
+                why
+            }
+        }
     }
 
     // 0.4.12：一键装的失败原因就显示在按钮下面（以前只写在页面顶部的小字状态行，手机上往下翻到安装区就看不见 → 像是点了没反应），并给「重试」
@@ -327,6 +394,59 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
             if (!fail.startsWith("装不了")) ZxButton("重试", Icons.Outlined.SystemUpdateAlt, primary = false, onClick = { oneTap() })
         }
     }
+
+    // ---------------- 电视桌面 ----------------
+    SectionLabel("电视桌面")
+    Text(
+        "把一个电视桌面 APK 装到电视上，并试着设为默认桌面。原来的桌面会提前记下、不会被禁用，想换回来点「恢复原桌面」。",
+        color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
+    )
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FilePicker.pickApk?.let { pick ->
+            ZxButton("给电视装桌面", Icons.Outlined.Home, primary = false, onClick = {
+                pickScope.launch {
+                    val apk = try { pick() } catch (e: CancellationException) { throw e } catch (e: Throwable) { app.toast(if (e is com.linas.zxys.adb.AdbException) e.message ?: "读不了这个文件" else "读不了这个文件：${e.message ?: ""}"); null }
+                    if (apk == null) return@launch
+                    if (!apk.name.endsWith(".apk", true)) { app.toast("请选 .apk 文件（或里面带 apk 的 .zip）"); return@launch }
+                    desktopApk = apk
+                    deskStep = ""; deskFail = ""
+                }
+            })
+        }
+        if (origHome != null) ZxButton("恢复原桌面", Icons.Outlined.Refresh, primary = false, onClick = { restoreDesktop() })
+    }
+    Spacer(Modifier.height(10.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        GlassField(desktopLink, { desktopLink = it }, "粘贴桌面 APK 直链（.apk 或 .zip）", Modifier.weight(1f))
+        ZxButton("下载并装桌面", Icons.Outlined.SystemUpdateAlt, primary = false, onClick = {
+            val url = desktopLink.trim()
+            if (!url.startsWith("http", true)) { app.toast("先粘贴完整的下载链接"); return@ZxButton }
+            act("装桌面") { cn ->
+                deskStep = "正在下载桌面 APK…"
+                val name = url.substringAfterLast('/').substringBefore('?').ifBlank { "desktop.apk" }
+                val apk = TvToolbox.download(url, name) { s, t ->
+                    deskStep = if (t > 0 && s >= t) "已下载过，直接用缓存" else "正在下载桌面 APK " + pct(s, t)
+                }
+                installDesktopApk(cn, apk)
+            }
+        })
+    }
+    val da = desktopApk
+    if (da != null) {
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("将装为电视桌面：${da.name}（${InstallText.mb(da.size)}）", color = c.text, fontSize = if (tv) 18.sp else 14.sp, modifier = Modifier.weight(1f))
+            ZxButton("装到电视并设默认", Icons.Outlined.Home, primary = true, onClick = {
+                desktopApk = null
+                act("装桌面") { cn -> installDesktopApk(cn, da) }
+            })
+            ZxButton("取消", primary = false, onClick = { desktopApk = null })
+        }
+    }
+    if (deskStep.isNotBlank()) Text(deskStep, color = c.accent, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+    if (deskFail.isNotBlank()) Text(deskFail, color = Color(0xFFFF8A80), fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+    if (origHome != null) Text("原来的默认桌面：$origHome", color = c.text3, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp))
 
     // ---------------- 发文字 ----------------
     SectionLabel("发送文字")

@@ -20,6 +20,7 @@ object CrashLog {
     private fun pendingFile() = dir() / "risky_pending.txt"
     private fun blockedFile() = dir() / "blocked.txt"
     private fun seenFile() = dir() / "last_crash.seen"
+    private fun renderSoftFile() = dir() / "render_software.txt"
 
     /** 0.2.4：时间标签失败（老系统缺 java.time 等）不能连累日志本身。 */
     private fun safeTime(): String = try { localTimeLabel(nowMs()) } catch (_: Throwable) { "时间未知" }
@@ -97,7 +98,7 @@ object CrashLog {
     }
 
     fun clear() {
-        delete(fatalFile()); delete(errorFile()); delete(seenFile())
+        delete(fatalFile()); delete(errorFile()); delete(seenFile()); delete(renderSoftFile())
     }
 
     // ---- 原生崩溃哨兵 ----
@@ -232,4 +233,24 @@ object CrashLog {
         delete(blockedFile())
         try { onUnblockAll?.invoke() } catch (_: Throwable) { }
     }
+
+    // ---- Windows OpenGL 渲染原生崩溃降级（桌面 chooseRenderApi 用）----
+    // 现象：默认 Direct3D 起不来时 Skiko 退到 OpenGL，上次实际渲染记为 OPENGL 后在前台原生崩溃（无 Java 堆栈）。
+    // 每次启动都重复 DIRECT3D→OPENGL→闪退。命中时桌面端直接改软件渲染并落盘标记，不再循环；用户在崩溃弹窗/设置点「清除记录」会清掉标记，可重新试硬件渲染。
+
+    /** 纯判断（可测）：会话标记还在（上次前台没正常退出）且最后一条渲染足迹是 OPENGL。 */
+    fun openGlCrashDowngrade(sessionAlive: Boolean, trail: String): Boolean {
+        if (!sessionAlive) return false
+        val lastRender = trail.lines().map { it.trim() }.filter { it.contains("渲染") }.lastOrNull() ?: return false
+        return lastRender.contains("OPENGL", ignoreCase = true)
+    }
+
+    /** 上次是不是死在 OpenGL 渲染上（会话标记 + 足迹都在本进程启动选择渲染方式时还没被清理）。 */
+    fun lastCrashWasOpenGlRender(): Boolean =
+        openGlCrashDowngrade(sessionAlive = readText(sessionFile()) != null, trail = trailText())
+
+    /** 已降级软件渲染的落盘标记（清记录时随 clear() 一并删除）。 */
+    var renderSoftwareForced: Boolean
+        get() = readText(renderSoftFile()) != null
+        set(v) { if (v) writeText(renderSoftFile(), "1") else delete(renderSoftFile()) }
 }

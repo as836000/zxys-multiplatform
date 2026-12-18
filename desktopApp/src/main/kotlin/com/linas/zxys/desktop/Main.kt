@@ -69,6 +69,20 @@ internal fun chooseRenderApi(): String {
     if (env.isNotEmpty() || prop.isNotEmpty()) return "user:" + prop.ifEmpty { env }
     val os = System.getProperty("os.name").orEmpty().lowercase()
     if (os.contains("win")) {
+        // OpenGL 原生闪退降级：上次实际落到 OpenGL 且在前台被干掉（截图「渲染 OPENGL」后无堆栈原生退出），
+        // 这次直接软件渲染并落盘标记，避免每次启动重复 Direct3D → OpenGL → 闪退的死循环。
+        // 用户在「上次闪退日志」点「清除记录」会清掉标记，之后恢复硬件默认；显式设了环境变量/属性的走上面分支，不受这里影响。
+        try {
+            if (com.linas.zxys.data.CrashLog.renderSoftwareForced) {
+                System.setProperty("skiko.renderApi", "SOFTWARE")
+                return "downgraded:SOFTWARE"
+            }
+            if (com.linas.zxys.data.CrashLog.lastCrashWasOpenGlRender()) {
+                com.linas.zxys.data.CrashLog.renderSoftwareForced = true
+                System.setProperty("skiko.renderApi", "SOFTWARE")
+                return "crash-openGL-fallback:SOFTWARE"
+            }
+        } catch (_: Throwable) { }
         System.setProperty("skiko.renderApi", "DIRECT3D")
         return "default:DIRECT3D"
     }

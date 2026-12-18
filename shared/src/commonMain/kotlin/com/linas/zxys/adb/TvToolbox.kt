@@ -37,7 +37,7 @@ data class AdbDevice(val host: String, val port: Int = 5555, val name: String = 
 }
 
 @Serializable
-private data class ToolboxPrefs(val key: String = "", val devices: List<AdbDevice> = emptyList())
+private data class ToolboxPrefs(val key: String = "", val devices: List<AdbDevice> = emptyList(), val homeOriginal: Map<String, String> = emptyMap())
 
 /** 要装到电视上的一个文件（本地选的 APK / 下载好的）。 */
 class ApkSource(val name: String, val size: Long, val zipFile: Path? = null, val open: () -> okio.Source)
@@ -60,6 +60,31 @@ object TvToolbox {
 
     const val REPO = "as836000/zxys-multiplatform"
     const val ZXYS_PACKAGE = "com.linas.tvplayer.next"
+
+    /** 桌面：某台电视装桌面之前记下的原默认桌面组件（设备 key → 组件），用于「恢复原桌面」。 */
+    fun homeOriginal(deviceKey: String): String? =
+        prefs().homeOriginal[deviceKey]?.takeIf { AdbText.isSafeComponent(it) }
+
+    fun rememberHomeOriginal(deviceKey: String, component: String) {
+        if (!AdbText.isSafeComponent(component)) return
+        val p = prefs()
+        if (p.homeOriginal[deviceKey] == component) return
+        save(p.copy(homeOriginal = p.homeOriginal + (deviceKey to component)))
+    }
+
+    /** 桌面 APK 和电视明显不合时拦截（null = 先装上再说）。只看系统版本、CPU 和文件名里写明的架构。 */
+    fun desktopIncompatibleReason(info: TvInfo, apkName: String): String? {
+        val n = apkName.lowercase()
+        if (info.sdk in 1 until MIN_TV_SDK)
+            return "装不了：电视系统是安卓 ${tvRelease(info)}，桌面 APK 最低需要安卓 5.0"
+        if (info.abis.isNotEmpty() && info.abis.none { it.startsWith("arm") })
+            return "装不了：电视 CPU 是 ${info.abis.joinToString("/")}，多数电视桌面只有 ARM 版"
+        if (n.contains("arm64-v8a") && info.abis.isNotEmpty() && TvAbi.pick(info.abis) == TvAbi.V7A)
+            return "装不了：这是 arm64 桌面包，电视是 32 位（${info.abis.joinToString("/")}）"
+        if (n.contains("x86_64") || n.contains("x86-64"))
+            return "装不了：这是电脑（x86）包，电视一般是 ARM，请选 ARM 或通用版桌面 APK"
+        return null
+    }
 
     fun init(read: () -> String?, write: (String) -> Unit, keyName: String) {
         this.read = read

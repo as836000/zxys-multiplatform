@@ -546,6 +546,27 @@ class AdbConnection private constructor(
 
     suspend fun getprop(name: String): String = shell("getprop $name", 8000).trim()
 
+    /** 当前默认桌面（HOME）组件，如 com.android.tvlauncher/.TvLauncher 展开后的全名；读不到 null。 */
+    suspend fun homeActivity(): String? = try {
+        AdbText.parseHomeResolve(
+            shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME", 15_000)
+        )
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+
+    /** 试着把某组件设为默认桌面（cmd package set-home-activity）。只改默认选择，绝不禁用任何桌面。返回电视原话。 */
+    suspend fun setHomeActivity(component: String): String {
+        require(AdbText.isSafeComponent(component)) { "桌面组件名不安全" }
+        return shell("cmd package set-home-activity $component", 20_000).trim()
+    }
+
+    /** 在电视上找某包声明的桌面入口组件（dumpsys 的 HOME 段）；找不到 null。 */
+    suspend fun homeComponentForPackage(pkg: String): String? {
+        if (!Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+").matches(pkg)) return null
+        return try {
+            AdbText.parseHomeComponent(shell("dumpsys package $pkg", 30_000), pkg)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+    }
+
     fun close() {
         isConnected = false
         runCatching { socket?.close() }
