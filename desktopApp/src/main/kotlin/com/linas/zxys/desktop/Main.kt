@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.asComposeCanvas
 import androidx.compose.ui.graphics.asSkiaBitmap
 import okio.Path.Companion.toPath
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowDraggableArea
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.detectTapGestures
