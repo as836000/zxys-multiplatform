@@ -75,7 +75,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
      *  App 根部铺满全屏半透明显示；空 = 用默认壁纸。直播/设置等没海报的页写空。 */
     var posterBg by mutableStateOf("")
         private set
-    fun setPosterBg(url: String) { if (posterBg != url) posterBg = url }
+    fun updatePosterBg(url: String) { if (posterBg != url) posterBg = url }
 
     val vod = VodModel(this)
     private var live: com.linas.zxys.ui.live.LiveState? = null

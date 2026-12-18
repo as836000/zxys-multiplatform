@@ -48,7 +48,7 @@ fun SettingsScreen(standalone: Boolean) {
         }
     }
     // 设置页没海报：清掉海报背景露出默认壁纸
-    LaunchedEffect(Unit) { app.setPosterBg("") }
+    LaunchedEffect(Unit) { app.updatePosterBg("") }
     val pad = if (tv) 96.dp else 18.dp
     val scroll = rememberScrollState()
     Column(

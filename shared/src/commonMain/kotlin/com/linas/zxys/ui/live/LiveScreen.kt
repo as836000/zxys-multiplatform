@@ -108,7 +108,7 @@ fun LiveScreen() {
     val st = remember { app.liveState() }
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
-    LaunchedEffect(Unit) { runCatching { st.ensureLoaded() }; app.setPosterBg("") }
+    LaunchedEffect(Unit) { runCatching { st.ensureLoaded() }; app.updatePosterBg("") }
     // 电视初始焦点落当前分组（只一次，台单拉到后）
     val groupFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     var focusAsked by remember { mutableStateOf(false) }

@@ -256,7 +256,7 @@ fun DetailScreen(route: Route.Detail) {
         val pic = detail?.pic?.ifBlank { null } ?: item.pic
         // Lin 2026-12-18：海报半透明全屏背景（App 根部铺），这里只留渐暗罩
         LaunchedEffect(pic, item.backdrop) {
-            app.setPosterBg(item.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(pic) })
+            app.updatePosterBg(item.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(pic) })
         }
         if (tv) {
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.34f to c.veil, 0.62f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to Color.Transparent)))

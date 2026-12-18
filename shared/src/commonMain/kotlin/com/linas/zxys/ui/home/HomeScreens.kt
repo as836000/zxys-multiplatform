@@ -85,7 +85,7 @@ fun TvHome() {
     val c = ZxTheme.colors
     val bgPic = homeBackdrop(hot, data.favs)
     // Lin 2026-12-18：海报半透明全屏背景（App 根部铺），焦点卡换图；这里只留暗罩
-    LaunchedEffect(bgPic) { app.setPosterBg(bgPic) }
+    LaunchedEffect(bgPic) { app.updatePosterBg(bgPic) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // 罩子减淡：右边大图区不加雾，只在左侧文字区和底部热门行处压暗
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.30f to c.veil, 0.52f to c.veil.copy(alpha = c.veil.alpha * 0.32f), 0.72f to Color.Transparent, 1f to Color.Transparent)))
@@ -145,7 +145,7 @@ private fun TvHomeRows(
                                 it.pic, it.remarks, 208.dp,
                                 onClick = { openBySearch(app, it) },
                                 focusRequester = if (i == 0) firstFocus else null,
-                                onFocus = { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) },
+                                onFocus = { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) },
                             )
                         }
                     }
@@ -159,7 +159,7 @@ private fun TvHomeRows(
                                 f.title, app.sourceByApi(f.sourceApi)?.name.orEmpty(), f.pic, "", 208.dp,
                                 onClick = { openFavorite(app, f) },
                                 focusRequester = if (hot.isEmpty() && i == 0) firstFocus else null,
-                                onFocus = { app.setPosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
+                                onFocus = { app.updatePosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
                             )
                         }
                     }
@@ -192,7 +192,7 @@ fun PhoneHome() {
     var hotCols by remember { mutableStateOf(3) }
     // 大图海报作背景铺底保留（无轮播卡/继续观看），暗罩保证导航和推荐可读
     val bgPic = homeBackdrop(hot, data.favs)
-    LaunchedEffect(bgPic) { app.setPosterBg(bgPic) }
+    LaunchedEffect(bgPic) { app.updatePosterBg(bgPic) }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().height(430.dp).background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.30f), 0.40f to Color.Transparent, 0.78f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to c.veil)))
     LazyColumn(

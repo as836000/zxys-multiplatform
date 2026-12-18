@@ -40,7 +40,7 @@ fun BrowseTab() {
     val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     var focusAsked by remember { mutableStateOf(false) }
     LaunchedEffect(vod.items.firstOrNull()?.id) {
-        vod.items.firstOrNull()?.let { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
+        vod.items.firstOrNull()?.let { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
         if (tv && !focusAsked && vod.items.isNotEmpty()) {
             focusAsked = true
             kotlinx.coroutines.delay(150); runCatching { firstFocus.requestFocus() }
@@ -93,7 +93,7 @@ fun BrowseTab() {
                             it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
                             it.pic, it.remarks, Dp.Unspecified, onClick = { openBySearch(app, it) },
                             focusRequester = if (i == 0) firstFocus else null,
-                            onFocus = { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
+                            onFocus = { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
                         )
                     }
                     if (vod.loading) item(span = { GridItemSpan(maxLineSpan) }) { Loading(Modifier.fillMaxWidth().padding(16.dp)) }
@@ -114,7 +114,7 @@ fun FavoritesTab() {
     val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(favs.firstOrNull()?.vodId) {
         val f = favs.firstOrNull()
-        app.setPosterBg(if (f == null) "" else com.linas.zxys.data.PosterUrl.hdChain(f.pic))
+        app.updatePosterBg(if (f == null) "" else com.linas.zxys.data.PosterUrl.hdChain(f.pic))
         if (tv && f != null) { kotlinx.coroutines.delay(150); runCatching { firstFocus.requestFocus() } }
     }
     var lives by remember { mutableStateOf(app.stores.loadFavLives()) }
@@ -155,7 +155,7 @@ fun FavoritesTab() {
                         f.title, app.sourceByApi(f.sourceApi)?.name ?: "源已删除", f.pic, "", Dp.Unspecified,
                         onClick = { openFavorite(app, f) },
                         focusRequester = if (i == 0) firstFocus else null,
-                        onFocus = { app.setPosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
+                        onFocus = { app.updatePosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
                         onLongClick = {
                             app.stores.toggleFavVod(f)
                             favs = app.favorites()

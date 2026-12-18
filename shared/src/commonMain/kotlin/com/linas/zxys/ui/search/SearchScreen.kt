@@ -142,7 +142,7 @@ fun SearchScreen(route: Route.Search) {
 
     // Lin 2026-12-18：海报半透明全屏背景——从海报跳来先用那张，结果出来换第一条/焦点条
     LaunchedEffect(Unit) {
-        route.origin?.let { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
+        route.origin?.let { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
     }
     // 进页：预填（海报 / 收藏跳过来）直接搜；拉热搜 + 各源首屏片名进词池（整体 5 秒封顶）
     LaunchedEffect(Unit) {
@@ -406,7 +406,7 @@ private fun Results(
     var focusAsked by remember { mutableStateOf(false) }
     LaunchedEffect(shown.firstOrNull()?.second?.id, shown.isNotEmpty()) {
         shown.firstOrNull()?.let { (agg, it) ->
-            app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) })
+            app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) })
         }
         if (tv && !focusAsked && shown.isNotEmpty()) {
             focusAsked = true
@@ -479,7 +479,7 @@ private fun ResultGrid(
                 if (allMode) it.sourceName else if (agg.items.size > 1) "共 ${agg.items.size} 个源" else it.remarks,
                 it.pic.ifBlank { agg.pic }, it.remarks, Dp.Unspecified, onClick = { open(agg, it) },
                 focusRequester = if (i == 0) firstFocus else null,
-                onFocus = { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) }) }
+                onFocus = { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) }) }
             )
         }
     }
