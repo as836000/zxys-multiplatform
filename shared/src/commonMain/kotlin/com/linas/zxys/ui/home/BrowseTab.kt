@@ -36,12 +36,22 @@ fun BrowseTab() {
     val grid = rememberLazyGridState()
     val pad = if (tv) 96.dp else 16.dp
     LaunchedEffect(Unit) { runCatching { vod.ensureStarted() } }
+    // Lin 2026-12-18：海报半透明全屏背景先用第一条，焦点卡换图；电视进页焦点落第一张卡（只一次）
+    val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var focusAsked by remember { mutableStateOf(false) }
+    LaunchedEffect(vod.items.firstOrNull()?.id) {
+        vod.items.firstOrNull()?.let { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
+        if (tv && !focusAsked && vod.items.isNotEmpty()) {
+            focusAsked = true
+            kotlinx.coroutines.delay(150); runCatching { firstFocus.requestFocus() }
+        }
+    }
     // 滚到底自动翻页
     val nearEnd by remember { derivedStateOf { val l = grid.layoutInfo; l.totalItemsCount > 0 && (l.visibleItemsInfo.lastOrNull()?.index ?: 0) >= l.totalItemsCount - 6 } }
     LaunchedEffect(nearEnd, vod.items.size) { if (nearEnd && vod.items.isNotEmpty()) vod.loadMore() }
 
     Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
-        if (!tv) PhoneHeader("影视")
+        if (!tv) PhoneHeader("影视", aggToggle = true)
         // 源
         ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
             itemsIndexed(vod.sources, key = { i, s -> "$i:${s.id}" }) { _, s ->
@@ -78,10 +88,12 @@ fun BrowseTab() {
                     horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
                     verticalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 16.dp),
                 ) {
-                    itemsIndexed(vod.items, key = { i, it -> "$i:${it.sourceId}:${it.id}" }) { _, it ->
+                    itemsIndexed(vod.items, key = { i, it -> "$i:${it.sourceId}:${it.id}" }) { i, it ->
                         PosterCard(
                             it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
-                            it.pic, it.remarks, Dp.Unspecified, onClick = { openBySearch(app, it) }
+                            it.pic, it.remarks, Dp.Unspecified, onClick = { openBySearch(app, it) },
+                            focusRequester = if (i == 0) firstFocus else null,
+                            onFocus = { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
                         )
                     }
                     if (vod.loading) item(span = { GridItemSpan(maxLineSpan) }) { Loading(Modifier.fillMaxWidth().padding(16.dp)) }
@@ -98,6 +110,13 @@ fun FavoritesTab() {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     var favs by remember { mutableStateOf(app.favorites()) }
+    // 海报背景 + 电视初始焦点（第一张收藏卡，只一次）
+    val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(favs.firstOrNull()?.vodId) {
+        val f = favs.firstOrNull()
+        app.setPosterBg(if (f == null) "" else com.linas.zxys.data.PosterUrl.hdChain(f.pic))
+        if (tv && f != null) { kotlinx.coroutines.delay(150); runCatching { firstFocus.requestFocus() } }
+    }
     var lives by remember { mutableStateOf(app.stores.loadFavLives()) }
     val pad = if (tv) 96.dp else 16.dp
     Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
@@ -131,10 +150,12 @@ fun FavoritesTab() {
             }
             if (favs.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("点播收藏", "长按取消收藏", Modifier.padding(top = 8.dp)) }
-                itemsIndexed(favs, key = { i, f -> "$i:${f.sourceApi}:${f.vodId}" }) { _, f ->
+                itemsIndexed(favs, key = { i, f -> "$i:${f.sourceApi}:${f.vodId}" }) { i, f ->
                     PosterCard(
                         f.title, app.sourceByApi(f.sourceApi)?.name ?: "源已删除", f.pic, "", Dp.Unspecified,
                         onClick = { openFavorite(app, f) },
+                        focusRequester = if (i == 0) firstFocus else null,
+                        onFocus = { app.setPosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
                         onLongClick = {
                             app.stores.toggleFavVod(f)
                             favs = app.favorites()

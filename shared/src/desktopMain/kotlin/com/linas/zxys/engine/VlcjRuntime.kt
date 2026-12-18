@@ -31,7 +31,7 @@ object VlcjRuntime {
     const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
-    private val factories = HashMap<VlcjProfile, MediaPlayerFactory>()
+    private val factories = HashMap<String, MediaPlayerFactory>() // key = 档 + 画质增强开关
     @Volatile private var discovery: Boolean? = null
 
     /** 上一次找库/建实例失败的原因（给播放页报错用）。 */
@@ -125,6 +125,10 @@ object VlcjRuntime {
             "--http-user-agent=$BROWSER_UA",
             "--quiet"
         )
+        // 画质增强（默认关）：VLC sharpen 锐化滤镜（桌面软解，过滤镜代价可控）
+        if (com.linas.zxys.data.VideoEnhance.enabled) {
+            base += listOf("--video-filter=sharpen", "--sharpen-sigma=0.12")
+        }
         base += when (profile) {
             VlcjProfile.LIVE -> listOf("--network-caching=5000", "--live-caching=300", "--file-caching=300")
             VlcjProfile.VOD -> listOf("--network-caching=1500", "--live-caching=300", "--file-caching=1000") // 起播优化：旧 5000 固定多等几秒
@@ -141,11 +145,12 @@ object VlcjRuntime {
     /** 每个档一个 libVLC 实例（进程内复用，不释放；播放器每一路新建、后台释放）。失败返回 null，原因在 [lastError]。 */
     @Synchronized
     fun factory(profile: VlcjProfile): MediaPlayerFactory? {
-        factories[profile]?.let { return it }
+        val key = profile.name + if (com.linas.zxys.data.VideoEnhance.enabled) "+enh" else ""
+        factories[key]?.let { return it }
         if (!discover()) return null
         return try {
             // 已经 discover 过：这里传 null 不再重复探测
-            MediaPlayerFactory(null as NativeDiscovery?, *options(profile).toTypedArray()).also { factories[profile] = it }
+            MediaPlayerFactory(null as NativeDiscovery?, *options(profile).toTypedArray()).also { factories[key] = it }
         } catch (t: Throwable) {
             lastError = "VLC 初始化失败：${t.javaClass.simpleName} ${t.message ?: ""}"
             jvmLog("VLC", lastError)

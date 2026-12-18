@@ -47,6 +47,8 @@ fun SettingsScreen(standalone: Boolean) {
             if (tv) { delay(150); runCatching { opener?.requestFocus() } }
         }
     }
+    // 设置页没海报：清掉海报背景露出默认壁纸
+    LaunchedEffect(Unit) { app.setPosterBg("") }
     val pad = if (tv) 96.dp else 18.dp
     val scroll = rememberScrollState()
     Column(
@@ -86,20 +88,30 @@ fun SettingsScreen(standalone: Boolean) {
             SyncSettings()
         }
         // 0.4.9：播放内核（用户要求加回这一项）：系统原生默认，播不了自动换备用
-        if (com.linas.zxys.platform.NativePlayers.factory != null) Group("播放") {
-            SettingRow(
-                "播放内核",
-                "系统原生（${com.linas.zxys.platform.nativePlayerName()}）更省电更流畅；播不了会自动换备用（${com.linas.zxys.platform.backupPlayerName()}）",
-                app.playerKernel.label,
-            ) {
-                val next = if (app.playerKernel == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.PlayerKernel.Backup else com.linas.zxys.platform.PlayerKernel.Native
-                app.changePlayerKernel(next)
-                app.toast("默认播放内核：${next.label}")
-            }
-        } else com.linas.zxys.platform.NativePlayers.unavailableReason?.let { why ->
-            // 0.4.15：本机系统原生内核用不了（如天猫魔盒 YunOS 旧组件冲突）：只说一句原因，不放假开关
-            Group("播放") {
+        Group("播放") {
+            if (com.linas.zxys.platform.NativePlayers.factory != null) {
+                SettingRow(
+                    "播放内核",
+                    "系统原生（${com.linas.zxys.platform.nativePlayerName()}）更省电更流畅；播不了会自动换备用（${com.linas.zxys.platform.backupPlayerName()}）",
+                    app.playerKernel.label,
+                ) {
+                    val next = if (app.playerKernel == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.PlayerKernel.Backup else com.linas.zxys.platform.PlayerKernel.Native
+                    app.changePlayerKernel(next)
+                    app.toast("默认播放内核：${next.label}")
+                }
+            } else com.linas.zxys.platform.NativePlayers.unavailableReason?.let { why ->
+                // 0.4.15：本机系统原生内核用不了（如天猫魔盒 YunOS 旧组件冲突）：只说一句原因，不放假开关
                 SettingRow("播放内核", why, com.linas.zxys.platform.backupPlayerName(), onClick = null)
+            }
+            // 画质增强：高质量缩放+轻锐化（MPV/VLC 内核生效；ExoPlayer/AVPlayer 直出画面无滤镜管线）。
+            // 默认关，盒子性能敏感；开了下次起播生效，卡就关掉。
+            SettingRow(
+                "画质增强（超分/锐化）",
+                "低清片放大更锐：MPV 高质量缩放、VLC 锐化滤镜；系统原生内核不生效。费性能，盒子卡就关",
+                if (app.videoEnhance) "已开" else "已关",
+            ) {
+                app.changeVideoEnhance(!app.videoEnhance)
+                app.toast(if (app.videoEnhance) "画质增强已开，下次起播生效" else "画质增强已关")
             }
         }
         // 0.4.18：解析接口区藏起来不显示（Lin 定）；解析功能保留，默认线路照常工作
@@ -130,7 +142,7 @@ fun SettingsScreen(standalone: Boolean) {
             InfoLine("说明", "纯外壳：不带内置源、不登录，源和订阅只存本机")
         }
     }
-    if (standalone && tv) LaunchedEffect(Unit) { delay(120); runCatching { first.requestFocus() } }
+    if (tv) LaunchedEffect(Unit) { delay(120); runCatching { first.requestFocus() } }
 }
 
 @Composable

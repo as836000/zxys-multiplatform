@@ -321,7 +321,9 @@ private fun RemotePanel(onDevices: () -> Unit, onRecast: (() -> Unit)?, firstFoc
         if (onRecast != null) ZxButton("重新投送", Icons.Outlined.Cast, primary = idle, onClick = onRecast,
             focusRequester = if (idle) firstFocus else null)
         if (!idle) ZxButton("停止播放", Icons.Outlined.StopCircle, primary = false, onClick = { ctl("stop") })
-        ZxButton("换设备", Icons.Outlined.Tv, primary = false, onClick = onDevices)
+        // idle 且无重新投送时 firstFocus 落这里，不然初始焦点请求落空
+        ZxButton("换设备", Icons.Outlined.Tv, primary = false, onClick = onDevices,
+            focusRequester = if (idle && onRecast == null) firstFocus else null)
         ZxButton("断开", Icons.Outlined.LinkOff, primary = false, onClick = { Cast.disconnect(); onDevices() })
     }
 }

@@ -71,6 +71,12 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     val stack = mutableStateListOf<Route>(Route.Main)
     var tab by mutableStateOf(HomeTab.Home)
 
+    /** Lin 2026-12-18：当前海报半透明全屏背景。各页把当前/焦点影片海报（或高清背景链）写进来，
+     *  App 根部铺满全屏半透明显示；空 = 用默认壁纸。直播/设置等没海报的页写空。 */
+    var posterBg by mutableStateOf("")
+        private set
+    fun setPosterBg(url: String) { if (posterBg != url) posterBg = url }
+
     val vod = VodModel(this)
     private var live: com.linas.zxys.ui.live.LiveState? = null
     fun liveState(): com.linas.zxys.ui.live.LiveState = live ?: com.linas.zxys.ui.live.LiveState(this).also { live = it }
@@ -93,7 +99,18 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         else com.linas.zxys.platform.PlayerKernel.of(k)
     })
         private set
-    init { com.linas.zxys.platform.NativePlayers.preferred = playerKernel }
+    /** 画质增强（高质量缩放+锐化，默认关；引擎起播时读 VideoEnhance.enabled）。 */
+    var videoEnhance by mutableStateOf(prefsObj().optBoolean("videoEnhance", false))
+        private set
+    init {
+        com.linas.zxys.platform.NativePlayers.preferred = playerKernel
+        com.linas.zxys.data.VideoEnhance.enabled = videoEnhance
+    }
+    fun changeVideoEnhance(on: Boolean) {
+        videoEnhance = on
+        com.linas.zxys.data.VideoEnhance.enabled = on
+        savePrefs()
+    }
     fun changePlayerKernel(k: com.linas.zxys.platform.PlayerKernel) {
         playerKernel = k
         com.linas.zxys.platform.NativePlayers.preferred = k
@@ -107,6 +124,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             put("focusOutline", focusOutline)
             put("backdrop", backdropLevel)
             put("kernel", playerKernel.id)
+            put("videoEnhance", videoEnhance)
         })
     }
 

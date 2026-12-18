@@ -34,7 +34,7 @@ fun UpdateDialog(f: SelfUpdate.Found, onClose: () -> Unit) {
     val uri = LocalUriHandler.current
     val mainFocus = remember { FocusRequester() }
     val canInstall = SelfUpdate.canSelfInstall && f.apk != null
-    ZxBackHandler(enabled = true) { onClose() }
+    ZxBackHandler(enabled = true) { if (!app.updateBusy) onClose() }
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
             // 不用 clickable 当遮罩：它本身是焦点目标，电视遥控会落到看不见的遮罩上（与 SheetFrame 同修）
@@ -67,7 +67,7 @@ fun UpdateDialog(f: SelfUpdate.Found, onClose: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (canInstall) ZxButton(if (app.updateBusy) "下载中…" else "立即更新", primary = true, onClick = { if (!app.updateBusy) app.installUpdate(f) }, focusRequester = mainFocus)
                 else ZxButton("打开下载页", primary = true, onClick = { runCatching { uri.openUri(f.pageUrl) }; onClose() }, focusRequester = mainFocus)
-                ZxButton("以后再说", primary = false, onClick = { app.ignoreUpdate(f); onClose() })
+                ZxButton("以后再说", primary = false, onClick = { if (!app.updateBusy) { app.ignoreUpdate(f); onClose() } })
             }
         }
     }

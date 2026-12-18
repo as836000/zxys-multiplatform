@@ -84,17 +84,9 @@ fun TvHome() {
     // 大图海报作背景铺底保留（无继续观看文字/按钮/横排），暗罩保证导航和推荐可读；导航与热门压在大图上
     val c = ZxTheme.colors
     val bgPic = homeBackdrop(hot, data.favs)
+    // Lin 2026-12-18：海报半透明全屏背景（App 根部铺），焦点卡换图；这里只留暗罩
+    LaunchedEffect(bgPic) { app.setPosterBg(bgPic) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        Crossfade(targetState = bgPic, animationSpec = if (PerfFlags.animations) tween(450) else androidx.compose.animation.core.snap(), label = "homeBg") { pic ->
-            Box(Modifier.fillMaxSize()) {
-                if (pic.isNotBlank()) HeroImage(
-                    pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.68f).fillMaxHeight(0.82f),
-                    // maxUpscale 压回 1.6：采集站只有 270px 竖海报时不再放大 4 倍铺半屏（糊+发白，Lin 实机），
-                    // 小图按 1.6 倍封顶靠右显示、边缘淡出；真高清横版图本身够大，不受影响照样铺满。
-                    alignment = Alignment.TopEnd, alpha = 1f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.28f, fadeBottom = 0.25f, maxUpscale = 1.6f
-                )
-            }
-        }
         // 罩子减淡：右边大图区不加雾，只在左侧文字区和底部热门行处压暗
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.30f to c.veil, 0.52f to c.veil.copy(alpha = c.veil.alpha * 0.32f), 0.72f to Color.Transparent, 1f to Color.Transparent)))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.35f), 0.14f to Color.Transparent, 0.55f to Color.Transparent, 0.85f to c.veil.copy(alpha = c.veil.alpha * 0.72f), 1f to c.veil)))
@@ -153,6 +145,7 @@ private fun TvHomeRows(
                                 it.pic, it.remarks, 208.dp,
                                 onClick = { openBySearch(app, it) },
                                 focusRequester = if (i == 0) firstFocus else null,
+                                onFocus = { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) },
                             )
                         }
                     }
@@ -166,6 +159,7 @@ private fun TvHomeRows(
                                 f.title, app.sourceByApi(f.sourceApi)?.name.orEmpty(), f.pic, "", 208.dp,
                                 onClick = { openFavorite(app, f) },
                                 focusRequester = if (hot.isEmpty() && i == 0) firstFocus else null,
+                                onFocus = { app.setPosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
                             )
                         }
                     }
@@ -198,12 +192,8 @@ fun PhoneHome() {
     var hotCols by remember { mutableStateOf(3) }
     // 大图海报作背景铺底保留（无轮播卡/继续观看），暗罩保证导航和推荐可读
     val bgPic = homeBackdrop(hot, data.favs)
+    LaunchedEffect(bgPic) { app.setPosterBg(bgPic) }
     Box(Modifier.fillMaxSize()) {
-        if (bgPic.isNotBlank()) HeroImage(
-            bgPic, Modifier.align(Alignment.TopCenter).fillMaxWidth().height(430.dp),
-            // 同 TV：小海报不放大 4 倍（糊），1.6 倍封顶；真高清图照样铺满
-            alignment = Alignment.TopCenter, alpha = 1f, fadeEnabled = c.page.alpha < 1f, fadeLeft = 0.12f, fadeBottom = 0.35f, maxUpscale = 1.6f
-        )
         Box(Modifier.fillMaxWidth().height(430.dp).background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.30f), 0.40f to Color.Transparent, 0.78f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to c.veil)))
     LazyColumn(
         Modifier.fillMaxSize().gentleWheel(list)

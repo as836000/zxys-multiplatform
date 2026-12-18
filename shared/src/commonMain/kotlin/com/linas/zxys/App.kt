@@ -6,6 +6,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusGroup
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -102,11 +106,54 @@ fun AppRoot(app: AppModel) {
                     Box(Modifier.fillMaxSize()) {
                         // 0.3.1：全局科幻背景图 + 渐变暗罩（设置 → 界面 → 背景图）；播放页自己铺黑底盖住
                         AppBackdrop(app.backdropLevel)
+                        // Lin 2026-12-18：当前海报半透明铺满全屏（压在默认壁纸上）；没海报/播放页不铺，露出默认壁纸
+                        // 焦点快速划过时防抖 300ms 再换图，免得逐卡解码（老盒子吃不消）
+                        val posterShown by produceState(app.posterBg, app.posterBg) {
+                            if (value != app.posterBg) { kotlinx.coroutines.delay(300); value = app.posterBg }
+                        }
+                        if (posterShown.isNotBlank() && app.stack.last() !is Route.Player) {
+                            androidx.compose.animation.Crossfade(
+                                targetState = posterShown,
+                                animationSpec = if (PerfFlags.animations) androidx.compose.animation.core.tween(450) else androidx.compose.animation.core.snap(),
+                                label = "posterBg",
+                            ) { pic ->
+                                Box(Modifier.fillMaxSize()) {
+                                    if (pic.isNotBlank()) {
+                                        HeroImage(pic, Modifier.fillMaxSize(), alignment = Alignment.Center, alpha = 0.42f,
+                                            fadeEnabled = false, maxUpscale = 6f)
+                                        // 半透明海报上再压一层暗罩，保证文字可读
+                                        Box(Modifier.fillMaxSize().background(
+                                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                                0f to ZxTheme.colors.bg.copy(alpha = 0.55f),
+                                                0.45f to ZxTheme.colors.bg.copy(alpha = 0.38f),
+                                                1f to ZxTheme.colors.bg.copy(alpha = 0.72f),
+                                            )))
+                                    }
+                                }
+                            }
+                        }
                         // 0.4.6：iOS 外壳改为铺满整屏（忽略安全区，播放页横屏画面不再让出刘海那一条 → 左边一块黑）；
                         // 非播放页仍按安全区排版（等同以前 SwiftUI 外壳只在安全区内显示 Compose），播放页全屏、控制层自己避开刘海
                         val top0 = app.stack.last()
+                        // Lin 2026-12-18 焦点全过一遍：弹窗（更新/投屏/同步确认/导入/闪退）在时，
+                        // 背景页整棵关掉焦点，遥控只能在弹窗里走，不会跳到看不见的背景元素上
+                        val overlayOpen = app.castSheet != null || app.castPair != null || app.syncConfirm != null ||
+                            app.importSheet != null || app.crashText != null ||
+                            (top0 !is Route.Player && app.updateOffer != null)
+                        // 弹窗关掉后把焦点送回页面（不然焦点丢了，遥控按方向键才有反应）；设置页自己的回焦在 150ms 后，会盖过这次
+                        val focusManager = LocalFocusManager.current
+                        var wasOverlay by remember { mutableStateOf(false) }
+                        LaunchedEffect(overlayOpen) {
+                            if (wasOverlay && !overlayOpen && tvLayout) {
+                                kotlinx.coroutines.delay(120)
+                                runCatching { focusManager.moveFocus(FocusDirection.Down) }
+                            }
+                            wasOverlay = overlayOpen
+                        }
                         Box(
-                            Modifier.fillMaxSize().then(
+                            Modifier.fillMaxSize()
+                                .then(if (overlayOpen) Modifier.focusProperties { canFocus = false; onEnter = { cancelFocusChange() } }.focusGroup() else Modifier)
+                                .then(
                                 if (iosShell && top0 !is Route.Player) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))
                                 else Modifier
                             )
@@ -120,13 +167,24 @@ fun AppRoot(app: AppModel) {
                             Route.Sources -> SettingsScreen(standalone = true)
                             Route.Toolbox -> com.linas.zxys.ui.tools.ToolboxScreen()
                         }
+                        }
+                        // 弹窗层与页面层分开：页面层关焦点时弹窗照样能走（见上 overlayOpen）
+                        Box(
+                            Modifier.fillMaxSize().then(
+                                if (iosShell && top0 !is Route.Player) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))
+                                else Modifier
+                            )
+                        ) {
                         app.castSheet?.let { r -> com.linas.zxys.ui.cast.CastSheet(r) { app.castSheet = null } }
                         app.castPair?.let { p -> com.linas.zxys.ui.cast.PairDialog(p) }
                         app.syncConfirm?.let { p -> com.linas.zxys.ui.settings.SyncConfirmDialog(p) }
                         app.importSheet?.let { r -> key(r) { com.linas.zxys.ui.settings.ImportSheetHost(r) { app.importSheet = null } } }
                         app.crashText?.let { t -> com.linas.zxys.ui.settings.CrashDialog(t) { app.crashText = null } }
                         // 0.4.11：有新版本——播放中不弹，退出播放页再弹
-                        if (top0 !is Route.Player && app.crashText == null) app.updateOffer?.let { f -> key(f) { com.linas.zxys.ui.settings.UpdateDialog(f) { app.updateOffer = null } } }
+                        // 更新弹窗不与其它弹窗叠：等其它弹窗关了再弹（叠着时焦点请求会落空）
+                        if (top0 !is Route.Player && app.crashText == null && app.castSheet == null && app.castPair == null &&
+                            app.syncConfirm == null && app.importSheet == null)
+                            app.updateOffer?.let { f -> key(f) { com.linas.zxys.ui.settings.UpdateDialog(f) { app.updateOffer = null } } }
                         }
                         TopPill(
                             app.toaster.message,

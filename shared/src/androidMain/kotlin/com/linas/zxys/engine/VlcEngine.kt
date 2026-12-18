@@ -116,6 +116,12 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         private set
 
     private fun libVlcOptions(): ArrayList<String> = baseOptions().apply {
+        // 画质增强（默认关）：VLC sharpen 锐化滤镜。硬解直出时滤镜要过一遍画面，费性能，
+        // 只在用户开了开关才加；选项进了共享 LibVLC 的 key，开关变了下次起播建新实例生效。
+        if (com.linas.zxys.data.VideoEnhance.enabled && profile != VlcProfile.MUSIC) {
+            add("--video-filter=sharpen")
+            add("--sharpen-sigma=0.12")
+        }
         if (safeMode && profile != VlcProfile.MUSIC) {
             // 0.2.2 兼容模式：不走 MediaCodec，全软解（32 位老机型硬解 + surface 组合最容易原生崩）。
             remove("--avcodec-hw=any")

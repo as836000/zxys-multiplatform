@@ -108,7 +108,10 @@ fun LiveScreen() {
     val st = remember { app.liveState() }
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
-    LaunchedEffect(Unit) { runCatching { st.ensureLoaded() } }
+    LaunchedEffect(Unit) { runCatching { st.ensureLoaded() }; app.setPosterBg("") }
+    // 电视初始焦点落当前分组（只一次，台单拉到后）
+    val groupFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var focusAsked by remember { mutableStateOf(false) }
     val groups = st.groups
     val curGroup = st.group.takeIf { it in groups } ?: groups.keys.firstOrNull() ?: ""
     val chans = groups[curGroup].orEmpty()
@@ -145,11 +148,15 @@ fun LiveScreen() {
                 val gl = androidx.compose.foundation.lazy.rememberLazyListState()
                 // 分组栏调小给频道网格让地方（Lin 2026-12-17）：280→220dp
                 LazyColumn(Modifier.width(220.dp).gentleWheel(gl), state = gl, flingBehavior = rememberZxFling(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
-                    itemsIndexed(groups.keys.toList()) { _, g ->
+                    itemsIndexed(groups.keys.toList()) { gi, g ->
+                        if (gi == 0 && !focusAsked) LaunchedEffect(groups.size) {
+                            focusAsked = true
+                            kotlinx.coroutines.delay(150); runCatching { groupFocus.requestFocus() }
+                        }
                         val s = g == curGroup
                         val shape = RoundedCornerShape(14.dp)
                         Row(
-                            Modifier.fillMaxWidth().zxFocusable(shape, { st.group = g }, 1.04f, glow = false, onHighlight = { if (it) st.group = g })
+                            Modifier.fillMaxWidth().zxFocusable(shape, { st.group = g }, 1.04f, focusRequester = if (g == curGroup) groupFocus else null, glow = false, onHighlight = { if (it) st.group = g })
                                 .then(if (s) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Clear)).padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

@@ -254,11 +254,10 @@ fun DetailScreen(route: Route.Detail) {
     val primaryFocus = remember { FocusRequester() }
     Box(Modifier.fillMaxSize().background(c.page)) {
         val pic = detail?.pic?.ifBlank { null } ?: item.pic
-        // 全幅剧照 + 左侧渐暗 + 底部渐暗
-        // 0.4.4：HeroImage——小图不再放大铺满（桌面发糊），见 Widgets.HeroImage
-        HeroImage(pic, Modifier.align(Alignment.TopEnd).fillMaxWidth(if (tv) 0.66f else 1f).fillMaxHeight(if (tv) 1f else 0.42f),
-            alignment = if (tv) Alignment.TopEnd else Alignment.TopCenter, alpha = 0.9f,
-            fadeEnabled = c.page.alpha < 1f, fadeLeft = if (tv) 0.4f else 0f, fadeBottom = if (tv) 0.25f else 0.45f)
+        // Lin 2026-12-18：海报半透明全屏背景（App 根部铺），这里只留渐暗罩
+        LaunchedEffect(pic, item.backdrop) {
+            app.setPosterBg(item.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(pic) })
+        }
         if (tv) {
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.veil, 0.34f to c.veil, 0.62f to c.veil.copy(alpha = c.veil.alpha * 0.55f), 1f to Color.Transparent)))
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Transparent, 1f to c.veil.copy(alpha = c.veil.alpha * 0.92f))))
@@ -368,7 +367,8 @@ fun DetailScreen(route: Route.Detail) {
                 }
             }
             // 0.2.8：只有 TV/大屏版式才自动落焦点（手机上自动聚焦会让主按钮一直是放大+白边的「焦点态」）
-            LaunchedEffect(detail) { if (detail != null && tv) { delay(120); runCatching { primaryFocus.requestFocus() } } }
+            // 进页即落播放键（加载中/失败也有落点；以前等 detail 到达才请求，慢加载还会抢用户已移走的焦点）
+            LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { primaryFocus.requestFocus() } } }
 
             when {
                 loading -> Loading(Modifier.fillMaxWidth().padding(top = 80.dp), "正在加载详情…")

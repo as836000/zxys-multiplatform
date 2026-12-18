@@ -140,6 +140,10 @@ fun SearchScreen(route: Route.Search) {
         if (term == null) hint = "没找到“$q”对应的中文片名，点右边的建议词按中文搜" else doSearch(term)
     }
 
+    // Lin 2026-12-18：海报半透明全屏背景——从海报跳来先用那张，结果出来换第一条/焦点条
+    LaunchedEffect(Unit) {
+        route.origin?.let { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
+    }
     // 进页：预填（海报 / 收藏跳过来）直接搜；拉热搜 + 各源首屏片名进词池（整体 5 秒封顶）
     LaunchedEffect(Unit) {
         if (route.prefill.isNotBlank()) doSearch(route.prefill)
@@ -242,7 +246,7 @@ fun SearchScreen(route: Route.Search) {
                 else -> "没搜到相关影片"
             }
             Results(query, searching, results, if (noSource.isNotBlank()) listOf(noSource) else errors, tv, Modifier.weight(1f), openItem, emptyTitle,
-                fallback = if (origin != null && originSrc != null) ({ ZxButton("直接打开「${originSrc.name}」里的这部", primary = true, onClick = { app.push(Route.Detail(originSrc, origin)) }) }) else null)
+                fallback = if (origin != null && originSrc != null) ({ fr -> ZxButton("直接打开「${originSrc.name}」里的这部", primary = true, focusRequester = fr, onClick = { app.push(Route.Detail(originSrc, origin)) }) }) else null)
         }
     }
 }
@@ -379,7 +383,7 @@ private fun Results(
     query: String, searching: Boolean, results: List<AggResult>, errors: List<String>, tv: Boolean, modifier: Modifier,
     open: (AggResult, VodItem) -> Unit,
     emptyTitle: String = "没搜到相关影片",
-    fallback: (@Composable () -> Unit)? = null,
+    fallback: (@Composable (FocusRequester) -> Unit)? = null,
 ) {
     val c = ZxTheme.colors
     val exact = remember(results, query) { SearchFilter.exactMatches(results, query) }
@@ -396,6 +400,19 @@ private fun Results(
             else -> SearchFilter.resultsOfSource(results, sel)
         }
     }
+    // 电视：结果一出来焦点落第一张卡（只一次，之后在左栏换源不抢焦点）；背景海报跟第一条
+    val app = LocalApp.current
+    val firstFocus = remember { FocusRequester() }
+    var focusAsked by remember { mutableStateOf(false) }
+    LaunchedEffect(shown.firstOrNull()?.second?.id, shown.isNotEmpty()) {
+        shown.firstOrNull()?.let { (agg, it) ->
+            app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) })
+        }
+        if (tv && !focusAsked && shown.isNotEmpty()) {
+            focusAsked = true
+            delay(180); runCatching { firstFocus.requestFocus() }
+        }
+    }
     Column(modifier.fillMaxWidth()) {
         if (searching) Row(Modifier.padding(horizontal = if (tv) 96.dp else 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(if (tv) 22.dp else 16.dp))
@@ -404,7 +421,10 @@ private fun Results(
         if (results.isEmpty()) {
             if (!searching) Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 EmptyHint(emptyTitle, Modifier.fillMaxWidth(), errors.take(8).joinToString("\n"))
-                fallback?.invoke()
+                if (fallback != null) {
+                    LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { firstFocus.requestFocus() } } }
+                    fallback.invoke(firstFocus)
+                }
             }
             return@Column
         }
@@ -428,7 +448,7 @@ private fun Results(
                         }
                     }
                 }
-                ResultGrid(shown, sel == ALL, GridCells.Fixed(5), grid, Modifier.weight(1f), open)
+                ResultGrid(shown, sel == ALL, GridCells.Fixed(5), grid, Modifier.weight(1f), open, firstFocus)
             }
         } else {
             ZxLazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
@@ -443,7 +463,9 @@ private fun Results(
 private fun ResultGrid(
     shown: List<Pair<AggResult, VodItem>>, allMode: Boolean, cells: GridCells,
     state: androidx.compose.foundation.lazy.grid.LazyGridState, modifier: Modifier, open: (AggResult, VodItem) -> Unit,
+    firstFocus: FocusRequester? = null,
 ) {
+    val app = LocalApp.current
     val tv = LocalZxLayout.current.tv
     LazyVerticalGrid(
         cells, modifier.gentleWheel(state), state = state, flingBehavior = rememberZxFling(),
@@ -451,11 +473,13 @@ private fun ResultGrid(
         horizontalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),
     ) {
-        itemsIndexed(shown, key = { i, (_, it) -> "$i:${it.sourceId}:${it.sourceName}:${it.id}" }) { _, (agg, it) ->
+        itemsIndexed(shown, key = { i, (_, it) -> "$i:${it.sourceId}:${it.sourceName}:${it.id}" }) { i, (agg, it) ->
             PosterCard(
                 it.name,
                 if (allMode) it.sourceName else if (agg.items.size > 1) "共 ${agg.items.size} 个源" else it.remarks,
-                it.pic.ifBlank { agg.pic }, it.remarks, Dp.Unspecified, onClick = { open(agg, it) }
+                it.pic.ifBlank { agg.pic }, it.remarks, Dp.Unspecified, onClick = { open(agg, it) },
+                focusRequester = if (i == 0) firstFocus else null,
+                onFocus = { app.setPosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) }) }
             )
         }
     }

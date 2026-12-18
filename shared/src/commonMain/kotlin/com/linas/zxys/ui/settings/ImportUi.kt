@@ -195,7 +195,13 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     val multiFocus = remember { FocusRequester() }
     val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
-    ZxBackHandler(enabled = true) { if (multi != null) multi = null else onClose() }
+    ZxBackHandler(enabled = true) {
+        if (multi != null) {
+            multi = null
+            // 多仓列表收起后焦点送回确定键（聚焦项被删会丢焦）
+            if (tv) scope.launch { kotlinx.coroutines.delay(80); runCatching { confirmFocus.requestFocus() } }
+        } else onClose()
+    }
 
     fun reloadHistory() {
         history = app.stores.loadImportHistory()

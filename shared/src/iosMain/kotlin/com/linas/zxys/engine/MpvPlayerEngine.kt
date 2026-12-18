@@ -132,6 +132,30 @@ class MpvPlayerEngine(
         }
     }
 
+    /**
+     * 画质增强（默认关）：mpv 高质量缩放 ewa_lanczossharp（luma+chroma）+ 抗振铃 + 轻锐化，
+     * 低清片放大到屏幕更锐；关时写回默认 lanczos。属性运行时可改，load 后写也生效。
+     * iOS 软解 + GL 渲染，开了费电费性能，所以默认关、用户自选。
+     */
+    private fun applyEnhance() {
+        if (released) return
+        try {
+            if (com.linas.zxys.data.VideoEnhance.enabled) {
+                native.putProperty("scale", "ewa_lanczossharp")
+                native.putProperty("cscale", "ewa_lanczossharp")
+                native.putProperty("dscale", "mitchell")
+                native.putProperty("scale-antiring", "0.8")
+                native.putProperty("cscale-antiring", "0.8")
+                native.putProperty("sharpen", "0.3")
+            } else {
+                native.putProperty("scale", "lanczos")
+                native.putProperty("cscale", "lanczos")
+                native.putProperty("sharpen", "0")
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun attachSurface(surface: Any?) {}
 
     override fun open(url: String, headers: Map<String, String>) = play(PlayRequest(url, headers))
@@ -177,6 +201,7 @@ class MpvPlayerEngine(
         try {
             native.load(toMpvUrl(playUrl), ua, referer, fields, if (startMs > 0) startMs / 1000.0 else 0.0, lastRate.toDouble())
             applyScale(scaleState.value)
+            applyEnhance()
         } catch (t: Throwable) {
             _state.value = PlayState.Error
             _events.tryEmit(PlayerEvent.Error("MPV 打不开这个地址：${t.message ?: t::class.simpleName}"))

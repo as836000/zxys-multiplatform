@@ -97,7 +97,9 @@ private fun TvShell() {
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
+                // Lin 2026-12-18：影视页搜索位换聚合开关（主页等其它页搜索保留）
+                if (app.tab == HomeTab.Vod) AggToggle()
+                else IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
                 IconCircle(Icons.Outlined.Cast, { app.openCast() })
                 IconCircle(Icons.Outlined.Settings, { app.push(Route.Settings) })
             }
@@ -159,15 +161,32 @@ private fun PhoneBottomBar(modifier: Modifier) {
     }
 }
 
-/** 手机顶部：标题（主页不显示「壳」和图标）+ 搜索 + 投屏。 */
+/**
+ * 聚合搜索开关（影视页顶栏，替掉搜索位）：开 = 点片聚合搜全源，关 = 只搜当前源。
+ * 状态存 agg_search.json（默认开），与设置里的聚合开关同一份；遥控/触控都能切，
+ * 开 = 紫蓝底白字带 ✓，关 = 玻璃底，一眼能看清。
+ */
 @Composable
-fun PhoneHeader(title: String? = null) {
+fun AggToggle() {
+    val app = LocalApp.current
+    var agg by remember(app.tab) { mutableStateOf(app.stores.loadAggSearch()) }
+    ZxChip(
+        if (agg) "聚合 开" else "聚合 关", agg,
+        { agg = !agg; app.stores.saveAggSearch(agg) },
+        check = true
+    )
+}
+
+/** 手机顶部：标题（主页不显示「壳」和图标）+ 搜索（影视页换聚合开关）+ 投屏。 */
+@Composable
+fun PhoneHeader(title: String? = null, aggToggle: Boolean = false) {
     val app = LocalApp.current
     val c = ZxTheme.colors
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (title != null) Text(title, color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.weight(1f))
-        IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
+        if (aggToggle) AggToggle()
+        else IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
         Spacer(Modifier.width(12.dp))
         Box(Modifier.border(1.dp, c.accent.copy(alpha = 0.0f), RoundedCornerShape(50))) {
             IconCircle(Icons.Outlined.Cast, { app.openCast() })

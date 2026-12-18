@@ -127,7 +127,8 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
     }
     LaunchedEffect(controls) { if (!controls) pillSel = -1; if (!controls && panel == null) runCatching { rootFocus.requestFocus() } }
 
-    ZxBackHandler(enabled = panel != null) { panel = null; runCatching { rootFocus.requestFocus() } }
+    fun closePanel() { panel = null; runCatching { rootFocus.requestFocus() } }
+    ZxBackHandler(enabled = panel != null) { closePanel() }
     ZxBackHandler(enabled = panel == null && pillSel >= 0) { pillSel = -1; poke() }
 
     // 数字键选台（1.5 秒内连按拼两位数，停 0.8 秒执行）
@@ -191,6 +192,8 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         when (k) {
             Key.DirectionLeft, Key.DirectionRight -> {
                 if (ctl.isVod) { ctl.seekBy(seekStep.next(k == Key.DirectionLeft)); poke(); return true }
+                // 直播左右键进胶囊行（不消费会让焦点落进子控件，上下换台/OK台单全失效）
+                poke(); pillSel = 0; return true
             }
             Key.DirectionUp, Key.DirectionDown, Key.ChannelUp, Key.ChannelDown -> {
                 if (!ctl.isVod) {
@@ -259,9 +262,10 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         TopPill(ctl.hint, Modifier.align(Alignment.TopCenter).padding(top = if (tv) 56.dp else 20.dp), Icons.Outlined.Shield.takeIf { ctl.hint?.startsWith("已去除") == true })
 
         // 0.2.8：面板开着时，点面板外任意处关闭（以前点外面只会显隐控制层，面板关不掉只能按返回）
+        // 不用 clickable 当遮罩：它本身是焦点目标，遥控方向键会落到看不见的遮罩上（同弹窗修法）
         if (panel != null) Box(
             Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f))
-                .clickable(remember { MutableInteractionSource() }, null) { panel = null; runCatching { rootFocus.requestFocus() } }
+                .pointerInput(Unit) { detectTapGestures { closePanel() } }
         )
         // 右侧面板
         AnimatedVisibility(
@@ -270,18 +274,18 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         ) {
             Box(Modifier.onFocusChanged { if (it.hasFocus) childFocused = true }) {
                 when (panel) {
-                    Panel.Episodes -> EpisodePanel(ctl, tv) { panel = null }
+                    Panel.Episodes -> EpisodePanel(ctl, tv) { closePanel() }
                     Panel.Lines -> ListPanel("线路", "同源切换，不自动换到别的源", ctl.lines.map { it.name + "  ·  " + it.episodes.size + " 集" }, ctl.lines.indexOfFirst { it.name == ctl.currentLineName }, tv) { i ->
-                        ctl.selectLine(ctl.lines[i].name); panel = null
+                        ctl.selectLine(ctl.lines[i].name); closePanel()
                     }
-                    Panel.Speed -> ListPanel("倍速", "", RATES.map { formatSpeed(it) }, RATES.indexOf(ctl.speed), tv) { i -> ctl.changeSpeed(RATES[i]); panel = null }
-                    Panel.Scale -> ListPanel("画面", "", VideoScale.entries.map { it.label }, ctl.scale.ordinal, tv) { i -> ctl.changeScale(VideoScale.entries[i]); panel = null }
+                    Panel.Speed -> ListPanel("倍速", "", RATES.map { formatSpeed(it) }, RATES.indexOf(ctl.speed), tv) { i -> ctl.changeSpeed(RATES[i]); closePanel() }
+                    Panel.Scale -> ListPanel("画面", "", VideoScale.entries.map { it.label }, ctl.scale.ordinal, tv) { i -> ctl.changeScale(VideoScale.entries[i]); closePanel() }
                     Panel.Kernel -> ListPanel("播放内核", "系统原生播不了会自动换备用；默认内核在「设置」里改", com.linas.zxys.platform.PlayerKernel.entries.map { it.label }, ctl.kernel.ordinal, tv) { i ->
-                        ctl.changeKernel(com.linas.zxys.platform.PlayerKernel.entries[i]); panel = null
+                        ctl.changeKernel(com.linas.zxys.platform.PlayerKernel.entries[i]); closePanel()
                     }
-                    Panel.Subtitles -> SubtitlePanel(ctl, tv) { panel = null }
-                    Panel.More -> MorePanel(ctl, tv, onPanel = { panel = it }, onDone = { panel = null })
-                    Panel.Channels -> ChannelDrawer(ctl, tv, onPick = { panel = null })
+                    Panel.Subtitles -> SubtitlePanel(ctl, tv) { closePanel() }
+                    Panel.More -> MorePanel(ctl, tv, onPanel = { panel = it }, onDone = { closePanel() })
+                    Panel.Channels -> ChannelDrawer(ctl, tv, onPick = { closePanel() })
                     null -> {}
                 }
             }
@@ -415,6 +419,10 @@ private fun ControlsOverlay(
                     }
                 }
                 Pill(Icons.Outlined.MoreVert, "更多", "") { onPanel(Panel.More) }
+                // 投屏也进胶囊行：右上图标遥控到不了（根节点吃方向键），胶囊行是遥控唯一路径
+                Pill(Icons.Outlined.Cast, "投屏", "") {
+                    app.openCast(com.linas.zxys.ui.cast.CastRequest(build = { eng -> ctl.castMedia(eng) }, onCasted = { ctl.pauseForCast() }))
+                }
             }
             SideEffect { onPillActions(acts.toList()) }
             Spacer(Modifier.height(if (tv) 10.dp else 6.dp))
@@ -590,8 +598,8 @@ private fun PanelBox(title: String, sub: String, tv: Boolean, content: @Composab
         Modifier.fillMaxHeight().width(if (tv) 560.dp else 320.dp)
             .clip(panelShape).background(c.bg.copy(alpha = 0.97f))
             .liquidGlass(panelShape, GlassLevel.Thick, 0.9f)
-            // 吃掉面板内空白处的点击（不穿透到外面的「点外面关闭」）
-            .clickable(remember { MutableInteractionSource() }, null) {}
+            // 吃掉面板内空白处的点击（不穿透到外面的「点外面关闭」）；不用 clickable，免得整块面板抢遥控焦点
+            .pointerInput(Unit) { detectTapGestures { } }
             .padding(horizontal = if (tv) 40.dp else 18.dp, vertical = if (tv) 56.dp else 18.dp)
     ) {
         Text(title, color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black)
@@ -633,11 +641,11 @@ private fun subtitlePillValue(ctl: PlayerController): String {
 }
 
 @Composable
-private fun TrackRow(text: String, selected: Boolean, tv: Boolean, onClick: () -> Unit) {
+private fun TrackRow(text: String, selected: Boolean, tv: Boolean, fr: FocusRequester? = null, onClick: () -> Unit) {
     val c = ZxTheme.colors
     val shape = RoundedCornerShape(14.dp)
     Row(
-        Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.04f, null, glow = false)
+        Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.04f, fr, glow = false)
             .then(if (selected) Modifier.glassSelected(shape, c.accent) else Modifier.liquidGlass(shape, GlassLevel.Clear))
             .padding(horizontal = 20.dp, vertical = if (tv) 16.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -656,6 +664,8 @@ private fun SubtitlePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit
     val texts = ctl.tracks.filter { it.kind == com.linas.zxys.platform.TrackKind.Text }
     val selAudio = audios.firstOrNull { it.selected }
     val selText = texts.firstOrNull { it.selected }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (tv && ctl.tracksSupported) { delay(80); runCatching { first.requestFocus() } } }
     PanelBox("字幕 / 音轨", if (ctl.tracksSupported) "选择按集记忆，换集自动套用" else "当前内核不支持", tv) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
             if (!ctl.tracksSupported) {
@@ -666,7 +676,7 @@ private fun SubtitlePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit
                 )
             } else {
                 Text("音轨", color = c.accent, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-                TrackRow("自动（内核默认）", selAudio == null, tv) { ctl.selectAudioTrack(null); onDone() }
+                TrackRow("自动（内核默认）", selAudio == null, tv, first) { ctl.selectAudioTrack(null); onDone() }
                 audios.forEach { t -> TrackRow(t.label, t.id == selAudio?.id, tv) { ctl.selectAudioTrack(t); onDone() } }
                 if (audios.isEmpty()) Text("本片暂无可选音轨", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
                 Text("字幕", color = c.accent, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
@@ -788,7 +798,7 @@ private fun ChannelDrawer(ctl: PlayerController, tv: Boolean, onPick: () -> Unit
             // 近不透明实底：以前只有半透明玻璃，播放页台名/暂停钮透出来和台单文字叠在一起（Lin 实机）
             .clip(drawerShape).background(c.bg.copy(alpha = 0.97f))
             .liquidGlass(drawerShape, GlassLevel.Thick, 0.92f)
-            .clickable(remember { MutableInteractionSource() }, null) {}
+            .pointerInput(Unit) { detectTapGestures { } }
             .padding(vertical = if (tv) 48.dp else 14.dp)
     ) {
         // 左栏调小给频道列表让地方（Lin 2026-12-17）：260→200dp，内边距同步收

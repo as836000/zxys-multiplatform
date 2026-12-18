@@ -8,7 +8,15 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asComposeImageBitmap
@@ -121,9 +129,12 @@ private fun zxysMain() = application {
                 .let { androidx.compose.ui.graphics.painter.BitmapPainter(it.toComposeImageBitmap()) }
         }.getOrNull()
     }
+    // Lin 2026-12-18：Windows 原生标题栏是白条、和深色界面不搭 → Windows 改无边框 + 自绘深色标题栏（见下 WinTitleBar），Mac 不动
+    val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
     Window(
         onCloseRequest = { runCatching { com.linas.zxys.data.CrashLog.sessionBackground() }; exitApplication() },
         title = "壳",
+        undecorated = isWindows,
         // 0.4.8：窗口 / 任务栏图标（统一图标）
         icon = appIcon,
         state = state,
@@ -186,12 +197,24 @@ private fun zxysMain() = application {
                 }
             }
         }
-        @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().dragAndDropTarget(
-            shouldStartDragAndDrop = { com.linas.zxys.platform.FilePicker.onDropped != null },
-            target = dropTarget,
-        )) {
-            App(isTv = false)
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
+            if (isWindows && state.placement != WindowPlacement.Fullscreen) {
+                WinTitleBar(
+                    maximized = state.placement == WindowPlacement.Maximized,
+                    onMinimize = { state.isMinimized = true },
+                    onToggleMaximize = {
+                        state.placement = if (state.placement == WindowPlacement.Maximized) WindowPlacement.Floating else WindowPlacement.Maximized
+                    },
+                    onClose = { runCatching { com.linas.zxys.data.CrashLog.sessionBackground() }; exitApplication() },
+                )
+            }
+            @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f).dragAndDropTarget(
+                shouldStartDragAndDrop = { com.linas.zxys.platform.FilePicker.onDropped != null },
+                target = dropTarget,
+            )) {
+                App(isTv = false)
+            }
         }
     }
 }
@@ -405,3 +428,60 @@ private suspend fun nativeSmoke(log: (String) -> Unit) {
         sw.release()
     }
 }
+
+/**
+ * Windows 自绘深色标题栏（Lin 2026-12-18：原生白条去掉）：整条可拖动窗口，双击最大化/还原，
+ * 右侧最小化 / 最大化-还原 / 关闭（关闭悬停变红，同 Windows 习惯）。全屏时不显示（调用处控制）。
+ */
+@androidx.compose.runtime.Composable
+private fun androidx.compose.ui.window.WindowScope.WinTitleBar(
+    maximized: Boolean,
+    onMinimize: () -> Unit,
+    onToggleMaximize: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val barBg = androidx.compose.ui.graphics.Color(0xFF11151D)
+    val fg = androidx.compose.ui.graphics.Color(0xFFD7DCE6)
+    androidx.compose.foundation.layout.Row(
+        androidx.compose.ui.Modifier.fillMaxWidth().height(36.dp).background(barBg),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        // 拖动区只占左侧（按钮在拖动区外，免得手势打架）；双击拖动区最大化/还原
+        androidx.compose.ui.window.WindowDraggableArea(
+            androidx.compose.ui.Modifier.weight(1f).height(36.dp).androidxPointerDoubleTap(onToggleMaximize)
+        ) {
+            androidx.compose.foundation.layout.Row(
+                androidx.compose.ui.Modifier.fillMaxSize(),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.width(14.dp))
+                androidx.compose.material3.Text("壳", color = fg, fontSize = 13.sp)
+            }
+        }
+        WinCaptionButton("─", fg, barBg, onMinimize)
+        WinCaptionButton(if (maximized) "❐" else "▢", fg, barBg, onToggleMaximize)
+        WinCaptionButton("✕", fg, androidx.compose.ui.graphics.Color(0xFFE81123), onClose)
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun WinCaptionButton(label: String, fg: androidx.compose.ui.graphics.Color, hoverBg: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
+    val source = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    androidx.compose.foundation.layout.Box(
+        androidx.compose.ui.Modifier.width(46.dp).height(36.dp)
+            .background(if (hovered) hoverBg.copy(alpha = if (hoverBg == androidx.compose.ui.graphics.Color(0xFFE81123)) 1f else 0.35f) else androidx.compose.ui.graphics.Color.Transparent)
+            .hoverable(source)
+            .clickable(source, null) { onClick() },
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        androidx.compose.material3.Text(label, color = if (hovered && hoverBg == androidx.compose.ui.graphics.Color(0xFFE81123)) androidx.compose.ui.graphics.Color.White else fg,
+            fontSize = 12.sp)
+    }
+}
+
+/** 标题栏双击 = 最大化/还原（拖动由 WindowDraggableArea 管，单击不拦截）。 */
+private fun androidx.compose.ui.Modifier.androidxPointerDoubleTap(onDoubleTap: () -> Unit): androidx.compose.ui.Modifier =
+    this.then(androidx.compose.ui.Modifier.pointerInput(onDoubleTap) {
+        androidx.compose.foundation.gestures.detectTapGestures(onDoubleTap = { onDoubleTap() })
+    })
