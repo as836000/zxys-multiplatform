@@ -7,7 +7,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusGroup
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
@@ -152,7 +151,7 @@ fun AppRoot(app: AppModel) {
                         }
                         Box(
                             Modifier.fillMaxSize()
-                                .then(if (overlayOpen) Modifier.focusProperties { canFocus = false; onEnter = { cancelFocusChange() } }.focusGroup() else Modifier)
+                                .then(if (overlayOpen) Modifier.focusProperties { canFocus = false } else Modifier)
                                 .then(
                                 if (iosShell && top0 !is Route.Player) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))
                                 else Modifier
