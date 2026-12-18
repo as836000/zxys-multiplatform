@@ -88,7 +88,7 @@ jobs:
           }
           # 0.4.6：音频链路必须在（音频输出 mmdevice/directsound、解码 avcodec、TS/HLS 解复用、采样格式转换）
           $pl = "$app/app/resources/vlc/plugins"
-          foreach ($f in @("audio_output/libmmdevice_plugin.dll", "audio_output/libdirectsound_plugin.dll", "codec/libavcodec_plugin.dll", "demux/libts_plugin.dll", "demux/libadaptive_plugin.dll", "audio_filter/libaudio_format_plugin.dll")) {
+          foreach ($f in @("audio_output/libmmdevice_plugin.dll", "audio_output/libdirectsound_plugin.dll", "codec/libavcodec_plugin.dll", "demux/libts_plugin.dll", "demux/libadaptive_plugin.dll", "audio_filter/libaudio_format_plugin.dll", "video_filter/libsharpen_plugin.dll")) {
             if (-not (Test-Path "$pl/$f")) { Write-Error "缺音频相关插件 $f"; exit 1 } else { Write-Host "ok $f" }
           }
           Write-Host "audio_output:"; Get-ChildItem "$pl/audio_output" | ForEach-Object { Write-Host "  $($_.Name)" }

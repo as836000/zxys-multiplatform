@@ -21,7 +21,7 @@ for f in libx26410b_plugin.dll libx264_plugin.dll libx265_plugin.dll libaom_plug
          libttml_plugin.dll libwebvtt_plugin.dll libdvbsub_plugin.dll libqsv_plugin.dll; do
   rm -f "$P/codec/$f"
 done
-find "$P/video_filter" -type f ! -name libdeinterlace_plugin.dll -delete
+find "$P/video_filter" -type f ! -name libdeinterlace_plugin.dll ! -name libsharpen_plugin.dll -delete
 # 0.4.3 再瘦身（画面只走 vmem 回调，不用 VLC 自己的窗口输出；只播网络流 / 本地文件）：
 rm -f "$P"/codec/{libdav1d,libaribsub,libtheora}_plugin.dll                       # AV1(dav1d)/ARIB 字幕/Theora：采集源用不到
 rm -f "$P"/access/{libvnc,libdvdnav,libdvdread}_plugin.dll                        # VNC / DVD

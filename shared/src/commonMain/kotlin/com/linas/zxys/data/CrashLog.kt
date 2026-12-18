@@ -230,7 +230,7 @@ object CrashLog {
 
     fun anyBlocked(): Boolean = blocked().isNotEmpty() || (try { hasPlatformBlocked?.invoke() } catch (_: Throwable) { null } == true)
     fun unblockAll() {
-        delete(blockedFile())
+        delete(blockedFile()); delete(renderSoftFile())
         try { onUnblockAll?.invoke() } catch (_: Throwable) { }
     }
 
@@ -249,8 +249,25 @@ object CrashLog {
     fun lastCrashWasOpenGlRender(): Boolean =
         openGlCrashDowngrade(sessionAlive = readText(sessionFile()) != null, trail = trailText())
 
-    /** 已降级软件渲染的落盘标记（清记录时随 clear() 一并删除）。 */
+    /**
+     * 已降级软件渲染的落盘标记（清记录时随 clear() 一并删除）。
+     * 标记带版本号+时间戳，3 天过期、升版失效：一次误判（强杀/双开/更新覆盖都算「没正常退出」）
+     * 不能把播放永久锁进软件渲染（CPU 整窗重画，画面几 fps 跳，Lin 2026-12-18 实测「播放器修坏了」）。
+     * 旧格式标记（内容 "1"，无版本时间）一律作废，升级后自动恢复硬件渲染重试。
+     */
     var renderSoftwareForced: Boolean
-        get() = readText(renderSoftFile()) != null
-        set(v) { if (v) writeText(renderSoftFile(), "1") else delete(renderSoftFile()) }
+        get() {
+            val raw = readText(renderSoftFile())?.trim() ?: return false
+            val parts = raw.split('|')
+            val ver = parts.getOrNull(0).orEmpty()
+            val at = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+            val valid = ver == com.linas.zxys.platform.AppInfo.VERSION_NAME &&
+                at > 0 && nowMs() - at in 0 until 3L * 24 * 3600 * 1000
+            if (!valid) delete(renderSoftFile())
+            return valid
+        }
+        set(v) {
+            if (v) writeText(renderSoftFile(), com.linas.zxys.platform.AppInfo.VERSION_NAME + "|" + nowMs())
+            else delete(renderSoftFile())
+        }
 }

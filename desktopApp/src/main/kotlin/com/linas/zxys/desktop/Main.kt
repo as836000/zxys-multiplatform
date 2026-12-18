@@ -465,11 +465,26 @@ private fun androidx.compose.ui.window.WindowScope.WinTitleBar(
         // 拖动区只占左侧（按钮在拖动区外，免得手势打架）；双击拖动区最大化/还原
         androidx.compose.foundation.layout.Box(
             androidx.compose.ui.Modifier.weight(1f).height(36.dp)
-                .pointerInput(Unit) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        window.setLocation(window.x + drag.x.toInt(), window.y + drag.y.toInt())
-                    }
+                .pointerInput(maximized) {
+                    // 拖动必须用屏幕绝对坐标：用局部增量移窗口时，窗口一动指针的局部坐标就反向跳，
+                    // 下一个事件把这跳也算成拖动增量，反馈放大窗口直接飞走（Lin 实测一拖就不见）。
+                    var startMouse = java.awt.Point()
+                    var startWindow = java.awt.Point()
+                    detectDragGestures(
+                        onDragStart = {
+                            startMouse = java.awt.MouseInfo.getPointerInfo().location
+                            startWindow = window.location
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            if (maximized) return@detectDragGestures
+                            val now = java.awt.MouseInfo.getPointerInfo().location
+                            window.setLocation(
+                                startWindow.x + (now.x - startMouse.x),
+                                startWindow.y + (now.y - startMouse.y),
+                            )
+                        },
+                    )
                 }
                 .androidxPointerDoubleTap(onToggleMaximize)
         ) {

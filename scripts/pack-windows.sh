@@ -46,7 +46,7 @@ for f in libx26410b_plugin.dll libx264_plugin.dll libx265_plugin.dll libaom_plug
          libttml_plugin.dll libwebvtt_plugin.dll libdvbsub_plugin.dll libqsv_plugin.dll; do
   rm -f "$P/codec/$f"
 done
-find "$P/video_filter" -type f ! -name libdeinterlace_plugin.dll -delete
+find "$P/video_filter" -type f ! -name libdeinterlace_plugin.dll ! -name libsharpen_plugin.dll -delete
 rm -f "$P"/plugins.dat
 [ -f "$P/audio_output/libwasapi_plugin.dll" ] || [ -f "$P/audio_output/libmmdevice_plugin.dll" ] || ls "$P/audio_output"
 [ -f "$P/video_output/libvmem_plugin.dll" ] || { echo "缺 libvmem（vlcj 回调画面要它）"; exit 1; }
