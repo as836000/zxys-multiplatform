@@ -172,6 +172,10 @@ object AdbText {
     fun isSafeComponent(c: String): Boolean =
         c.length in 4..300 && componentRe.matchEntire(c) != null
 
+    /** 组件 → 包名（认不出 null）。已知入口（如自有桌面）先把包加进候选查 dumpsys 时用。 */
+    fun packageOfComponent(c: String): String? =
+        componentRe.matchEntire(c.trim())?.groupValues?.get(1)
+
     /** `cmd package resolve-activity --brief ... HOME` 输出 → 组件（相对类名展开成全名）；认不出 null。 */
     fun parseHomeResolve(out: String): String? {
         for (line in out.lines().reversed()) {

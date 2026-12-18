@@ -563,14 +563,28 @@ class AdbConnection private constructor(
         return null
     }
 
+    /** 0.4.23：preferred 原始输出的一小段（限长、压成一行），只在轮询超时时附进失败详情，方便定位云OS 的格式差异，界面不刷屏。 */
+    suspend fun preferredHomeRawSnippet(maxChars: Int = 400): String {
+        val raw = try {
+            shell("dumpsys package preferred", 15_000)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { return "" }
+        return raw.replace(Regex("\\s+"), " ").trim().take(maxChars)
+    }
+
+    /** 0.4.23：只用 cmd resolve 读当前默认桌面（没有 cmd 的老系统直接 null，不在这里静默退到 preferred）。 */
+    suspend fun homeActivityByCmd(): String? {
+        if ("cmd" !in features) return null
+        return try {
+            AdbText.parseHomeResolve(
+                shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME", 15_000)
+            )
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+    }
+
     /** 当前默认桌面（HOME）组件，如 com.android.tvlauncher/.TvLauncher 展开后的全名；读不到 null。
      *  先试 cmd resolve-activity（安卓 7+），读不到退回 preferred 记录（安卓 6）。 */
     suspend fun homeActivity(): String? {
-        try {
-            AdbText.parseHomeResolve(
-                shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME", 15_000)
-            )?.let { return it }
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* 老系统没有 cmd，往下退 */ }
+        homeActivityByCmd()?.let { return it }
         return try { preferredHome(alwaysOnly = false) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
     }
 
@@ -586,12 +600,13 @@ class AdbConnection private constructor(
      */
     suspend fun homeComponentForPackage(pkg: String): String? {
         if (!Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+").matches(pkg)) return null
+        // 0.4.23：整份 dumpsys 超时/异常不要直接放弃——老盒子上整份慢是常态，继续走 grep 窄读兜底，两边都读不到才 null
         try {
             AdbText.parseHomeComponent(shell("dumpsys package $pkg", 30_000), pkg)?.let { return it }
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { return null }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* 继续走 grep 兜底 */ }
         return try {
             AdbText.parseHomeComponent(
-                shell("dumpsys package $pkg | grep -i -A3 -B3 android.intent.category.HOME", 15_000), pkg
+                shell("dumpsys package $pkg | grep -i -A5 -B5 android.intent.category.HOME", 15_000), pkg
             )
         } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
     }
@@ -696,11 +711,23 @@ class AdbConnection private constructor(
             val p = try { preferredHome(alwaysOnly = true) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             last = p
             if (p == component) return done("chooser")
+            // 0.4.23 并联口径：cmd 存在时再用 cmd resolve 确认一次（preferred 认不出云OS 格式时它能兜住）；
+            // 只认 cmd 的结果，绝不用 alwaysOnly=false 的「上次选过」记录冒充「始终」。
+            if ("cmd" in features) {
+                val byCmd = try { homeActivityByCmd() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                if (byCmd == component) {
+                    notes += "preferred 记录还没认出，但 cmd resolve 已回读到它"
+                    return done("chooser")
+                }
+            }
             // 先别因为还是旧记录就退出：厂商 ROM 可能先弹框后改记录，旧记录在用户点完前一直在；等满再如实报
             if (p != null) lastWrong = p
         }
         notes += "等了约 75 秒电视还没记下新桌面（当前始终记录：${last ?: "无"}）" +
             (lastWrong?.let { " 期间「始终」一直记的是 $it，没有改成这次要设的桌面" } ?: "")
+        // 0.4.23：附一小段 preferred 原始输出（限长），下次看云OS 到底是什么格式，免得只剩一句「没记下」
+        val snippet = try { preferredHomeRawSnippet() } catch (e: CancellationException) { throw e } catch (e: Exception) { "" }
+        if (snippet.isNotBlank()) notes += "preferred 原始片段：$snippet"
         return HomeSetResult(false, "chooser", notes.joinToString("；"))
     }
 

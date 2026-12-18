@@ -140,6 +140,39 @@ class ToolboxDesktopTest {
     }
 
     @Test
+    fun ourDesktopCacheNameKeepsOriginalName() {
+        // 0.4.23 回归：内置桌面直链是 zxys-tv-desktop 仓库的，缓存名不能再被加哈希前缀（加了就跟入口核对对不上）
+        assertEquals(TvToolbox.OUR_DESKTOP_NAME, TvToolbox.cacheFileName(TvToolbox.OUR_DESKTOP_URL, TvToolbox.OUR_DESKTOP_NAME))
+        // 壳自己的发布页直链同样保留原名
+        assertEquals("zxys-next-0.4.23-a7.apk",
+            TvToolbox.cacheFileName("https://github.com/${TvToolbox.REPO}/releases/download/v0.4.23/zxys-next-0.4.23-a7.apk", "zxys-next-0.4.23-a7.apk"))
+        // 别的链接：仍加哈希前缀防同名拿错缓存
+        val other = TvToolbox.cacheFileName("https://example.com/some/desktop.apk", "desktop.apk")
+        assertFalse(other == "desktop.apk")
+        assertTrue(other.endsWith("_desktop.apk"))
+    }
+
+    @Test
+    fun ourDesktopNameSuffixMatch() {
+        // 0.4.23 回归：带哈希前缀的缓存名、工具箱里选的同名包，都要认成「我们的桌面」
+        assertTrue(TvToolbox.isOurDesktopApk(TvToolbox.OUR_DESKTOP_NAME))
+        assertTrue(TvToolbox.isOurDesktopApk("1a2b3c4_" + TvToolbox.OUR_DESKTOP_NAME))
+        assertFalse(TvToolbox.isOurDesktopApk("other-desktop.apk"))
+        assertFalse(TvToolbox.isOurDesktopApk(TvToolbox.OUR_DESKTOP_NAME + "x"))
+        assertFalse(TvToolbox.isOurDesktopApk(""))
+    }
+
+    @Test
+    fun packageOfKnownComponent() {
+        // 0.4.23 回归：已知入口先拿包名加进候选查 dumpsys（桌面早装过、不在安装差集里时靠它）
+        assertEquals("com.zxys.tvdesktop", AdbText.packageOfComponent(TvToolbox.OUR_DESKTOP_COMPONENT))
+        assertEquals("me.efesser.flauncher", AdbText.packageOfComponent("me.efesser.flauncher/me.efesser.flauncher.MainActivity"))
+        assertNull(AdbText.packageOfComponent(""))
+        assertNull(AdbText.packageOfComponent("no slash here"))
+        assertNull(AdbText.packageOfComponent("DesktopActivity"))
+    }
+
+    @Test
     fun safeComponentRejectsShellJunk() {
         assertTrue(AdbText.isSafeComponent("me.efesser.flauncher/me.efesser.flauncher.MainActivity"))
         assertFalse(AdbText.isSafeComponent("a.b/.C; rm -rf /"))

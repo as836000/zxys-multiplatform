@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linas.zxys.adb.AdbConnection
+import com.linas.zxys.adb.AdbText
 import com.linas.zxys.adb.AdbDevice
 import com.linas.zxys.adb.InstallText
 import com.linas.zxys.adb.TvAbi
@@ -229,7 +230,7 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     }
 
     // ---- 给电视装桌面：记原桌面 → 查兼容 → 装 → 找入口 → 试设默认并回读验证。只改默认选择，绝不禁用原桌面 ----
-    suspend fun installDesktopApk(cn: AdbConnection, apk: ApkSource): String {
+    suspend fun installDesktopApk(cn: AdbConnection, apk: ApkSource, knownComponent: String? = null): String {
         deskFail = ""
         val ti = cn.tvInfo()
         info = "电视：${ti.summary.ifBlank { "未知系统" }}"
@@ -248,12 +249,20 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
         deskStep = "装好了，正在找桌面入口…"
         val after = runCatching { cn.listPackages(true) }.getOrDefault(emptyList())
         var component: String? = null
-        for (p in after.filter { it !in before }) {
+        // 0.4.23：已知入口（如内置自有桌面）先把它的包加入候选试 dumpsys —— 电视上早就装过它时它不在安装前后差集里，
+        // 只靠差集就永远轮不到它、直接误报「没找到入口」。
+        val knownPkg = knownComponent?.takeIf { AdbText.isSafeComponent(it) }?.let { AdbText.packageOfComponent(it) }
+        val candidates = mutableListOf<String>()
+        if (knownPkg != null && knownPkg in after) candidates += knownPkg
+        candidates += after.filter { it !in before && it !in candidates }
+        for (p in candidates) {
             component = cn.homeComponentForPackage(p)
             if (component != null) break
         }
-        // 0.4.22：装的是工具箱内置的自有桌面时，入口组件已知（清单里写死），dumpsys 读不到也直接用它
-        if (component == null && apk.name == TvToolbox.OUR_DESKTOP_NAME) component = TvToolbox.OUR_DESKTOP_COMPONENT
+        // dumpsys 还是读不到、但该包确实已在电视上 → 直接用已知入口
+        if (component == null && knownComponent != null && knownPkg != null && knownPkg in after) component = knownComponent
+        // 文件名兜底改后缀匹配：下载缓存名可能带哈希前缀，本地选同名包同样生效（0.4.23，不再精确核对）
+        if (component == null && TvToolbox.isOurDesktopApk(apk.name)) component = TvToolbox.OUR_DESKTOP_COMPONENT
         if (component == null) {
             deskStep = ""
             val why = "桌面已装到电视上，但没找到它的桌面入口，没自动设默认。请在电视上打开一次这个桌面（在应用列表里找它），按遥控器主页键，系统询问时选它并点「始终」；想换回原来的可点「恢复原桌面」。" +
@@ -413,7 +422,7 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                 val apk = TvToolbox.download(TvToolbox.OUR_DESKTOP_URL, TvToolbox.OUR_DESKTOP_NAME, TvToolbox.OUR_DESKTOP_SIZE) { s, t ->
                     deskStep = if (t > 0 && s >= t) "已下载过，直接用缓存" else "正在下载我们的桌面 " + pct(s, t)
                 }
-                installDesktopApk(cn, apk)
+                installDesktopApk(cn, apk, TvToolbox.OUR_DESKTOP_COMPONENT)
             }
         })
         FilePicker.pickApk?.let { pick ->

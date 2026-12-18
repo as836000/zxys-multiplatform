@@ -263,6 +263,20 @@ object TvToolbox {
     private fun safeName(name: String) = name.substringAfterLast('/').substringBefore('?').ifBlank { "download.bin" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
 
     /**
+     * 0.4.23：缓存文件名。壳自己的包和内置电视桌面都是本项目发布页直链，保留原名（再点一次能命中完整缓存）。
+     * 以前内置桌面走的是另一仓库，名字被加了链接哈希前缀，后面按 OUR_DESKTOP_NAME 核对入口时必然对不上。
+     * 抽成纯函数是为了单测锁住「自有桌面 URL 缓存名无哈希前缀」。
+     */
+    internal fun cacheFileName(url: String, name: String): String {
+        val base = safeName(name)
+        return if (url.contains("github.com/$REPO/releases/download/") || url.contains("github.com/$DESKTOP_REPO/releases/download/")) base
+        else (url.hashCode().toUInt().toString(16) + "_" + base)
+    }
+
+    /** 0.4.23：这个 APK 是不是工具箱内置的自有桌面。下载缓存名可能带哈希前缀、本地选文件也可能只是同名 → 后缀匹配，不做精确核对。 */
+    fun isOurDesktopApk(name: String): Boolean = name.endsWith(OUR_DESKTOP_NAME)
+
+    /**
      * 下载到缓存目录（0.4.8：留着不删——再点一次 / 装第二台电视直接用；没下完的 .part 下次断点续传）。
      * zip 就解出里面的 .apk。[expectedSize] > 0 时用它判断缓存是否完整。[progress] 回传 (已下, 总数, 是否来自缓存)。
      */
@@ -270,9 +284,8 @@ object TvToolbox {
         val fs = platformFileSystem()
         val dir = platformCacheDir() / "toolbox"
         fs.createDirectories(dir)
-        // 链接装的随便什么名字：前面加链接的短哈希，免得同名不同文件拿错缓存
-        val base = safeName(name)
-        val safe = if (url.contains("github.com/$REPO/releases/download/")) base else (url.hashCode().toUInt().toString(16) + "_" + base)
+        // 链接装的随便什么名字：前面加链接的短哈希，免得同名不同文件拿错缓存（本项目发布页直链保留原名，见 cacheFileName）
+        val safe = cacheFileName(url, name)
         val file = dir / safe
         val part = dir / "$safe.part"
         val have = fs.metadataOrNull(file)?.size
