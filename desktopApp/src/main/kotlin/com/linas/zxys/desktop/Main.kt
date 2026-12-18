@@ -24,7 +24,7 @@ import androidx.compose.ui.graphics.asComposeCanvas
 import androidx.compose.ui.graphics.asSkiaBitmap
 import okio.Path.Companion.toPath
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowDraggableArea
+import androidx.compose.foundation.gestures.detectDragGestures
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -449,8 +449,15 @@ private fun androidx.compose.ui.window.WindowScope.WinTitleBar(
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
         // 拖动区只占左侧（按钮在拖动区外，免得手势打架）；双击拖动区最大化/还原
-        WindowDraggableArea(
-            androidx.compose.ui.Modifier.weight(1f).height(36.dp).androidxPointerDoubleTap(onToggleMaximize)
+        androidx.compose.foundation.layout.Box(
+            androidx.compose.ui.Modifier.weight(1f).height(36.dp)
+                .pointerInput(Unit) {
+                    detectDragGestures { change, drag ->
+                        change.consume()
+                        window.setLocation(window.x + drag.x.toInt(), window.y + drag.y.toInt())
+                    }
+                }
+                .androidxPointerDoubleTap(onToggleMaximize)
         ) {
             androidx.compose.foundation.layout.Row(
                 androidx.compose.ui.Modifier.fillMaxSize(),
