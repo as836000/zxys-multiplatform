@@ -26,6 +26,7 @@ import okio.Path.Companion.toPath
 import androidx.compose.ui.window.Window
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
@@ -447,7 +448,7 @@ private fun androidx.compose.ui.window.WindowScope.WinTitleBar(
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
         // 拖动区只占左侧（按钮在拖动区外，免得手势打架）；双击拖动区最大化/还原
-        androidx.compose.ui.window.WindowDraggableArea(
+        WindowDraggableArea(
             androidx.compose.ui.Modifier.weight(1f).height(36.dp).androidxPointerDoubleTap(onToggleMaximize)
         ) {
             androidx.compose.foundation.layout.Row(
@@ -455,7 +456,7 @@ private fun androidx.compose.ui.window.WindowScope.WinTitleBar(
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.width(14.dp))
-                androidx.compose.material3.Text("壳", color = fg, fontSize = 13.sp)
+                androidx.compose.foundation.text.BasicText("壳", style = androidx.compose.ui.text.TextStyle(color = fg, fontSize = 13.sp))
             }
         }
         WinCaptionButton("─", fg, barBg, onMinimize)
@@ -475,13 +476,12 @@ private fun WinCaptionButton(label: String, fg: androidx.compose.ui.graphics.Col
             .clickable(source, null) { onClick() },
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
-        androidx.compose.material3.Text(label, color = if (hovered && hoverBg == androidx.compose.ui.graphics.Color(0xFFE81123)) androidx.compose.ui.graphics.Color.White else fg,
-            fontSize = 12.sp)
+        androidx.compose.foundation.text.BasicText(label, style = androidx.compose.ui.text.TextStyle(color = if (hovered && hoverBg == androidx.compose.ui.graphics.Color(0xFFE81123)) androidx.compose.ui.graphics.Color.White else fg, fontSize = 12.sp))
     }
 }
 
 /** 标题栏双击 = 最大化/还原（拖动由 WindowDraggableArea 管，单击不拦截）。 */
 private fun androidx.compose.ui.Modifier.androidxPointerDoubleTap(onDoubleTap: () -> Unit): androidx.compose.ui.Modifier =
     this.then(androidx.compose.ui.Modifier.pointerInput(onDoubleTap) {
-        androidx.compose.foundation.gestures.detectTapGestures(onDoubleTap = { onDoubleTap() })
+        detectTapGestures(onDoubleTap = { onDoubleTap() })
     })
