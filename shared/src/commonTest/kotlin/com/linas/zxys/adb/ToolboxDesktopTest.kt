@@ -46,6 +46,100 @@ class ToolboxDesktopTest {
     }
 
     @Test
+    fun parseHomeComponentOldFormat() {
+        // 安卓 6 dumpsys：按 Action 分组，组件行后面跟 Action/Category 明细行，中间还有空行，没有 category 段头
+        val dumpsys = """
+            Activity Resolver Table:
+              Non-Data Actions:
+                android.intent.action.MAIN:
+                  abc111 com.example.other/.OtherMain filter 111
+                    Action: "android.intent.action.MAIN"
+                    Category: "android.intent.category.LAUNCHER"
+
+                  def222 com.zxys.tvdesktop/.DesktopActivity filter 222
+                    Action: "android.intent.action.MAIN"
+                    Category: "android.intent.category.HOME"
+                    Category: "android.intent.category.DEFAULT"
+                    Category: "android.intent.category.LEANBACK_LAUNCHER"
+        """.trimIndent()
+        assertEquals("com.zxys.tvdesktop/com.zxys.tvdesktop.DesktopActivity",
+            AdbText.parseHomeComponent(dumpsys, "com.zxys.tvdesktop"))
+        assertNull(AdbText.parseHomeComponent(dumpsys, "com.example.other"))
+    }
+
+    @Test
+    fun parseHomeComponentBlankLineInHomeSegment() {
+        val dumpsys = """
+            Activity Resolver Table:
+              Non-Data Actions:
+                android.intent.action.MAIN:
+                  android.intent.category.LAUNCHER:
+                    abc111 com.zxys.tvdesktop/.DesktopActivity filter 111
+
+                  android.intent.category.HOME:
+                    def222 com.zxys.tvdesktop/.DesktopActivity filter 222
+                      Categories:
+                        android.intent.category.HOME
+        """.trimIndent()
+        assertEquals("com.zxys.tvdesktop/com.zxys.tvdesktop.DesktopActivity",
+            AdbText.parseHomeComponent(dumpsys, "com.zxys.tvdesktop"))
+    }
+
+    @Test
+    fun parsePreferredHomeAlwaysOnly() {
+        val always = """
+            Preferred Activities User 0:
+              Non-Data Actions:
+                android.intent.action.MAIN:
+                  PreferredActivity{0x11 com.youku.taitan.tv/.TvHome}
+                    mMatch=0x100000 mAlways=true
+                    Selected from:
+                      com.youku.taitan.tv/.TvHome
+                    Action: "android.intent.action.MAIN"
+                    Category: "android.intent.category.HOME"
+        """.trimIndent()
+        assertEquals("com.youku.taitan.tv/com.youku.taitan.tv.TvHome", AdbText.parsePreferredHome(always, true))
+        assertEquals("com.youku.taitan.tv/com.youku.taitan.tv.TvHome", AdbText.parsePreferredHome(always, false))
+
+        // 只「上次选过」不是「始终」：alwaysOnly=true 必须认不出（设默认轮询靠它，防误报已设好）
+        val lastChosen = always.replace("mAlways=true", "mAlways=false")
+        assertNull(AdbText.parsePreferredHome(lastChosen, true))
+        assertEquals("com.youku.taitan.tv/com.youku.taitan.tv.TvHome", AdbText.parsePreferredHome(lastChosen, false))
+        assertNull(AdbText.parsePreferredHome("", true))
+    }
+
+    @Test
+    fun parsePreferredHomeSkipsNonHomeEntry() {
+        // 前面一条 MAIN+LAUNCHER 的首选记录不能被认成本条 HOME 记录的组件
+        val out = """
+            Preferred Activities User 0:
+              Non-Data Actions:
+                android.intent.action.MAIN:
+                  PreferredActivity{0x11 com.example.other/.OtherMain}
+                    mMatch=0x100000 mAlways=true
+                    Action: "android.intent.action.MAIN"
+                    Category: "android.intent.category.LAUNCHER"
+                  PreferredActivity{0x22 com.zxys.tvdesktop/.DesktopActivity}
+                    mMatch=0x100000 mAlways=true
+                    Action: "android.intent.action.MAIN"
+                    Category: "android.intent.category.HOME"
+        """.trimIndent()
+        assertEquals("com.zxys.tvdesktop/com.zxys.tvdesktop.DesktopActivity", AdbText.parsePreferredHome(out, true))
+    }
+
+    @Test
+    fun ourDesktopBuiltin() {
+        assertEquals("https://github.com/as836000/zxys-tv-desktop/releases/download/v0.1.2/zxys-tv-desktop-0.1.2-universal.apk",
+            TvToolbox.OUR_DESKTOP_URL)
+        assertEquals("zxys-tv-desktop-0.1.2-universal.apk", TvToolbox.OUR_DESKTOP_NAME)
+        assertEquals(11828173L, TvToolbox.OUR_DESKTOP_SIZE)
+        assertTrue(AdbText.isSafeComponent(TvToolbox.OUR_DESKTOP_COMPONENT))
+        // 作者自有 MagicBox_M17：安卓 6.1（SDK 23）32 位电视不能被通用包误拦
+        assertNull(TvToolbox.desktopIncompatibleReason(tv(23, "armeabi-v7a"), TvToolbox.OUR_DESKTOP_NAME))
+        assertNull(TvToolbox.desktopIncompatibleReason(tv(23, "armeabi-v7a"), "zxys-tv-desktop-0.1.2-universal.apk"))
+    }
+
+    @Test
     fun safeComponentRejectsShellJunk() {
         assertTrue(AdbText.isSafeComponent("me.efesser.flauncher/me.efesser.flauncher.MainActivity"))
         assertFalse(AdbText.isSafeComponent("a.b/.C; rm -rf /"))

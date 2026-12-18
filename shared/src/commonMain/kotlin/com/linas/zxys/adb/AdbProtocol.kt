@@ -183,20 +183,123 @@ object AdbText {
         return null
     }
 
-    /** dumpsys 包信息里找该包声明的 HOME 入口：Resolver Table 的 HOME 段内、属于该包的第一个组件。 */
+    private fun expandComponent(m: MatchResult, pkg: String): String {
+        val act = m.value.substringAfter('/')
+        return if (act.startsWith(".")) "$pkg/$pkg$act" else "$pkg/$act"
+    }
+
+    /**
+     * dumpsys 包信息里找该包声明的 HOME 入口。按「过滤器块」认：块头是组件行（hex + pkg/类名 + filter），
+     * 块身是紧跟的 Action/Category 明细行（或新版的 Categories 小段），块尾遇到下一个组件行/段头为止。
+     * 这样两种格式都认：
+     * - 新版 Resolver Table：category.HOME 段头下面是组件行，段头本身也算 HOME 标记；
+     * - 安卓 6 旧格式：按 Action 分组、没有段头，组件行后跟 Category "…HOME" 明细行，段间还有空行。
+     * 只返回块身带 HOME 且包名对得上的第一个组件，邻居包的块不会被误认。
+     */
     fun parseHomeComponent(dumpsysOut: String, pkg: String): String? {
-        var inHome = false
+        var curPkg: String? = null
+        var curComp: String? = null
+        var curHome = false
+        var inHomeSegment = false
+        fun flush(): String? = if (curHome && curPkg == pkg) curComp else null
         for (raw in dumpsysOut.lines()) {
             val line = raw.trim()
-            if (line.isEmpty()) { inHome = false; continue }
-            if (line.startsWith("android.intent.category.HOME")) { inHome = true; continue }
-            if (!inHome) continue
-            val m = componentRe.find(line) ?: continue
-            if (m.groupValues[1] != pkg) continue
-            val act = m.value.substringAfter('/')
-            return if (act.startsWith(".")) "$pkg/$pkg$act" else "$pkg/$act"
+            if (line.isEmpty() || line == "--") continue
+            if (line.contains("Resolver Table")) {
+                flush()?.let { return it }
+                curPkg = null; curComp = null; curHome = false; inHomeSegment = false
+                continue
+            }
+            if (line.startsWith("android.intent.category.") && line.endsWith(":")) {
+                flush()?.let { return it }
+                curPkg = null; curComp = null; curHome = false
+                inHomeSegment = line.startsWith("android.intent.category.HOME")
+                continue
+            }
+            if (line.startsWith("android.intent.action.") && line.endsWith(":")) {
+                flush()?.let { return it }
+                curPkg = null; curComp = null; curHome = false; inHomeSegment = false
+                continue
+            }
+            val m = componentRe.find(line)
+            // 组件行两种：带 filter 的全量行，或折叠模式下只有 hex + 短名的标签行（安卓 6 resolver 表按 Action 分组时是后者，明细在后面的 Activities 段）
+            val isCompLine = m != null && (line.contains(" filter ") || Regex("^[0-9a-fA-F]+\\s+\\S+/\\S+").containsMatchIn(line))
+            if (isCompLine && m != null) {
+                flush()?.let { return it }
+                curPkg = m.groupValues[1]
+                curComp = expandComponent(m, m.groupValues[1])
+                curHome = inHomeSegment
+                continue
+            }
+            // 块身明细行：Category "…HOME"、裸的 android.intent.category.HOME（Categories 小段）、Action 行
+            if (curComp != null && line.contains("android.intent.category.HOME")) curHome = true
         }
-        return null
+        return flush()
+    }
+
+    /**
+     * `dumpsys package preferred`（安卓 6 没有 cmd 时读当前默认桌面靠它）→ 首选 HOME 组件。
+     * 格式：Action MAIN 的入口块里，组件行后跟 mMatch=/mAlways= 行，最后 Category: "android.intent.category.HOME"。
+     * alwaysOnly=true 只认 mAlways=true 的「始终」记录（弹选择框后回读必须用它，防把「上次选过」当成已设好）。
+     */
+    fun parsePreferredHome(out: String, alwaysOnly: Boolean = true): String? {
+        val recorded = mutableListOf<Pair<String, Boolean>>()
+        var pending: String? = null
+        var pendingAlways = false
+        var seenMatch = false
+        var actionMain = false
+        var inSelected = false
+        for (raw in out.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            when {
+                line.startsWith("Selected from") -> inSelected = true
+                line.contains("mMatch=") -> {
+                    pendingAlways = line.contains("mAlways=true")
+                    seenMatch = true
+                    inSelected = false
+                }
+                line.startsWith("Action:") -> {
+                    actionMain = line.contains("android.intent.action.MAIN")
+                    inSelected = false
+                }
+                line.startsWith("Category:") -> {
+                    if (line.contains("android.intent.category.HOME") && pending != null && actionMain) {
+                        recorded.add(pending!! to pendingAlways)
+                        pending = null; pendingAlways = false; seenMatch = false; actionMain = false
+                    }
+                    inSelected = false
+                }
+                line == "android.intent.action.MAIN:" -> actionMain = true
+                line.startsWith("android.intent.action.") && line.endsWith(":") -> actionMain = false
+                inSelected -> Unit // Selected from 里的候选组件不是这一条首选的组件本身
+                else -> {
+                    // 新一条记录的组件行（上一条已见过 mMatch）→ 换 pending，免得把上一条非 HOME 记录认到这一条头上
+                    val m = componentRe.find(line)
+                    if (m != null && (pending == null || seenMatch)) {
+                        pending = expandComponent(m, m.groupValues[1])
+                        pendingAlways = false; seenMatch = false; actionMain = false
+                    }
+                }
+            }
+        }
+        if (recorded.isEmpty()) {
+            // 兜底：preferred-xml 的 <item name="pkg/.Act">…<cat name="…HOME"/>
+            val itemRe = Regex("<item name=\"([^\"]+)\"")
+            var cand: String? = null
+            for (raw in out.lines()) {
+                val line = raw.trim()
+                itemRe.find(line)?.let { mm ->
+                    val m = componentRe.find(mm.groupValues[1])
+                    cand = m?.let { expandComponent(it, it.groupValues[1]) }
+                }
+                if (cand != null && line.contains("android.intent.category.HOME") && (line.contains("<cat") || line.contains("Category"))) {
+                    recorded.add(cand!! to true); cand = null
+                }
+            }
+        }
+        if (recorded.isEmpty()) return null
+        return (recorded.firstOrNull { it.second } ?: if (alwaysOnly) null else recorded.firstOrNull())?.first
     }
 }
 

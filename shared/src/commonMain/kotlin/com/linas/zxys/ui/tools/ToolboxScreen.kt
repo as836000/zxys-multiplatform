@@ -252,22 +252,26 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
             component = cn.homeComponentForPackage(p)
             if (component != null) break
         }
+        // 0.4.22：装的是工具箱内置的自有桌面时，入口组件已知（清单里写死），dumpsys 读不到也直接用它
+        if (component == null && apk.name == TvToolbox.OUR_DESKTOP_NAME) component = TvToolbox.OUR_DESKTOP_COMPONENT
         if (component == null) {
             deskStep = ""
-            val why = "桌面已装到电视上，但没找到它的桌面入口，没自动设默认。请在电视上打开一次这个桌面（在应用列表里找它），系统询问时选它为默认；想换回原来的可点「恢复原桌面」。" +
+            val why = "桌面已装到电视上，但没找到它的桌面入口，没自动设默认。请在电视上打开一次这个桌面（在应用列表里找它），按遥控器主页键，系统询问时选它并点「始终」；想换回原来的可点「恢复原桌面」。" +
+                (if (ti.sdk in 1..23) " 这台电视是安卓 ${ti.release.ifBlank { ti.sdk.toString() }}，老系统读入口靠 dumpsys，可能要手动打开一次。" else "") +
                 (original?.let { " 原来的默认桌面是：$it（不会被禁用）。" } ?: "")
             deskFail = why
             return why
         }
         deskStep = "找到桌面入口 $component，正在设为默认桌面…"
-        runCatching { cn.setHomeActivity(component) }
-        val nowHome = runCatching { cn.homeActivity() }.getOrNull()
+        val res = cn.ensureHomeActivity(component, ti.sdk) { deskStep = it }
         deskStep = ""
-        return if (nowHome == component) {
-            "桌面已装好并设为默认 ✓（$component）\n按遥控器主页键试试；想换回原来的，进工具箱点「恢复原桌面」。" +
-                (original?.let { "\n原来的桌面已记下：$it，不会被禁用。" } ?: "")
+        return if (res.done) {
+            "桌面已装好并设为默认 ✓（$component）" +
+                (if (res.via == "chooser") "\n电视上已记下「始终」；按遥控器主页键试试，进的是不是新桌面。" else "\n按遥控器主页键试试；想换回原来的，进工具箱点「恢复原桌面」。") +
+                (original?.let { "\n原来的桌面已记下：$it，不会被禁用。" } ?: "") +
+                "\n${res.detail}"
         } else {
-            val why = "桌面已装到电视上，但没能自动设成默认（电视上读到的默认桌面：${nowHome ?: "未知"}）。请在电视上打开一次新桌面并选它为默认，或在系统设置里选默认桌面。原来的桌面不会被禁用，随时可点「恢复原桌面」。"
+            val why = "桌面已装到电视上，但没能自动设成默认。${res.detail}。下一步：在电视上打开一次这个桌面，按遥控器主页键，弹出选桌面时选它并点「始终」；或者去系统设置里选默认桌面。原来的桌面不会被禁用，随时可点「恢复原桌面」。"
             deskFail = why
             why
         }
@@ -278,12 +282,12 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
         deskFail = ""
         act("恢复桌面") { cn ->
             deskStep = "正在恢复原来的默认桌面…"
-            runCatching { cn.setHomeActivity(orig) }
-            val nowHome = runCatching { cn.homeActivity() }.getOrNull()
+            val sdk = runCatching { cn.tvInfo() }.getOrNull()?.sdk ?: 0
+            val res = cn.ensureHomeActivity(orig, sdk) { deskStep = it }
             deskStep = ""
-            if (nowHome == orig) "已恢复原来的默认桌面 ✓（$orig）"
+            if (res.done) "已恢复原来的默认桌面 ✓（$orig）\n${res.detail}"
             else {
-                val why = "没能自动恢复默认桌面（当前：${nowHome ?: "未知"}）。请在电视上打开原来的桌面并选它为默认；原来的桌面组件：$orig"
+                val why = "没能自动恢复默认桌面。${res.detail}。下一步：在电视上打开原来的桌面，按遥控器主页键，弹出选桌面时选它并点「始终」；原来的桌面组件：$orig"
                 deskFail = why
                 why
             }
@@ -398,11 +402,20 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     // ---------------- 电视桌面 ----------------
     SectionLabel("电视桌面")
     Text(
-        "把一个电视桌面 APK 装到电视上，并试着设为默认桌面。原来的桌面会提前记下、不会被禁用，想换回来点「恢复原桌面」。",
+        "一键下载并装我们的电视桌面（v0.1.2，约 11 MB），或装你自己的桌面 APK，并试着设为默认桌面。原来的桌面会提前记下、不会被禁用，想换回来点「恢复原桌面」。老盒子（安卓 6）设默认时电视上会弹选择框，选新桌面再点「始终」就好，工具箱会等你点完并回读确认。",
         color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
     )
     @OptIn(ExperimentalLayoutApi::class)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ZxButton("下载我们的桌面并设默认", Icons.Outlined.Home, primary = true, onClick = {
+            act("装桌面") { cn ->
+                deskStep = "正在下载我们的桌面（v0.1.2）…"
+                val apk = TvToolbox.download(TvToolbox.OUR_DESKTOP_URL, TvToolbox.OUR_DESKTOP_NAME, TvToolbox.OUR_DESKTOP_SIZE) { s, t ->
+                    deskStep = if (t > 0 && s >= t) "已下载过，直接用缓存" else "正在下载我们的桌面 " + pct(s, t)
+                }
+                installDesktopApk(cn, apk)
+            }
+        })
         FilePicker.pickApk?.let { pick ->
             ZxButton("给电视装桌面", Icons.Outlined.Home, primary = false, onClick = {
                 pickScope.launch {
@@ -496,6 +509,9 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
 
 /** 0.4.8：失败后的下一步（按原因给一句）。 */
 private fun nextStep(m: String): String = when {
+    m.contains("Permission") || m.contains("权限") || m.contains("拒绝") || m.contains("不允许") ->
+        "。这台电视不让远程改默认桌面，请在电视上打开新桌面，按主页键，弹出选桌面时选它并点「始终」"
+    m.contains("超时") -> "。确认电视开着网络调试、和这台设备在同一个 WiFi，重新连接后再点一次"
     m.contains("连接断了") || m.contains("没有回应") || m.contains("连不上") -> "。确认电视开着、和这台设备在同一个 WiFi，再点一次"
     m.contains("下载") -> ""
     m.contains("请到电视上看看") -> ""

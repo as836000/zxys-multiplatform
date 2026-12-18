@@ -41,6 +41,9 @@ class AdbInstallFailure(val raw: String) : AdbException(raw)
 /** 0.4.8：电视不支持流式安装（cmd package install -S），改走推送 + pm install。 */
 class AdbStreamUnsupported(msg: String) : AdbException(msg)
 
+/** 0.4.22：设默认桌面的结果。[via] = 已经是 / cmd / chooser；[detail] 写清每一步电视的原话，失败时原样带给用户看，不吞错。 */
+data class HomeSetResult(val done: Boolean, val via: String, val detail: String)
+
 /** 一条 ADB 流（OPEN 出去的 shell: / exec: / sync: …）。 */
 class AdbStream internal constructor(private val conn: AdbConnection, val localId: Int) {
     internal var remoteId = 0
@@ -546,25 +549,159 @@ class AdbConnection private constructor(
 
     suspend fun getprop(name: String): String = shell("getprop $name", 8000).trim()
 
-    /** 当前默认桌面（HOME）组件，如 com.android.tvlauncher/.TvLauncher 展开后的全名；读不到 null。 */
-    suspend fun homeActivity(): String? = try {
-        AdbText.parseHomeResolve(
-            shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME", 15_000)
-        )
-    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+    /**
+     * 0.4.22：读当前「首选」默认桌面（preferred 记录）。安卓 6 没有 cmd 时靠 `dumpsys package preferred`；
+     * 三种写法依次试（AOSP 认 preferred / pref，preferred-activities 有的厂商 ROM 认）。
+     * [alwaysOnly] = 只认 mAlways=true 的「始终」记录。
+     */
+    suspend fun preferredHome(alwaysOnly: Boolean = true): String? {
+        for (cmd in listOf("dumpsys package preferred", "dumpsys package preferred-activities", "dumpsys package pref")) {
+            try {
+                AdbText.parsePreferredHome(shell(cmd, 15_000), alwaysOnly)?.let { return it }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { /* 换下一个写法 */ }
+        }
+        return null
+    }
 
-    /** 试着把某组件设为默认桌面（cmd package set-home-activity）。只改默认选择，绝不禁用任何桌面。返回电视原话。 */
+    /** 当前默认桌面（HOME）组件，如 com.android.tvlauncher/.TvLauncher 展开后的全名；读不到 null。
+     *  先试 cmd resolve-activity（安卓 7+），读不到退回 preferred 记录（安卓 6）。 */
+    suspend fun homeActivity(): String? {
+        try {
+            AdbText.parseHomeResolve(
+                shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME", 15_000)
+            )?.let { return it }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* 老系统没有 cmd，往下退 */ }
+        return try { preferredHome(alwaysOnly = false) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+    }
+
+    /** 试着把某组件设为默认桌面（cmd package set-home-activity，安卓 7+）。只改默认选择，绝不禁用任何桌面。返回电视原话。 */
     suspend fun setHomeActivity(component: String): String {
         require(AdbText.isSafeComponent(component)) { "桌面组件名不安全" }
         return shell("cmd package set-home-activity $component", 20_000).trim()
     }
 
-    /** 在电视上找某包声明的桌面入口组件（dumpsys 的 HOME 段）；找不到 null。 */
+    /**
+     * 0.4.22：在电视上找某包声明的桌面入口组件（dumpsys 的 HOME 段）；找不到 null。
+     * 老系统 dumpsys 输出大又慢，先整份读来解析，解析不到再用管道只取 HOME 附近几行兜底。
+     */
     suspend fun homeComponentForPackage(pkg: String): String? {
         if (!Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+").matches(pkg)) return null
+        try {
+            AdbText.parseHomeComponent(shell("dumpsys package $pkg", 30_000), pkg)?.let { return it }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { return null }
         return try {
-            AdbText.parseHomeComponent(shell("dumpsys package $pkg", 30_000), pkg)
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+            AdbText.parseHomeComponent(
+                shell("dumpsys package $pkg | grep -i -A3 -B3 android.intent.category.HOME", 15_000), pkg
+            )
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+    }
+
+    /**
+     * 0.4.22：把 [component] 设为默认桌面并回读验证。绝不禁用任何桌面。
+     * - 安卓 7+（或横幅带 cmd）：cmd package set-home-activity + 读回。
+     * - 安卓 6.x 及以下（以作者自有 MagicBox_M17 云OS 6.1 为第一验证目标）：cmd 多半不存在，
+     *   先试一次（个别厂商回移植了）→ 用 binder 清掉旧桌面的「始终」记录（transaction 73 =
+     *   IPackageManager.clearPackagePreferredActivities，service call 自动带接口令牌，只传包名）
+     *   → 发 HOME 意图弹系统选择框，请用户在电视上选新桌面并点「始终」
+     *   → 轮询 preferred 记录直到读到 mAlways=true 的新桌面（最长约 75 秒）。
+     * 每一步电视的原话都记进 detail，失败原样交给界面显示，不静默吞错。
+     */
+    suspend fun ensureHomeActivity(
+        component: String,
+        sdk: Int,
+        onWaiting: (String) -> Unit = {},
+    ): HomeSetResult {
+        require(AdbText.isSafeComponent(component)) { "桌面组件名不安全" }
+        val notes = mutableListOf<String>()
+        fun firstLine(s: String): String = s.lines().firstOrNull { it.isNotBlank() }?.trim()?.take(120).orEmpty()
+        fun done(via: String): HomeSetResult =
+            HomeSetResult(true, via, (listOf("回读到的默认桌面就是 $component") + notes).joinToString("；"))
+
+        val curAlways = try { preferredHome(alwaysOnly = true) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+        if (curAlways == component) {
+            notes += "preferred 记录里已经是它（始终）"
+            return done("already")
+        }
+        val modern = sdk >= 24 || "cmd" in features
+        if (modern) {
+            val cur = try { homeActivity() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            if (cur == component) {
+                notes += "读回到的当前默认桌面已经是它"
+                return done("already")
+            }
+            try {
+                val out = setHomeActivity(component)
+                notes += "cmd set-home-activity：" + (out.ifBlank { "（电视没有回话）" }.take(120))
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                notes += "cmd set-home-activity 失败：" + firstLine(e.message.orEmpty()).ifBlank { "电视拒绝执行" }
+            }
+            val now = try { homeActivity() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            return if (now == component) done("cmd")
+            else HomeSetResult(false, "cmd", (notes + "回读到的默认桌面：${now ?: "未知"}").joinToString("；"))
+        }
+
+        // ---- 安卓 6.x 及以下回退链 ----
+        // 1) 先试 cmd（个别厂商在 6 上回移植了 set-home-activity），成不成都立刻回读确认
+        try {
+            val out = shell("cmd package set-home-activity $component", 15_000).trim()
+            notes += "cmd 尝试：" + (out.ifBlank { "（电视没有回话）" }.take(120))
+            val now = (try { preferredHome(alwaysOnly = true) } catch (e: CancellationException) { throw e } catch (e: Exception) { null })
+                ?: (try { homeActivity() } catch (e: CancellationException) { throw e } catch (e: Exception) { null })
+            if (now == component) return done("cmd")
+            notes += "cmd 后回读：${now ?: "未知"}"
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            notes += "cmd 尝试失败：" + firstLine(e.message.orEmpty()).ifBlank { "电视拒绝执行" }
+        }
+
+        // 2) binder 清掉当前持有「始终」那个包的记录（只清记录，不禁用、不卸载任何桌面）
+        val holderPkg = curAlways?.substringBefore('/')
+        if (sdk in 1..23 && holderPkg != null && holderPkg != component.substringBefore('/') &&
+            Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+").matches(holderPkg)
+        ) {
+            try {
+                val out = shell("service call package 73 s16 $holderPkg", 15_000)
+                val fl = firstLine(out)
+                if (out.contains("Exception") || out.contains("Permission Denial") || fl.contains("error", true)) {
+                    notes += "清旧默认失败：${fl.ifBlank { "电视拒绝执行" }}"
+                } else {
+                    notes += "已清掉旧桌面的默认记录（$holderPkg）" + if (fl.isNotBlank()) "：$fl" else ""
+                }
+                delay(800)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                notes += "清旧默认失败：" + firstLine(e.message.orEmpty()).ifBlank { "电视拒绝执行" }
+            }
+        }
+
+        // 3) 发 HOME 意图弹出系统选择框，请用户在电视上选新桌面 +「始终」；轮询 preferred 记录等用户点完
+        suspend fun triggerHome() {
+            try {
+                val out = shell("am start -a android.intent.action.MAIN -c android.intent.category.HOME", 15_000)
+                if (out.contains("Error", true) || out.contains("Exception")) {
+                    try { shell("input keyevent 3", 10_000) } catch (e: CancellationException) { throw e } catch (e: Exception) { /* 下面靠轮询如实报 */ }
+                }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                try { shell("input keyevent 3", 10_000) } catch (e2: CancellationException) { throw e2 } catch (e2: Exception) { /* 下面靠轮询如实报 */ }
+            }
+        }
+        onWaiting("请看电视：弹出选择桌面时，选新桌面，再点「始终」。工具箱会一直等到它记下为止。")
+        triggerHome()
+        var last: String? = null
+        var lastWrong: String? = null
+        for (i in 0 until 25) {
+            delay(3_000)
+            if (i == 11) {
+                onWaiting("还没等到电视记下「始终」。请看电视上的选择框：选新桌面，再点「始终」（别只点一次就退出）。")
+                triggerHome()
+            }
+            val p = try { preferredHome(alwaysOnly = true) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            last = p
+            if (p == component) return done("chooser")
+            // 先别因为还是旧记录就退出：厂商 ROM 可能先弹框后改记录，旧记录在用户点完前一直在；等满再如实报
+            if (p != null) lastWrong = p
+        }
+        notes += "等了约 75 秒电视还没记下新桌面（当前始终记录：${last ?: "无"}）" +
+            (lastWrong?.let { " 期间「始终」一直记的是 $it，没有改成这次要设的桌面" } ?: "")
+        return HomeSetResult(false, "chooser", notes.joinToString("；"))
     }
 
     fun close() {

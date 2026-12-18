@@ -61,6 +61,15 @@ object TvToolbox {
     const val REPO = "as836000/zxys-multiplatform"
     const val ZXYS_PACKAGE = "com.linas.tvplayer.next"
 
+    /** 0.4.22：工具箱内置的自有电视桌面（公开仓库 zxys-tv-desktop v0.1.2 universal 包）。
+     *  只存直链和校验信息，不把 APK 文件打进壳里；升级桌面时改这三项即可（大小对不上会自动重下，不会拿旧缓存冒充）。 */
+    const val DESKTOP_REPO = "as836000/zxys-tv-desktop"
+    const val OUR_DESKTOP_NAME = "zxys-tv-desktop-0.1.2-universal.apk"
+    const val OUR_DESKTOP_URL = "https://github.com/as836000/zxys-tv-desktop/releases/download/v0.1.2/zxys-tv-desktop-0.1.2-universal.apk"
+    const val OUR_DESKTOP_SIZE = 11828173L
+    /** 自有桌面的 HOME 入口组件（桌面仓库清单里声明的，和包名对得上时兜底用）。 */
+    const val OUR_DESKTOP_COMPONENT = "com.zxys.tvdesktop/com.zxys.tvdesktop.DesktopActivity"
+
     /** 桌面：某台电视装桌面之前记下的原默认桌面组件（设备 key → 组件），用于「恢复原桌面」。 */
     fun homeOriginal(deviceKey: String): String? =
         prefs().homeOriginal[deviceKey]?.takeIf { AdbText.isSafeComponent(it) }
