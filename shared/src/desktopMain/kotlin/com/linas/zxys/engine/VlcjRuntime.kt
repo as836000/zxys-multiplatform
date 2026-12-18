@@ -130,7 +130,7 @@ object VlcjRuntime {
             base += listOf("--video-filter=sharpen", "--sharpen-sigma=0.12")
         }
         base += when (profile) {
-            VlcjProfile.LIVE -> listOf("--network-caching=5000", "--live-caching=300", "--file-caching=300")
+            VlcjProfile.LIVE -> listOf("--network-caching=1500", "--live-caching=300", "--file-caching=300")
             VlcjProfile.VOD -> listOf("--network-caching=1500", "--live-caching=300", "--file-caching=1000") // 起播优化：旧 5000 固定多等几秒
         }
         return base
