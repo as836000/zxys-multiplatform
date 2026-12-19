@@ -98,6 +98,16 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     private var trackIndexById: Map<String, Pair<androidx.media3.common.TrackGroup, Int>> = emptyMap()
     private var fontScaleNow = 1f
     private var externalSubsNow: List<ExternalSubtitle> = emptyList()
+    // 0.4.24：字幕延迟（毫秒，正 = 延后显示；负 = 提前，时序受限见 onCues）+ 播放指标（仅落 CrashLog 足迹，不改播放行为）
+    private var subtitleOffsetNow = 0L
+    private val cueHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var cueToken = 0L
+    private var metricsPlayWall = 0L
+    private var metricsFirstFrameMs = -1L
+    private var metricsBufferCount = 0
+    private var metricsBufferStart = 0L
+    private var metricsBufferTotal = 0L
+    private var metricsLogged = false
     override val subtitleFontScale: Float get() = fontScaleNow
 
     private val watchdog = VodWatchdog(
@@ -109,12 +119,33 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
 
     internal fun emitGuard(action: String, msg: String) { _events.tryEmit(PlayerEvent.Guard(action, msg)) }
 
+    /** 0.4.24：解码器丢帧数（读不到记 -1，不假装）。 */
+    private fun droppedFrames(): Long = try { player?.videoDecoderCounters?.droppedBufferCount?.toLong() ?: -1L } catch (_: Throwable) { -1L }
+
+    /** 0.4.24：本路播放指标一行落足迹（首帧 / 卡顿次数与时长 / 丢帧）；每路只记一次，停播、播完、播错、起播失败时结账。 */
+    private fun logMetrics(reason: String) {
+        if (metricsLogged || metricsPlayWall == 0L) return
+        metricsLogged = true
+        val bufTotal = metricsBufferTotal + if (metricsBufferStart > 0) SystemClock.elapsedRealtime() - metricsBufferStart else 0L
+        try {
+            com.linas.zxys.data.CrashLog.trail(
+                "播放指标·$reason 首帧=" + (if (metricsFirstFrameMs >= 0) "${metricsFirstFrameMs}ms" else "未出") +
+                    " 卡顿次数=$metricsBufferCount 卡顿时长=${bufTotal}ms 丢帧=" + droppedFrames()
+            )
+        } catch (_: Throwable) { }
+    }
+
     override var switching: Boolean
         get() = watchdog.switching
         set(v) { watchdog.switching = v }
 
     private val listener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
+            // 0.4.24：首帧耗时指标（play() 到第一帧上屏），只记第一次
+            if (metricsFirstFrameMs < 0 && metricsPlayWall > 0) {
+                metricsFirstFrameMs = SystemClock.elapsedRealtime() - metricsPlayWall
+                try { com.linas.zxys.data.CrashLog.trail("播放指标·首帧 ${metricsFirstFrameMs}ms（" + (if (live) "直播" else "点播") + "）") } catch (_: Throwable) { }
+            }
             activity = SystemClock.elapsedRealtime()
             if (!started) {
                 started = true
@@ -136,6 +167,16 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             activity = SystemClock.elapsedRealtime()
+            // 0.4.24：卡顿指标——只数首帧之后的缓冲（起播前本来就在缓冲，不算卡顿）
+            when (playbackState) {
+                Player.STATE_BUFFERING -> if (metricsFirstFrameMs >= 0 && metricsBufferStart == 0L) {
+                    metricsBufferCount++; metricsBufferStart = SystemClock.elapsedRealtime()
+                }
+                Player.STATE_READY -> if (metricsBufferStart > 0) {
+                    metricsBufferTotal += SystemClock.elapsedRealtime() - metricsBufferStart; metricsBufferStart = 0L
+                }
+                Player.STATE_ENDED -> logMetrics("播完")
+            }
             if (playbackState == Player.STATE_ENDED) {
                 _state.value = PlayState.Ended
                 _events.tryEmit(PlayerEvent.Ended)
@@ -154,7 +195,19 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             publishTracks(tracks)
         }
 
-        override fun onCues(cueGroup: CueGroup) { host?.showCues(cueGroup.cues) }
+        override fun onCues(cueGroup: CueGroup) {
+            // 0.4.24 字幕延迟：正数（延后）把每一批字幕（含空批＝上一条结束）同等推迟，顺序不变；
+            // 负数（提前）要预知下一条、字幕到时才知道，做不到，退回立即显示并在界面如实说明，不假装提前。
+            val off = subtitleOffsetNow
+            if (off <= 0L) {
+                cueToken++
+                host?.showCues(cueGroup.cues)
+                return
+            }
+            val token = ++cueToken
+            val snapshot = cueGroup.cues.toList()
+            cueHandler.postDelayed({ if (token == cueToken) host?.showCues(snapshot) }, off)
+        }
 
         override fun onPlayerError(error: PlaybackException) {
             val req = current
@@ -167,6 +220,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             // 0.4.10：播起来之后网断 / 直播掉出直播窗口 → 原地重连（同 VLC 的 --http-reconnect），
             // 不立刻报错让外层换内核 / 换线。60 秒内最多 [MAX_RECONNECT] 次，超过才报错。
             if (req != null && started && tryReconnect(error)) return
+            logMetrics("播错")
             _state.value = PlayState.Error
             _events.tryEmit(PlayerEvent.Error("ExoPlayer ${error.errorCodeName}" + (error.cause?.message?.let { "：" + it.take(120) } ?: "")))
         }
@@ -218,6 +272,13 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         fontScaleNow = scale.coerceIn(0.5f, 2.5f)
         host?.setSubtitleScale(fontScaleNow)
     }
+
+    /** 0.4.24：字幕延迟下发（毫秒，钳 ±3s）；作废还没显示的延后字幕，避免旧延迟窜到新设置上。 */
+    override fun setSubtitleOffsetMs(ms: Long) {
+        subtitleOffsetNow = ms.coerceIn(-3000L, 3000L)
+        cueToken++
+    }
+    override val subtitleOffsetMs: Long get() = subtitleOffsetNow
 
     /** 本期：播放中换外挂字幕 —— 以当前进度重建媒体项（字幕轨随之上报，面板再选它）。 */
     override fun setExternalSubtitles(list: List<ExternalSubtitle>) {
@@ -303,6 +364,14 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             .setLoadControl(load)
             .setTrackSelector(selector)
             .setBandwidthMeter(meter)
+            // 0.4.24：明确音频属性 + 让播放器自己处理音频焦点（来电/别的 App 抢声时暂停、恢复后续播，省得叠音）
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .setUsage(androidx.media3.common.C.AUDIO_USAGE_MEDIA)
+                    .build(),
+                true
+            )
             // 0.4.11：播放器加载时预缓存 / 下集预载让路（同一个 PriorityTaskManager，预取优先级更低）
             .setPriorityTaskManager(MediaCache.priority)
             .build()
@@ -468,6 +537,11 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         startMs = request.startMs
         externalSubsNow = request.externalSubtitles
         fontScaleNow = request.subtitleFontScale.coerceIn(0.5f, 2.5f)
+        subtitleOffsetNow = request.subtitleOffsetMs.coerceIn(-3000L, 3000L)
+        cueToken++
+        // 0.4.24：新一路指标清零（TTFF 从这次 play() 起算）
+        metricsPlayWall = SystemClock.elapsedRealtime()
+        metricsFirstFrameMs = -1L; metricsBufferCount = 0; metricsBufferStart = 0L; metricsBufferTotal = 0L; metricsLogged = false
         host?.setSubtitleScale(fontScaleNow)
         if (request.vod && !request.audioOnly) {
             if (request.newEpisode) PlaybackGuard.onNewEpisode()
@@ -507,6 +581,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
 
     /** 0.4.15：起播失败（含链接类错误）→ 报错让外层换 libVLC；链接类错误 = 本机 Media3 用不了，本次运行停用系统原生内核。 */
     private fun failStart(e: Throwable, reported: Boolean = false) {
+        logMetrics("起播失败")
         try { com.linas.zxys.data.CrashLog.trail("ExoPlayer 起播失败：" + e::class.simpleName + " " + (e.message ?: "").take(160)) } catch (_: Throwable) { }
         if (com.linas.zxys.platform.NativeKernelProbe.isLinkageFailure(e)) {
             // 弹「闪退日志」窗（护栏已拦下，没闪退），同时外层换 libVLC 继续播
@@ -530,7 +605,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         if (userPausedFlag) play() else pause()
         return userPausedFlag
     }
-    override fun seekTo(positionMs: Long) { video.markSeek(); player?.seekTo(positionMs.coerceAtLeast(0L)) }
+    override fun seekTo(positionMs: Long) { video.markSeek(); cueToken++; player?.seekTo(positionMs.coerceAtLeast(0L)) }
     override fun seekBy(deltaMs: Long) {
         val p = player ?: return
         val d = durationMs
@@ -540,6 +615,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     override fun setSpeed(speed: Float) { player?.playbackParameters = PlaybackParameters(speed.coerceIn(0.25f, 4f)) }
 
     override fun stop() {
+        logMetrics("停止")
         memJob?.cancel()
         aheadJob?.cancel()
         aheadFuture?.cancel(true)

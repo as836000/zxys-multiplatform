@@ -696,7 +696,13 @@ private fun SubtitlePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit
                 }
                 Text("字幕大小", color = c.accent, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
                 TrackRow("大小 ${ctl.subtitleFontScale}x（点按循环）", false, tv) { ctl.cycleSubtitleFontScale() }
-                Text("字幕延迟暂不支持本期。", color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 6.dp))
+                Text("字幕延迟", color = c.accent, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                val offNow = ctl.subtitleOffsetMs
+                val offText = if (offNow == 0L) "同步" else if (offNow > 0) "延后 ${offNow / 1000.0} 秒" else "提前 ${-offNow / 1000.0} 秒"
+                TrackRow("延后 0.5 秒（当前 $offText）", false, tv) { ctl.adjustSubtitleOffset(500) }
+                TrackRow("提前 0.5 秒（当前 $offText）", false, tv) { ctl.adjustSubtitleOffset(-500) }
+                TrackRow("延迟归零", offNow == 0L, tv) { ctl.resetSubtitleOffset() }
+                Text("延后（正数）实时生效；提前（负数）受字幕到达时机限制，只能存档、效果有限。", color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 4.dp))
             }
         }
     }

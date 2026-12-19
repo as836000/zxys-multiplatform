@@ -411,12 +411,14 @@ class Stores(
         val audioId: String = "", val audioLabel: String = "", val audioLang: String = "",
         val subId: String = "", val subLabel: String = "", val subLang: String = "", val subOff: Boolean = false,
         val externalUri: String = "", val externalName: String = "",
-        val fontScale: Float = 1f
+        val fontScale: Float = 1f,
+        /** 字幕延迟（毫秒，正延后负提前），按集记忆；老存档缺字段默认 0 = 同步。 */
+        val subtitleOffsetMs: Long = 0L
     ) {
         fun toJson() = buildJsonObject {
             put("audioId", audioId); put("audioLabel", audioLabel); put("audioLang", audioLang)
             put("subId", subId); put("subLabel", subLabel); put("subLang", subLang); put("subOff", subOff)
-            put("externalUri", externalUri); put("externalName", externalName); put("fontScale", fontScale.toDouble())
+            put("externalUri", externalUri); put("externalName", externalName); put("fontScale", fontScale.toDouble()); put("subtitleOffsetMs", subtitleOffsetMs)
         }
         companion object {
             fun fromJson(o: JsonObject) = SubtitlePref(
@@ -424,7 +426,8 @@ class Stores(
                 subId = o.optString("subId"), subLabel = o.optString("subLabel"), subLang = o.optString("subLang"),
                 subOff = o.optBoolean("subOff"),
                 externalUri = o.optString("externalUri"), externalName = o.optString("externalName"),
-                fontScale = o.optDouble("fontScale", 1.0).toFloat().coerceIn(0.5f, 2.5f)
+                fontScale = o.optDouble("fontScale", 1.0).toFloat().coerceIn(0.5f, 2.5f),
+                subtitleOffsetMs = o.optLong("subtitleOffsetMs").coerceIn(-3000L, 3000L)
             )
         }
     }

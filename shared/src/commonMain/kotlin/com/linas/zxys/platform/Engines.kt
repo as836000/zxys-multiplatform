@@ -40,7 +40,9 @@ data class PlayRequest(
     /** 本期（安卓优先）：外挂字幕（本地文件 uri/path）；不支持的内核会在界面明说，不假装加载。 */
     val externalSubtitles: List<ExternalSubtitle> = emptyList(),
     /** 字幕字号缩放（ExoPlayer 的 SubtitleView 浮层实现，1f = 默认）；换内核重播时保留。 */
-    val subtitleFontScale: Float = 1f
+    val subtitleFontScale: Float = 1f,
+    /** 字幕时间偏移（毫秒，正 = 延后显示，负 = 提前）；±0.5s 步进、按集记忆；ExoPlayer 延后向实时生效，提前向受字幕到达时机限制。 */
+    val subtitleOffsetMs: Long = 0L
 )
 
 /** 本期：字幕轨 / 音轨面板用的轨信息（内核上报）。[id] 内核内部稳定标识（ExoPlayer Format.id + 轨道组）。 */
@@ -103,6 +105,9 @@ interface PlayerEngine {
     fun selectTrack(id: String?, kind: TrackKind) {}
     fun setSubtitleFontScale(scale: Float) {}
     val subtitleFontScale: Float get() = 1f
+    /** 字幕延迟（毫秒）；不支持的内核空实现，界面明说。 */
+    fun setSubtitleOffsetMs(ms: Long) {}
+    val subtitleOffsetMs: Long get() = 0L
     /** 播放中换外挂字幕（内核可原地重建媒体项继续播；不支持时空实现，界面先拦）。 */
     fun setExternalSubtitles(list: List<ExternalSubtitle>) {}
 }

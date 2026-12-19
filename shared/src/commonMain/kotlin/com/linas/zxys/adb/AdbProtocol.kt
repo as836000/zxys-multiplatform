@@ -176,6 +176,21 @@ object AdbText {
     fun packageOfComponent(c: String): String? =
         componentRe.matchEntire(c.trim())?.groupValues?.get(1)
 
+    /**
+     * 0.4.24：全名组件 → 短名写法（类名以包名为前缀时），如
+     * com.zxys.tvdesktop/com.zxys.tvdesktop.DesktopActivity → com.zxys.tvdesktop/.DesktopActivity。
+     * 个别厂商 ROM（云OS）的 cmd 只认短名、认全名却静默失败，两写法都试、试完回读确认才算数。
+     */
+    fun shortComponent(c: String): String {
+        val pkg = packageOfComponent(c.trim()) ?: return c
+        val cls = c.substringAfter('/', "")
+        return if (cls.startsWith("$pkg.")) "$pkg/${cls.removePrefix(pkg)}" else c
+    }
+
+    /** 包名能不能直接拼进 shell 命令（冻结/解冻前校验，只许包名字符）。 */
+    fun isSafePackage(p: String): Boolean =
+        p.length in 3..200 && Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+").matches(p)
+
     /** `cmd package resolve-activity --brief ... HOME` 输出 → 组件（相对类名展开成全名）；认不出 null。 */
     fun parseHomeResolve(out: String): String? {
         for (line in out.lines().reversed()) {

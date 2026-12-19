@@ -13,6 +13,35 @@ import kotlin.test.assertTrue
 class ToolboxDesktopTest {
 
     @Test
+    fun shortComponentAndSafePackage() {
+        // 0.4.24：全名 → 短名（用户研究的两写法都试）；短名本身不变；别的包组件原样
+        assertEquals("com.zxys.tvdesktop/.DesktopActivity",
+            AdbText.shortComponent("com.zxys.tvdesktop/com.zxys.tvdesktop.DesktopActivity"))
+        assertEquals("com.zxys.tvdesktop/.DesktopActivity",
+            AdbText.shortComponent("com.zxys.tvdesktop/.DesktopActivity"))
+        assertEquals("com.example.other/com.other.Main",
+            AdbText.shortComponent("com.example.other/com.other.Main"))
+        assertTrue(AdbText.isSafeComponent("com.zxys.tvdesktop/.DesktopActivity"))
+        // 冻结包名校验：只许包名字符，带空格/引号/命令拼接的一律拒
+        assertTrue(AdbText.isSafePackage("com.yunos.launcher"))
+        assertFalse(AdbText.isSafePackage("com.yunos.launcher; rm -rf /"))
+        assertFalse(AdbText.isSafePackage("no dot"))
+        assertFalse(AdbText.isSafePackage(""))
+    }
+
+    @Test
+    fun subtitlePrefOffsetRoundTrip() {
+        // 0.4.24：字幕延迟按集存档往返；老存档缺字段默认 0（同步）
+        val pref = com.linas.zxys.data.Stores.SubtitlePref(fontScale = 1.25f, subtitleOffsetMs = 1500L)
+        val back = com.linas.zxys.data.Stores.SubtitlePref.fromJson(pref.toJson())
+        assertEquals(1500L, back.subtitleOffsetMs)
+        assertEquals(1.25f, back.fontScale)
+        val legacy = com.linas.zxys.data.Stores.SubtitlePref.fromJson(
+            kotlinx.serialization.json.JsonObject(pref.toJson().filterKeys { it != "subtitleOffsetMs" }))
+        assertEquals(0L, legacy.subtitleOffsetMs)
+    }
+
+    @Test
     fun parseHomeResolveExpandsRelative() {
         val out = "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.android.tvlauncher/.TvLauncher\n"
         assertEquals("com.android.tvlauncher/com.android.tvlauncher.TvLauncher", AdbText.parseHomeResolve(out))

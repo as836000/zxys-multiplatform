@@ -114,6 +114,8 @@ class PlayerController(
     var tracks by mutableStateOf<List<TrackInfo>>(emptyList())
     var tracksSupported by mutableStateOf(engine.supportsTrackSelection)
     var subtitleFontScale by mutableStateOf(1f)
+    /** 字幕延迟（毫秒，正延后、负提前，步进 0.5s）；按集记忆，默认 0 不改原行为。 */
+    var subtitleOffsetMs by mutableLongStateOf(0L)
     var externalSubtitle by mutableStateOf<ExternalSubtitle?>(null)
     private var subPrefKey = ""
     private var currentSubPref: com.linas.zxys.data.Stores.SubtitlePref? = null
@@ -295,7 +297,7 @@ class PlayerController(
                     url = url, headers = headers, startMs = pos, speed = speed,
                     vod = true, adFilter = adFilterOn, newEpisode = newEpisode,
                     externalSubtitles = externalSubtitle?.let { listOf(it) } ?: emptyList(),
-                    subtitleFontScale = subtitleFontScale
+                    subtitleFontScale = subtitleFontScale, subtitleOffsetMs = subtitleOffsetMs
                 )
             )
         }
@@ -739,6 +741,7 @@ class PlayerController(
         subPrefKey = if (isVod) "vod:$currentSourceApi:$currentVodId:$epName" else "live:$currentUrl"
         currentSubPref = stores.loadSubtitlePref(subPrefKey)
         subtitleFontScale = currentSubPref?.fontScale ?: 1f
+        subtitleOffsetMs = currentSubPref?.subtitleOffsetMs ?: 0L
         val p = currentSubPref
         externalSubtitle = if (p != null && p.externalUri.isNotBlank()) ExternalSubtitle(p.externalUri, p.externalName) else null
         pendingTrackApply = p != null
@@ -786,6 +789,25 @@ class PlayerController(
         subtitleFontScale = next
         engine.setSubtitleFontScale(next)
         saveSubPref((currentSubPref ?: com.linas.zxys.data.Stores.SubtitlePref()).copy(fontScale = next))
+    }
+
+    /** 字幕延迟步进调整（面板 ±0.5s 按钮）：钳在 ±3s、按集存档、立刻下发内核；归零回到同步。 */
+    fun adjustSubtitleOffset(deltaMs: Long) {
+        val next = (subtitleOffsetMs + deltaMs).coerceIn(-3000L, 3000L)
+        subtitleOffsetMs = next
+        engine.setSubtitleOffsetMs(next)
+        saveSubPref((currentSubPref ?: com.linas.zxys.data.Stores.SubtitlePref()).copy(subtitleOffsetMs = next))
+        showHint(when {
+            next == 0L -> "字幕延迟：0（同步）"
+            next > 0 -> "字幕延后 ${next / 1000.0} 秒"
+            else -> "字幕提前 ${-next / 1000.0} 秒（提前向受字幕到达时机限制）"
+        }, 3000)
+    }
+    fun resetSubtitleOffset() {
+        subtitleOffsetMs = 0L
+        engine.setSubtitleOffsetMs(0L)
+        saveSubPref((currentSubPref ?: com.linas.zxys.data.Stores.SubtitlePref()).copy(subtitleOffsetMs = 0L))
+        showHint("字幕延迟：0（同步）", 2500)
     }
 
     fun clearExternalSubtitle() {
@@ -840,10 +862,11 @@ class PlayerController(
         subPrefKey = "live:${l.url}"
         currentSubPref = stores.loadSubtitlePref(subPrefKey)
         subtitleFontScale = currentSubPref?.fontScale ?: 1f
+        subtitleOffsetMs = currentSubPref?.subtitleOffsetMs ?: 0L
         externalSubtitle = null
         pendingTrackApply = currentSubPref != null
         if (inBackground) return
-        engine.play(PlayRequest(url = l.url, ua = l.ua, referer = l.referer, vod = false, adFilter = false, newEpisode = true, subtitleFontScale = subtitleFontScale))
+        engine.play(PlayRequest(url = l.url, ua = l.ua, referer = l.referer, vod = false, adFilter = false, newEpisode = true, subtitleFontScale = subtitleFontScale, subtitleOffsetMs = subtitleOffsetMs))
     }
 
     /** 手动换台：自动兜底计数清零，线路回首选。 */

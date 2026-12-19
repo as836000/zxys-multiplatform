@@ -189,6 +189,8 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     var deskStep by remember { mutableStateOf("") }
     var deskFail by remember { mutableStateOf("") }
     var origHome by remember(d.key) { mutableStateOf(TvToolbox.homeOriginal(d.key)) }
+    // 0.4.24：冻结/解冻的两步确认（""=没待确认 / "freeze"=待确认冻结 / "unfreeze"=待确认解冻）；冻哪个包在按钮上写全名
+    var freezeArm by remember(d.key) { mutableStateOf("") }
     val pickScope = rememberCoroutineScope()
     // 拖进来的文件（桌面）
     DisposableEffect(Unit) {
@@ -280,7 +282,7 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                 (original?.let { "\n原来的桌面已记下：$it，不会被禁用。" } ?: "") +
                 "\n${res.detail}"
         } else {
-            val why = "桌面已装到电视上，但没能自动设成默认。${res.detail}。下一步：在电视上打开一次这个桌面，按遥控器主页键，弹出选桌面时选它并点「始终」；或者去系统设置里选默认桌面。原来的桌面不会被禁用，随时可点「恢复原桌面」。"
+            val why = "桌面已装到电视上，但没能自动设成默认。${res.detail}。下一步：在电视上打开一次这个桌面，按遥控器主页键，弹出选桌面时选它并点「始终」；选择框不弹时，先打开一次这个桌面，再点「冻结原桌面」（会先显示全包名确认）；或者去系统设置里选默认桌面。原来的桌面不会被禁用，随时可点「恢复原桌面」或「解冻原桌面」。"
             deskFail = why
             why
         }
@@ -411,7 +413,7 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     // ---------------- 电视桌面 ----------------
     SectionLabel("电视桌面")
     Text(
-        "一键下载并装我们的电视桌面（v0.1.2，约 11 MB），或装你自己的桌面 APK，并试着设为默认桌面。原来的桌面会提前记下、不会被禁用，想换回来点「恢复原桌面」。老盒子（安卓 6）设默认时电视上会弹选择框，选新桌面再点「始终」就好，工具箱会等你点完并回读确认。",
+        "一键下载并装我们的电视桌面（v0.1.2，约 11 MB），或装你自己的桌面 APK，并试着设为默认桌面。原来的桌面会提前记下、不会被禁用，想换回来点「恢复原桌面」。老盒子（安卓 6）设默认时电视上会弹选择框，选新桌面再点「始终」就好，工具箱会等你点完并回读确认。若选择框不弹或总是跳回原桌面：先在电视上打开一次咱们桌面，再点「冻结原桌面」——会先显示原桌面全包名、两次点击确认；冻结只是停用不删，点「解冻原桌面」即回来。",
         color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
     )
     @OptIn(ExperimentalLayoutApi::class)
@@ -437,6 +439,52 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
             })
         }
         if (origHome != null) ZxButton("恢复原桌面", Icons.Outlined.Refresh, primary = false, onClick = { restoreDesktop() })
+        // 0.4.24：冻结原桌面（停用不删）——先回读当前默认桌面并记下全包名，才出现冻结/解冻按钮；绝不自动冻、不动咱们桌面
+        ZxButton("读取当前默认桌面", Icons.Outlined.Home, primary = false, onClick = {
+            freezeArm = ""
+            act("读默认桌面") { cn ->
+                val h = (try { cn.homeActivity() } catch (e: CancellationException) { throw e } catch (e: Exception) { null })
+                    ?: (try { cn.preferredHome(alwaysOnly = false) } catch (e: CancellationException) { throw e } catch (e: Exception) { null })
+                if (h == null) {
+                    "读不到当前默认桌面（电视没回话这类信息）。冻结前必须确认全包名：先在电视上打开一次原桌面，或在电脑上查到全名再说，工具箱不会猜包名就冻。"
+                } else {
+                    val pkg = AdbText.packageOfComponent(h)
+                    val ownPkg = TvToolbox.OUR_DESKTOP_COMPONENT.substringBefore('/')
+                    if (pkg != null && pkg != ownPkg) {
+                        TvToolbox.rememberHomeOriginal(d.key, h)
+                        origHome = h
+                        "当前默认桌面：$h\n包名：$pkg\n已记下为原桌面，下面可点「冻结原桌面」试试（两次点击确认）。咱们桌面（$ownPkg）不会被冻。"
+                    } else {
+                        "当前默认桌面：$h\n这已经是咱们自己的桌面了，不用冻结。想换回原来的点「恢复原桌面」。"
+                    }
+                }
+            }
+        })
+        val origPkgFrozen = origHome?.let { AdbText.packageOfComponent(it) }?.takeIf { it != TvToolbox.OUR_DESKTOP_COMPONENT.substringBefore('/') }
+        if (origHome != null && origPkgFrozen != null) {
+            ZxButton(if (freezeArm == "freeze") "确认冻结 $origPkgFrozen" else "冻结原桌面", Icons.Outlined.Block, primary = false, onClick = {
+                if (freezeArm != "freeze") { freezeArm = "freeze"; return@ZxButton }
+                freezeArm = ""
+                act("冻结原桌面") { cn ->
+                    deskStep = "正在冻结原桌面 $origPkgFrozen…"
+                    val raw = cn.setPackageEnabled(origPkgFrozen, false)
+                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(origPkgFrozen)
+                    deskStep = ""
+                    if (disabled) "已冻结原桌面 ✓（$origPkgFrozen）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n现在按遥控器主页键试试，应进咱们桌面；重启后也一样。想恢复点「解冻原桌面」。" else "冻结后回读没看到它在停用列表里，可能被这台系统拒绝，什么都没改。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
+                }
+            })
+            ZxButton(if (freezeArm == "unfreeze") "确认解冻 $origPkgFrozen" else "解冻原桌面", Icons.Outlined.PlayArrow, primary = false, onClick = {
+                if (freezeArm != "unfreeze") { freezeArm = "unfreeze"; return@ZxButton }
+                freezeArm = ""
+                act("解冻原桌面") { cn ->
+                    deskStep = "正在解冻原桌面 $origPkgFrozen…"
+                    val raw = cn.setPackageEnabled(origPkgFrozen, true)
+                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(origPkgFrozen)
+                    deskStep = ""
+                    if (!disabled) "已解冻原桌面 ✓（$origPkgFrozen）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n想设回默认点「恢复原桌面」。" else "解冻后回读它还在停用列表里，可能没解成。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
+                }
+            })
+        }
     }
     Spacer(Modifier.height(10.dp))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

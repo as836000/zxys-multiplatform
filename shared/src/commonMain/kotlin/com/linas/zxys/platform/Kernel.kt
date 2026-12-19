@@ -92,6 +92,7 @@ class SwitchingPlayerEngine(
     private var scaleNow = VideoScale.Fit
     private var speedNow = 1f
     private var fontScaleNow = 1f
+    private var subtitleOffsetNow = 0L
     private var externalSubsNow: List<ExternalSubtitle> = emptyList()
     private var switchingFlag = false
     private val _tracks = MutableStateFlow<List<TrackInfo>>(emptyList())
@@ -143,6 +144,7 @@ class SwitchingPlayerEngine(
         e.switching = switchingFlag
         runCatching { e.setVideoScale(scaleNow) }
         runCatching { e.setSubtitleFontScale(fontScaleNow) }
+        runCatching { e.setSubtitleOffsetMs(subtitleOffsetNow) }
         _current.value = e
         pipe()
         _events.tryEmit(PlayerEvent.KernelSwitched(k.label, reason, auto))
@@ -200,6 +202,12 @@ class SwitchingPlayerEngine(
     override fun selectTrack(id: String?, kind: TrackKind) = inner.selectTrack(id, kind)
     override fun setSubtitleFontScale(scale: Float) { fontScaleNow = scale; inner.setSubtitleFontScale(scale) }
     override val subtitleFontScale: Float get() = fontScaleNow
+    override fun setSubtitleOffsetMs(ms: Long) {
+        subtitleOffsetNow = ms.coerceIn(-3000L, 3000L)
+        lastRequest = lastRequest?.copy(subtitleOffsetMs = subtitleOffsetNow)
+        inner.setSubtitleOffsetMs(subtitleOffsetNow)
+    }
+    override val subtitleOffsetMs: Long get() = subtitleOffsetNow
     override fun setExternalSubtitles(list: List<ExternalSubtitle>) { externalSubsNow = list; lastRequest = lastRequest?.copy(externalSubtitles = list); inner.setExternalSubtitles(list) }
 
     // ---- WatchdogTarget（播放页读帧数判断画面在不在动）----
@@ -215,6 +223,7 @@ class SwitchingPlayerEngine(
         lastRequest = request
         speedNow = request.speed
         fontScaleNow = request.subtitleFontScale
+        subtitleOffsetNow = request.subtitleOffsetMs.coerceIn(-3000L, 3000L)
         externalSubsNow = request.externalSubtitles
         // 本页系统原生失败过 / 地址系统播放器不认 → 直接备用（不白等超时）
         if (_kernel.value == PlayerKernel.Native && (nativeFailed || !NativePlayers.canPlay(request.url))) {
@@ -226,6 +235,7 @@ class SwitchingPlayerEngine(
             e.switching = switchingFlag
             runCatching { e.setVideoScale(scaleNow) }
             runCatching { e.setSubtitleFontScale(fontScaleNow) }
+            runCatching { e.setSubtitleOffsetMs(subtitleOffsetNow) }
             _current.value = e
             pipe()
             if (!nativeFailed) _events.tryEmit(PlayerEvent.KernelSwitched(PlayerKernel.Backup.label, "系统播放器不支持这种地址", true))
