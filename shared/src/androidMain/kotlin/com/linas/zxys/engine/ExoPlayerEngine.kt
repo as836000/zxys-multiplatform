@@ -368,7 +368,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             .setAudioAttributes(
                 androidx.media3.common.AudioAttributes.Builder()
                     .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .setUsage(androidx.media3.common.C.AUDIO_USAGE_MEDIA)
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                     .build(),
                 true
             )
