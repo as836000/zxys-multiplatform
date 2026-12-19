@@ -2,6 +2,7 @@ package com.linas.zxys.engine
 
 import androidx.compose.runtime.mutableStateOf
 import com.linas.zxys.data.AdFilter
+import com.linas.zxys.data.CrashLog
 import com.linas.zxys.data.PlaybackGuard
 import com.linas.zxys.data.VodWatchdog
 import com.linas.zxys.data.WatchdogTarget
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
@@ -37,6 +39,8 @@ import java.util.concurrent.Executors
  *   其他头（Cookie、Origin、Bearer…）VLC 传不进去 → 走本地代理（LocalProxyServer + [HeaderProxy]），
  *   m3u8 里的分片/密钥地址也改写成代理地址，点播顺手在代理里去广告；
  * - 画面：CallbackVideoSurface → [VideoFrameSink] → PlayerSurface（Compose Canvas，画面比例在这边算）。
+ * - 0.4.26 解码：默认硬解优先（[VlcjHwMode.HW]）；硬解首帧前报错/无帧/持续纯绿帧才退软解工厂同地址重播一次
+ *   （软解再不行照旧抛 Error，播放页换线/换源）；硬解原生崩溃靠 CrashLog 哨兵跨启动自动落软解（防崩循环）。
  */
 class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : PlayerEngine, WatchdogTarget {
     override val name: String = "vlcj · libVLC 3（桌面）"
@@ -68,6 +72,13 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     private var lastReferer = ""
     private var lastHeaders: Map<String, String> = emptyMap()
     private var lastRate = 1f
+    // 0.4.26 硬解优先/软解回退：这一路当前解码模式、每次 play() 只允许回退一次、纯音频不-arm 帧看门狗。
+    @Volatile private var hwMode: VlcjHwMode = VlcjHwMode.HW
+    @Volatile private var hwFallbackUsed = false
+    private val fallbackLock = Any()
+    private var hwWatchJob: Job? = null
+    @Volatile private var currentAudioOnly = false
+    @Volatile private var riskyArmed = false
 
     @Volatile override var lastActivityMs: Long = 0L
         private set
@@ -105,6 +116,8 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
 
     override fun play(request: PlayRequest) {
         startJob?.cancel()
+        currentAudioOnly = request.audioOnly
+        synchronized(fallbackLock) { hwFallbackUsed = false }
         _state.value = PlayState.Loading
         current = this
         val vod = request.vod && !request.audioOnly
@@ -122,7 +135,8 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
                 request.url
             }
             originalUrl = request.url
-            openPlayer(playUrl, ua, ref, request.headers, request.startMs, request.speed)
+            // 0.4.26：默认硬解优先；本机硬解崩过（哨兵）或本会话确诊坏了（无帧/纯绿）则直接软解起播。
+            openPlayer(playUrl, ua, ref, request.headers, request.startMs, request.speed, VlcjRuntime.defaultHwMode())
         }
     }
 
@@ -137,8 +151,12 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         return if (adFilter) AdFilter.prepare(url, ua, ref) else url
     }
 
-    private fun openPlayer(playUrl: String, ua: String, referer: String, headers: Map<String, String>, startMs: Long, speed: Float) {
+    private fun openPlayer(playUrl: String, ua: String, referer: String, headers: Map<String, String>, startMs: Long, speed: Float, mode: VlcjHwMode) {
         stopCurrent()
+        hwMode = mode
+        if (mode == VlcjHwMode.SOFT && !hwFallbackUsed) {
+            CrashLog.trail("桌面起播：软解（硬解哨兵命中或本会话已确诊硬解不可用）")
+        }
         lastPlayUrl = playUrl
         lastUa = ua
         lastReferer = referer
@@ -149,7 +167,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         lastActivityMs = playCalledWallMs
         // 起播位置用 :start-time（HLS 在 playing 回调里 setTime 常被吞掉，冒烟实测）；回调里的 seek 只兜底
         pendingSeekMs = startMs
-        val factory = VlcjRuntime.factory(profile)
+        val factory = VlcjRuntime.factory(profile, mode)
         if (factory == null) {
             _state.value = PlayState.Error
             _events.tryEmit(PlayerEvent.Error(VlcjRuntime.lastError.ifBlank { "VLC 播放组件不可用" }))
@@ -167,6 +185,8 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         p.videoSurface().set(factory.videoSurfaces().newVideoSurface(frames.formatCallback(), frames.renderCallback(gen), true))
         p.events().addMediaPlayerEventListener(Listener(p))
         mp = p
+        // 0.4.26：硬解起播前立哨兵（真原生崩溃下次启动自动落软解）；软解不起哨兵。
+        if (mode == VlcjHwMode.HW) armRisky()
         applyAudio(p)
         playStartMs = System.currentTimeMillis()
         val opts = ArrayList<String>()
@@ -178,11 +198,19 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         val mrl = toMrl(embedBasicAuth(playUrl, headers))
         val ok = try { p.media().play(mrl, *opts.toTypedArray()) } catch (_: Throwable) { false }
         if (!ok) {
+            // 0.4.26：硬解这一路连开都开不了 → 软解工厂同地址重播一次（URL 不可达这类网络问题软解也会失败，
+            // 那时才走下面的 Error → 播放页换线/换源，不在第一条线路上守死）。
+            if (mode == VlcjHwMode.HW && !currentAudioOnly && claimHwFallback()) {
+                fallbackToSoftAfterClaim("硬解起播失败（play=false）", poison = false)
+                return
+            }
             _state.value = PlayState.Error
             _events.tryEmit(PlayerEvent.Error("VLC 打不开这个地址"))
             return
         }
         try { p.controls().setRate(lastRate) } catch (_: Throwable) { }
+        // 0.4.26：硬解帧看门狗（无帧/纯绿帧退软解 + 稳播收哨兵）。纯音频不跑（永远没视频帧）。
+        if (mode == VlcjHwMode.HW && !currentAudioOnly) armHwWatchdog(p)
     }
 
     private inner class Listener(private val p: EmbeddedMediaPlayer) : MediaPlayerEventAdapter() {
@@ -233,6 +261,13 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         override fun error(mediaPlayer: MediaPlayer) {
             if (!mine()) return
             buffering = false
+            // 0.4.26：硬解首帧前 EncounteredError → 先退软解同地址重播一次，不急着把错误抛给播放页换线。
+            // （这类报错也可能是网络/解析问题，无法从事件本身区分，所以不据它拉黑本机会话的硬解：poison=false；
+            //  软解再错就走下面的 Error，播放页按原有流程切下一条线路。）已出帧后的报错不回退，照旧上报。
+            if (hwMode == VlcjHwMode.HW && !currentAudioOnly && !paused && frames.frameCount == 0 && claimHwFallback()) {
+                fallbackToSoftAfterClaim("硬解首帧前报错（EncounteredError）", poison = false)
+                return
+            }
             val elapsed = System.currentTimeMillis() - playStartMs
             val detail = "libVLC 播放出错（${elapsed}ms，${if (everPlayed) "已出首帧" else "未出首帧"}）"
             post { _state.value = PlayState.Error; _events.tryEmit(PlayerEvent.Error(detail)) }
@@ -323,7 +358,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         if (lastPlayUrl.isBlank() || paused) return false
         val pos = if (!keepPosition) 0L else positionMs.takeIf { it > 0L } ?: pendingSeekMs.takeIf { it > 0L } ?: lastStartMs
         return try {
-            openPlayer(lastPlayUrl, lastUa, lastReferer, lastHeaders, pos, lastRate)
+            openPlayer(lastPlayUrl, lastUa, lastReferer, lastHeaders, pos, lastRate, hwMode)
             true
         } catch (_: Throwable) {
             false
@@ -331,6 +366,8 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     }
 
     private fun stopCurrent() {
+        hwWatchJob?.cancel(); hwWatchJob = null
+        disarmRisky()
         everPlayed = false
         buffering = false
         paused = false
@@ -348,6 +385,80 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
                 try { old.release() } catch (_: Throwable) { }
             }
         }
+    }
+
+    // ---- 0.4.26 硬解优先 / 软解回退（每次 play() 至多退一次，防死循环） ----
+
+    private fun claimHwFallback(): Boolean = synchronized(fallbackLock) {
+        if (hwMode != VlcjHwMode.HW || hwFallbackUsed) false else { hwFallbackUsed = true; true }
+    }
+
+    /** claimHwFallback 成功后执行：软解工厂以同 URL/请求头/进度重播。[poison] 为真时本进程后续起播直接软解。
+     *  进度在 Main 线程的 launch 里再读（事件线程读 positionMs 未必稳）；若期间已切了别的播放（mp 变了）就放弃本次回退，不抢新播放。 */
+    private fun fallbackToSoftAfterClaim(reason: String, poison: Boolean) {
+        hwWatchJob?.cancel(); hwWatchJob = null
+        if (poison) VlcjRuntime.markHwBroken(reason)
+        jvmLog("VLC", "0.4.26 硬解不可用（$reason），退软解（多线程）同地址重播")
+        CrashLog.trail("VLC 硬解退软解：$reason")
+        val target = mp
+        scope.launch {
+            if (mp !== target) return@launch
+            val cur = positionMs
+            val pos = if (cur > 0) cur else maxOf(lastStartMs, pendingSeekMs)
+            openPlayer(lastPlayUrl, lastUa, lastReferer, lastHeaders, pos, lastRate, VlcjHwMode.SOFT)
+        }
+    }
+
+    /**
+     * 硬解帧看门狗（500ms 一轮，只在 HW 模式跑）：无画面帧超时或持续纯绿帧 → 退软解（并确诊本机硬解）；
+     * 稳播收哨兵。判定规则在 [vlcHwFallbackReason]（纯函数）。
+     * 纯绿确诊窗是起播后 20 秒内连击 >=3 次抽样。收哨兵和看门狗退场是两件事：哨兵在首帧证据后 3 秒就收
+     * （同安卓 vlc:hw，正常关 App 不会被误判成崩溃），看门狗则继续跑到帧数>=216（9 次抽样）或 20 秒窗口走完，
+     * 免得低帧率下还没抽满 3 次就退场、把绿屏漏掉。
+     */
+    private fun armHwWatchdog(p: EmbeddedMediaPlayer) {
+        hwWatchJob?.cancel()
+        val noFrameTimeout = if (profile == VlcjProfile.LIVE) HW_LIVE_NO_FRAME_MS else HW_VOD_NO_FRAME_MS
+        hwWatchJob = scope.launch {
+            var disarmDueAt = 0L
+            while (isActive) {
+                delay(500)
+                if (mp !== p) break
+                val now = System.currentTimeMillis()
+                val elapsed = now - playStartMs
+                val reason = vlcHwFallbackReason(
+                    mode = hwMode, fallbackUsed = hwFallbackUsed, paused = paused,
+                    frames = frames.frameCount, everPlayed = everPlayed, elapsedMs = elapsed,
+                    noFrameTimeoutMs = noFrameTimeout, activityIdleMs = now - lastActivityMs,
+                    pureGreenStreak = frames.pureGreenStreak
+                )
+                if (reason != null && claimHwFallback()) {
+                    fallbackToSoftAfterClaim(reason, poison = true)
+                    break
+                }
+                val fc = frames.frameCount
+                if (fc > 0) {
+                    if (disarmDueAt == 0L) disarmDueAt = now + 3000L
+                    if (now >= disarmDueAt) {
+                        // 首帧证据后 3 秒先收哨兵（同安卓），但看门狗不跟着退场：纯绿抽样未走够前继续盯。
+                        disarmRisky()
+                        if (fc >= 216 || elapsed > 20_000L) break
+                    }
+                }
+            }
+        }
+    }
+
+    /** 硬解原生崩溃哨兵：起播前立、稳播 3 秒后收（同安卓 vlc:hw）；真崩了下次启动 CrashLog 转 blocked，本机落软解。 */
+    private fun armRisky() {
+        riskyArmed = true
+        CrashLog.beginRisky(VlcjRuntime.HW_SENTINEL_KEY, "桌面起播：硬解（${profile.name}，${System.getProperty("os.name")}）")
+    }
+
+    private fun disarmRisky() {
+        if (!riskyArmed) return
+        riskyArmed = false
+        CrashLog.endRisky(VlcjRuntime.HW_SENTINEL_KEY)
     }
 
     override fun stop() {
@@ -386,6 +497,10 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     }
 
     companion object {
+        /** 0.4.26 硬解无帧判死：点播给慢源起播留足余量（Playing 后 12 秒还没帧才退软解）；直播换台优先，4 秒。 */
+        const val HW_VOD_NO_FRAME_MS = 12_000L
+        const val HW_LIVE_NO_FRAME_MS = 4_000L
+
         /** 播放音量 0..1（桌面没有系统音量接口，手势/滚轮/± 键调的是播放器音量，跨集保留）。 */
         @Volatile var volume: Float = 1f
         /** 最近在播的引擎（音量热键用）。 */

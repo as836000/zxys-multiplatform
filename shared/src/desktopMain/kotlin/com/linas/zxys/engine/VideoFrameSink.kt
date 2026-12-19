@@ -46,6 +46,14 @@ class VideoFrameSink {
     private val counter = AtomicInteger(0)
     val frameCount: Int get() = counter.get()
 
+    /**
+     * 0.4.26：持续纯绿帧连击数（硬解绿屏确诊用）。renderCallback 每 [GREEN_SAMPLE_EVERY_FRAMES] 帧抽样一次当前帧：
+     * 顶部 80% 区域抽样像素须全是高饱和绿（G>180 且 R、B<90）且 G 值极差 <=8（近乎纯色均匀），才算一击；
+     * 有纹理的绿画面（草地/片头绿幕带人物/阴影渐变）极差必大、抽样必混色，不会误击。越多越确诊，引擎 >=3 退软解。
+     */
+    @Volatile var pureGreenStreak = 0
+        private set
+
     private val lock = Any()
     private var width = 0
     private var height = 0
@@ -65,6 +73,7 @@ class VideoFrameSink {
         synchronized(lock) { hasNew = false }
         generation++
         counter.set(0)
+        pureGreenStreak = 0
         runOnUi { image = null; displayAspect = 0f; sampleAspect = 0f; visibleW = 0; visibleH = 0 }
     }
 
@@ -103,6 +112,10 @@ class VideoFrameSink {
                 buf.rewind()
                 if (buf.remaining() < n) return
                 buf.get(back, 0, n)
+                // 0.4.26 纯绿抽样：在交换缓冲前对刚拷进来的这一帧判（显示线程每帧一次、每 24 帧才真扫，~2000 点，开销可忽略）
+                if ((counter.get() + 1) % VideoFrameSink.GREEN_SAMPLE_EVERY_FRAMES == 0) {
+                    pureGreenStreak = if (VideoFrameSink.isUniformPureGreen(back, n)) pureGreenStreak + 1 else 0
+                }
                 val t = ready; ready = back; back = t
                 readyW = width; readyH = height
                 hasNew = true
@@ -156,5 +169,38 @@ class VideoFrameSink {
 
     private fun runOnUi(block: () -> Unit) {
         if (SwingUtilities.isEventDispatchThread()) block() else SwingUtilities.invokeLater(block)
+    }
+
+    companion object {
+        /** 纯绿抽样间隔（帧）。 */
+        const val GREEN_SAMPLE_EVERY_FRAMES = 24
+
+        /**
+         * 一帧是不是「近乎纯色的饱和绿」（硬解绿屏的典型现场）：只看顶部 80%（避开解码缓冲底部对齐填充行），
+         * 抽样约 2000 点，须全部满足 G>180、R<90、B<90，且所有抽样点的 G 极差 <=8。任一条件不满足即非纯绿帧。
+         * 帧太小（<4096 像素）不判——抽样可信度不足，宁可不触发。
+         */
+        fun isUniformPureGreen(bgra: ByteArray, byteCount: Int): Boolean {
+            val pixels = byteCount / 4
+            if (pixels < 4096 || bgra.size < byteCount) return false
+            val limit = pixels * 4 / 5
+            val stride = maxOf(1, limit / 2000)
+            var samples = 0
+            var gMin = 255
+            var gMax = 0
+            var i = 0
+            while (i < limit) {
+                val idx = i * 4
+                val b = bgra[idx].toInt() and 0xFF
+                val g = bgra[idx + 1].toInt() and 0xFF
+                val r = bgra[idx + 2].toInt() and 0xFF
+                if (g <= 180 || r >= 90 || b >= 90) return false
+                if (g < gMin) gMin = g
+                if (g > gMax) gMax = g
+                samples++
+                i += stride
+            }
+            return samples >= 500 && gMax - gMin <= 8
+        }
     }
 }
