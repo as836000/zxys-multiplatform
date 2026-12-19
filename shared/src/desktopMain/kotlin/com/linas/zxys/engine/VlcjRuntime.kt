@@ -109,9 +109,10 @@ object VlcjRuntime {
     }
 
     /**
-     * 0.4.1：照旧 WPF App.CreateLibVLC + PlayerView.CreateMediaAndPlay：软解、--adaptive-logic=highest（HLS 主列表锁最高清）、
+     * 0.4.1：照旧 WPF App.CreateLibVLC + PlayerView.CreateMediaAndPlay：软解、
      * 浏览器 UA（WPF 用 Chrome/120 那条）、网络缓存 5 秒（WPF 点播直播都是 5000：“30 秒等太久，5 秒实测又顺又不卡”）。
-     * 画面走 vlcj 回调自己画（Compose），所以没有 WPF 的 --vout 选择。
+     * 0.4.25：HLS 主列表保留多档交给 VLC 自适应升降（不再经代理只留最高清），点播网络缓存从 1500 回到 5000ms 扛慢源抖动；
+     * 直播仍是 1500ms 换台优先。画面走 vlcj 回调自己画（Compose），所以没有 WPF 的 --vout 选择。
      */
     fun options(profile: VlcjProfile): List<String> {
         val base = arrayListOf(
@@ -131,7 +132,7 @@ object VlcjRuntime {
         }
         base += when (profile) {
             VlcjProfile.LIVE -> listOf("--network-caching=1500", "--live-caching=300", "--file-caching=300")
-            VlcjProfile.VOD -> listOf("--network-caching=1500", "--live-caching=300", "--file-caching=1000") // 起播优化：旧 5000 固定多等几秒
+            VlcjProfile.VOD -> listOf("--network-caching=5000", "--live-caching=300", "--file-caching=1000") // 0.4.25 缓存回升：1500 太薄，慢源一抖冻住转圈
         }
         return base
     }

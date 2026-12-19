@@ -6,7 +6,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 12.53 点播去广告（m3u8 插播广告）。来源 android data/AdFilter.kt（fix13/14/15 全保留）。
- * 起播前拉 m3u8（主列表跟到最高清子列表，fix14；>1080p 降权，fix15），按 #EXT-X-DISCONTINUITY 切段，
+ * 起播前拉 m3u8（0.4.25：主列表逐档子列表都过滤后重组本地主列表，多档全保留交给播放器自适应升降；
+ * 旧版只留选中一档本地文件，慢源硬拉最高档冻住转圈、永不降档），按 #EXT-X-DISCONTINUITY 切段，
  * 正片特征 = 总时长最大的“域名+目录+文件名数字换#”；特征对不上且 ≤3 分钟的段删掉；内置正则删常见广告切片
  *（段内删切片补 DISCONTINUITY）；fix13：每个切片记住自己生效的 KEY/MAP，删段不带走密钥。
  * 任何一步失败、直播（无 ENDLIST）、没东西可删，都原样返回原地址。
@@ -29,8 +30,8 @@ object AdFilter {
     }
 
     /**
-     * @param lockTopVariant 0.4.10：多码率主列表时，即使没广告可删也把选好的最高清子列表（≤1080p 优先，fix14/15）写成本地列表交给播放器，
-     * 不让系统播放器（AVPlayer）自己从低码率起步、网一抖就一直糊着。只对点播（有 ENDLIST）生效。
+     * @param lockTopVariant 0.4.10 旧语义（没广告也写本地最高清列表）已于 0.4.25 废止：那是单码率锁死、慢源必卡的根源之一。
+     * 现在主列表多档全保留（见 [filterToFile]），参数仅保留兼容调用方，不再改变行为。
      */
     suspend fun prepare(url: String, ua: String, referer: String, lockTopVariant: Boolean = false): String {
         if (!url.startsWith("http", true)) return url
@@ -136,34 +137,48 @@ object AdFilter {
     /** 0.4.10：「域名 + 目录」特征（文件名对不上时的退路）。 */
     internal fun dirFeature(u: String): String = "${UrlUtil.hostOrNull(u)}" + UrlUtil.pathOf(u).substringBeforeLast('/')
 
+    /** 主列表里各档子列表地址行（去重保序）。 */
+    internal fun variantUris(text: String): List<String> {
+        val lines = text.lines()
+        val out = mutableListOf<String>()
+        lines.forEachIndexed { idx, ln ->
+            if (ln.startsWith("#EXT-X-STREAM-INF")) {
+                val u = lines.drop(idx + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }?.trim()
+                if (!u.isNullOrEmpty() && u !in out) out.add(u)
+            }
+        }
+        return out
+    }
+
     /**
-     * 0.4.10：主列表只留 [pickVariant] 选中的那一档（其他 #EXT-X-STREAM-INF + 地址行去掉，#EXT-X-MEDIA 等其余行原样）。
-     * 桌面本地代理给系统原生内核（Media Foundation / AVPlayer）用：它们从第一档 / 低档起步、网一抖就一直糊。
-     * 只有一档或认不出时原样返回。
+     * 0.4.25：按 [localByUri]（原子列表地址行 → 本地过滤后文件地址）把主列表各档地址替换成本地文件，
+     * #EXT-X-STREAM-INF 与其余行（#EXT-X-MEDIA 等）原样保留——多档全留，播放器自己升降档。
+     * 一档都没替换时原样返回。
      */
-    fun topVariantOnly(text: String): String {
+    internal fun rebuildMaster(text: String, localByUri: Map<String, String>): String {
         if (!text.contains("#EXT-X-STREAM-INF")) return text
-        val best = pickVariant(text)?.trim() ?: return text
         val lines = text.lines()
         val out = StringBuilder()
+        var replaced = 0
         var i = 0
-        var kept = 0
         while (i < lines.size) {
             val ln = lines[i]
             if (ln.startsWith("#EXT-X-STREAM-INF")) {
                 var j = i + 1
                 while (j < lines.size && (lines[j].isBlank() || lines[j].startsWith("#"))) j++
                 val uri = lines.getOrNull(j)?.trim()
-                if (uri == best && kept == 0) {
-                    out.append(ln).append('\n').append(uri).append('\n'); kept++
-                }
+                out.append(ln.trimEnd()).append('\n')
+                for (k in i + 1 until j) if (lines[k].isNotBlank()) out.append(lines[k].trimEnd()).append('\n')
+                val local = uri?.let { localByUri[it] }
+                if (local != null) { out.append(local).append('\n'); replaced++ }
+                else if (uri != null) out.append(uri).append('\n')
                 i = j + 1
                 continue
             }
-            if (ln.isNotBlank()) out.append(ln).append('\n')
+            if (ln.isNotBlank()) out.append(ln.trimEnd()).append('\n')
             i++
         }
-        return if (kept == 1) out.toString() else text
+        return if (replaced > 0) out.toString() else text
     }
 
     /** 结果：去广告后的 m3u8 文本 + 删掉的切片数（0 = 没东西可删，调用方原样播）。 */
@@ -300,20 +315,56 @@ object AdFilter {
         var (text, base) = fetcher(url, ua, referer) ?: return null
         if (!text.contains("#EXTM3U")) return null
         val wasMaster = text.contains("#EXT-X-STREAM-INF")
-        if (wasMaster) {
-            val sub = pickVariant(text) ?: return null
-            val r = fetcher(abs(base, sub.trim()), ua, referer) ?: return null
-            text = r.first; base = r.second
+        if (!wasMaster) {
+            val f = filterPlaylist(text, base) ?: return null
+            lastRemoved = f.removed
+            lastDurationMs = playlistDurationMs(f.text)
+            if (f.removed == 0) return null
+            return writeLocal(url, f.text)
         }
-        val f = filterPlaylist(text, base) ?: return null
-        lastRemoved = f.removed
-        lastDurationMs = playlistDurationMs(f.text)
-        if (f.removed == 0 && !(lockTopVariant && wasMaster)) return null
+        // 0.4.25：主列表逐档过滤重组——每一档子列表单独去广告，写成多个本地文件，再用 rebuildMaster
+        // 拼回多档本地主列表交给播放器自适应升降。任一档删了广告才用本地主列表；一档没删就原样播原主列表。
+        // 个别档拉不到/过滤失败 → 退回旧行为只播选中档的本地文件（仍要求它确实删了东西）。
+        val variants = variantUris(text)
+        if (variants.isEmpty()) return null
+        val picked = pickVariant(text)?.trim()
+        val fs = platformFileSystem()
+        val dir = platformCacheDir()
+        fs.createDirectories(dir)
+        val stamp = javaStringHashHex(url)
+        val localByUri = LinkedHashMap<String, String>()
+        var pickedRemoved = 0
+        var pickedDuration = 0L
+        var anyRemoved = false
+        var pickedLocal: String? = null
+        for (v in variants) {
+            try {
+                val r = fetcher(abs(base, v), ua, referer) ?: continue
+                val f = filterPlaylist(r.first, r.second) ?: continue
+                val isPicked = picked != null && v == picked
+                if (isPicked) { pickedRemoved = f.removed; pickedDuration = playlistDurationMs(f.text) }
+                if (f.removed > 0) anyRemoved = true
+                val path = dir / "adfree_${stamp}_${javaStringHashHex(v)}.m3u8"
+                fs.write(path) { writeUtf8(f.text) }
+                val fp = path.toString()
+                val uri = if (fp.startsWith("/")) "file://$fp" else "file:///$fp"
+                localByUri[v] = uri
+                if (isPicked) pickedLocal = uri
+            } catch (_: Throwable) { }
+        }
+        // 胶囊计数只报选中档的删除量，不按档数虚增
+        lastRemoved = pickedRemoved
+        lastDurationMs = pickedDuration
+        if (!anyRemoved) return null
+        if (localByUri.size == variants.size) return writeLocal(url, rebuildMaster(text, localByUri), "adfree_${stamp}_master.m3u8")
+        return pickedLocal
+    }
+
+    private fun writeLocal(url: String, text: String, name: String = "adfree_" + javaStringHashHex(url) + ".m3u8"): String {
         // fix13：按地址取文件名（换源/重开时上一份还在被读，别互相覆盖）；6 小时前的旧文件顺手清掉。
         val fs = platformFileSystem()
         val dir = platformCacheDir()
         fs.createDirectories(dir)
-        val name = "adfree_" + javaStringHashHex(url) + ".m3u8"
         try {
             fs.list(dir).forEach {
                 if (it.name.startsWith("adfree") && it.name != name) {
@@ -324,7 +375,7 @@ object AdFilter {
         } catch (_: Exception) {
         }
         val path = dir / name
-        fs.write(path) { writeUtf8(f.text) }
+        fs.write(path) { writeUtf8(text) }
         val p = path.toString()
         return if (p.startsWith("/")) "file://$p" else "file:///$p"
     }

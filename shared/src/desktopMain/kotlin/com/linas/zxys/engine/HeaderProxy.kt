@@ -103,9 +103,9 @@ object HeaderProxy {
             if (text.contains("#EXTM3U")) {
                 val base = LocalProxyServer.address()
                 val filtered = if (adFilter && !text.contains("#EXT-X-STREAM-INF")) AdFilter.filterPlaylist(text, finalUrl)?.takeIf { it.removed > 0 }?.text else null
-                // 0.4.10「不清晰」：主列表只留最高清一档（≤1080p 优先，同 fix14/15 / 安卓 AdFilter.pickVariant），
-                // Media Foundation / AVPlayer 不再从低码率起步、网一抖就一直糊着
-                val src = filtered ?: if (text.contains("#EXT-X-STREAM-INF")) AdFilter.topVariantOnly(text) else text
+                // 0.4.25：主列表多档原样保留交给播放器自适应升降（不再只留最高清——慢源硬拉最高档必卡）；
+                // 子列表随后仍逐个过本代理，照样走上面的 filterPlaylist 去广告。
+                val src = filtered ?: text
                 // 0.4.11 预缓存：点播媒体列表记下分片表（绝对地址），播放器读到哪片就往后预取
                 if (cacheOn && SegmentDiskCache.enabled && !src.contains("#EXT-X-STREAM-INF")) SegmentPrefetcher.onPlaylist(url, SegmentPrefetcher.parse(src, finalUrl), hdr)
                 val out = rewrite(src, finalUrl) { proxied(base, it, packed, adFilter, cacheOn) }

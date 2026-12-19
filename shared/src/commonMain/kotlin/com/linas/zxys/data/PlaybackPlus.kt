@@ -6,6 +6,25 @@ package com.linas.zxys.data
  * 总原则（用户 2026-12-13 18:44「优先考虑播放丝滑」）：缓存 / 预取都不在播放线程、缓冲不够时不抢带宽；
  * HDR 掉帧自动回 SDR。
  */
+/**
+ * 0.4.25 保守 ABR（降档果断、升档冷却）：安卓 ExoPlayer 的初始带宽估算与自适应选轨参数放这里集中，
+ * 平台层读取（ExoPlayerEngine），纯数值可单测——数值改了先改这里、同步改测试预期。
+ * 背景：0.4.19 把初始估算从 2.5M 抬到 5M 起播就冲高档，慢源送速跟不上立刻冻住转圈；
+ * 现在初始估算回 2.5M、低档起步，攒够缓冲且实测带宽够再升档，带宽回落先降档保流畅。
+ */
+object AbrPolicy {
+    /** 初始带宽估算（bps）：起播先按这个选档，实测样本进来后由带宽计修正。原 5_000_000 太激进。 */
+    const val INITIAL_BITRATE_ESTIMATE_BPS: Long = 2_500_000L
+    /** 升档门槛：已缓冲 ≥ 此毫秒才允许升到更高档（冷却）。Media3 默认 10_000。 */
+    const val MIN_DURATION_FOR_QUALITY_INCREASE_MS: Int = 30_000
+    /** 降档门槛：已缓冲 ≤ 此毫秒即可降档保流畅（门槛越低越果断）。Media3 默认 25_000。 */
+    const val MAX_DURATION_FOR_QUALITY_DECREASE_MS: Int = 10_000
+    /** 升档时至少保留的低档缓冲（Media3 要求 ≥ 升档门槛）。 */
+    const val MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS: Int = 30_000
+    /** 只把估算带宽的此比例当可用（留余量给估算误差）。Media3 默认 0.7。 */
+    const val BANDWIDTH_FRACTION: Float = 0.6f
+}
+
 object DisplayCaps {
     /** 屏幕（含电视经 HDMI 报上来的）支持 HDR 输出（HDR10 / HLG / 杜比视界任一）。平台启动 / 进播放页时写。 */
     var hdr: Boolean = false

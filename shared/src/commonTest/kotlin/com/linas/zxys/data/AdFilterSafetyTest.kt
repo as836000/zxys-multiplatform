@@ -159,7 +159,8 @@ class AdFilterSafetyTest {
     }
 
     @Test
-    fun topVariantOnlyKeepsBest1080p() {
+    fun masterRebuildKeepsEveryVariantForAbr() {
+        // 0.4.25：去广告后的本地主列表必须保留全部档位（旧 topVariantOnly 只留最高清 = 单码率锁死，慢源必卡）
         val master = """
             #EXTM3U
             #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360
@@ -169,11 +170,22 @@ class AdFilterSafetyTest {
             #EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160
             2160p/index.m3u8
         """.trimIndent()
-        val out = AdFilter.topVariantOnly(master)
-        assertTrue(out.contains("1080p/index.m3u8"))
+        assertEquals(listOf("360p/index.m3u8", "1080p/index.m3u8", "2160p/index.m3u8"), AdFilter.variantUris(master))
+        val out = AdFilter.rebuildMaster(master, mapOf(
+            "360p/index.m3u8" to "file:///tmp/adfree_a.m3u8",
+            "1080p/index.m3u8" to "file:///tmp/adfree_b.m3u8",
+            "2160p/index.m3u8" to "file:///tmp/adfree_c.m3u8",
+        ))
+        assertEquals(3, Regex("#EXT-X-STREAM-INF").findAll(out).count())
+        assertTrue(out.contains("file:///tmp/adfree_a.m3u8"))
+        assertTrue(out.contains("file:///tmp/adfree_b.m3u8"))
+        assertTrue(out.contains("file:///tmp/adfree_c.m3u8"))
         assertFalse(out.contains("360p/index.m3u8"))
-        assertFalse(out.contains("2160p/index.m3u8"))
-        assertEquals(1, Regex("#EXT-X-STREAM-INF").findAll(out).count())
-        assertEquals("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000,RESOLUTION=1x1\nx.m3u8\n".let { it }, AdFilter.topVariantOnly("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000,RESOLUTION=1x1\nx.m3u8\n"))
+        // 没替换上就原样返回（调用方据此原样播）；非主列表原样
+        assertEquals(master, AdFilter.rebuildMaster(master, emptyMap()))
+        assertEquals(master, AdFilter.rebuildMaster(master, mapOf("nope.m3u8" to "file:///tmp/x.m3u8")))
+        val single = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000,RESOLUTION=1x1\nx.m3u8"
+        assertTrue(AdFilter.rebuildMaster(single, mapOf("x.m3u8" to "file:///tmp/adfree_x.m3u8")).contains("file:///tmp/adfree_x.m3u8"))
+        assertEquals("#EXTM3U\n#EXTINF:5,\na.ts", AdFilter.rebuildMaster("#EXTM3U\n#EXTINF:5,\na.ts", mapOf("a.ts" to "file:///tmp/y.ts")))
     }
 }

@@ -26,10 +26,13 @@ import com.linas.zxys.data.HdrInfo
  * - HDR 输出：画面是 SurfaceView（解码器直接出到合成层，10 bit / HDR 元数据原样交给系统，不经过 8 bit 的 TextureView），
  *   屏幕 / 电视支持 HDR 时系统直接按 HDR 输出（盒子会把 HDMI 切到 HDR）。这里负责选档：
  *   屏幕支持 HDR → HDR 档优先（可到屏幕分辨率，最高 4K）；不支持 → 有 SDR 档就选 SDR（免得系统硬转色调又灰又暗）。
+ *   0.4.25：覆盖锁的是整组档位（HDR 组 / SDR 组）、组内由保守 ABR 自适应升降，不再单轨锁死最高档；
+ *   播中反复缓冲或带宽估算持续偏低 → 让位 SDR 组，再扛不住清覆盖整组自由降档。
  *   主列表 VIDEO-RANGE 解析不到时靠 CODECS（杜比视界）/ 解码格式的 colorInfo 认。
  * - 真彩：片源是 10 bit / BT.2020 / HDR 且屏幕广色域时，播放期间把窗口切到 COLOR_MODE_WIDE_COLOR_GAMUT（安卓 8+），
  *   退出恢复；低内存盒子不切（广色域窗口的界面层要用 16 bit 缓冲，老盒子吃带宽）。
- * - 丝滑优先：正在放 HDR / 10 bit 时 10 秒内掉帧 ≥24 帧（起播 / 拖动后 6 秒不算）→ 本次运行改优先 SDR 档、窗口色彩恢复默认，
+ * - 丝滑优先：正在放 HDR / 10 bit 时 10 秒内掉帧 ≥24 帧（起播 / 拖动后 6 秒不算）→ 本次运行改优先 SDR 档、窗口色彩恢复默认；
+ *   0.4.25 同一让位也由播中缓冲次数（[onBuffering]）与带宽估算（[checkBandwidth]）触发，
  *   提示「HDR 掉帧，已切回 SDR」。片源只有 HDR 一档时没有 SDR 可换，只恢复窗口。
  * - 帧率：ExoPlayer 在安卓 11+ 用 Surface.setFrameRate 做无缝刷新率匹配；电视上另外按片源帧率切显示模式
  *  （同分辨率、刷新率是帧率整数倍的模式，如 25fps → 50Hz、23.976 → 23.976/47.95Hz），当前模式已经是整数倍就不切；
@@ -44,41 +47,104 @@ class ExoVideoPolicy(private val engine: ExoPlayerEngine) {
     private var startAt = 0L
     private var lastDropped = -1
     private val drops = ArrayDeque<Pair<Long, Int>>()
+    private val rebuffers = ArrayDeque<Long>()
+    private var lowBandwidthSince = 0L
+    private var yieldedAll = false
 
     fun reset(p: ExoPlayer) {
         policyKey = null
         markSeek()
         lastDropped = -1
         drops.clear()
+        rebuffers.clear()
+        lowBandwidthSince = 0L
+        yieldedAll = false
         // 上一集的轨道覆盖清掉（新片源的轨道组不同）
         try { p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build() } catch (_: Throwable) { }
     }
 
     fun markSeek() { startAt = SystemClock.elapsedRealtime() }
 
-    /** 轨道出来后按 [HdrInfo.score] 复核：组里有 HDR 档时才动（纯 SDR 照旧交给 DefaultTrackSelector：最高清、≤1080p）。 */
+    /**
+     * 轨道出来后按档位组复核：组里有 HDR 档时才动（纯 SDR 照旧交给 DefaultTrackSelector）。
+     * 0.4.25：不再用单轨 TrackSelectionOverride 锁死最高档（慢源送速跟不上就冻住转圈、永不降档），
+     * 改成整组覆盖——HDR 优先时只放行 HDR 档、让位后只放行 SDR 档，组内仍由保守 ABR（AbrPolicy）自适应升降。
+     */
     fun applyHdrPolicy(p: ExoPlayer, tracks: Tracks) {
         for (g in tracks.groups) {
             if (g.type != C.TRACK_TYPE_VIDEO || g.length < 2) continue
-            if ((0 until g.length).none { isHdr(g.getTrackFormat(it)) }) continue
-            var best = -1
-            var bestScore = -1L
-            for (i in 0 until g.length) {
-                if (!g.isTrackSupported(i, false)) continue
-                val f = g.getTrackFormat(i)
-                val sc = HdrInfo.score(f.width.coerceAtLeast(0).toLong(), f.height.coerceAtLeast(0).toLong(), f.bitrate.coerceAtLeast(0).toLong(), isHdr(f))
-                if (sc > bestScore) { bestScore = sc; best = i }
+            val hdrIdx = mutableListOf<Int>()
+            val sdrIdx = mutableListOf<Int>()
+            for (idx in 0 until g.length) {
+                if (!g.isTrackSupported(idx, false)) continue
+                if (isHdr(g.getTrackFormat(idx))) hdrIdx.add(idx) else sdrIdx.add(idx)
             }
-            if (best < 0 || g.isTrackSelected(best)) return
-            val key = Triple(g.mediaTrackGroup, best, DisplayCaps.preferHdr)
+            if (hdrIdx.isEmpty()) continue
+            val wantHdr = DisplayCaps.preferHdr
+            val tier = if (wantHdr) hdrIdx else sdrIdx.ifEmpty { hdrIdx }
+            if (tier.size >= g.length) return // 整组同一档，无需覆盖
+            val key = Triple(g.mediaTrackGroup, tier.toList(), wantHdr)
             if (policyKey == key) return
             policyKey = key
             try {
                 p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, best)).build()
+                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, *tier.toIntArray())).build()
             } catch (_: Throwable) { }
             return
         }
+    }
+
+    /** 让位第一步：HDR 优先 → 只放行 SDR 档（组内仍可自适应）；已让位则无动作。 */
+    private fun yieldToSdr(p: ExoPlayer, why: String, tip: String) {
+        if (DisplayCaps.hdrBlockedByDrops) return
+        DisplayCaps.hdrBlockedByDrops = true
+        policyKey = null
+        applyHdrPolicy(p, p.currentTracks)
+        com.linas.zxys.data.CrashLog.trail("HDR 让位 SDR：$why")
+        engine.emitGuard("HDR_SDR", tip)
+    }
+
+    /** 让位第二步：SDR 档里还转圈 → 清掉视频轨道覆盖，整组交回保守 ABR 自由降到最低档保流畅。 */
+    private fun clearVideoOverride(p: ExoPlayer, why: String) {
+        if (yieldedAll) return
+        yieldedAll = true
+        policyKey = null
+        try { p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build() } catch (_: Throwable) { }
+        com.linas.zxys.data.CrashLog.trail("已清视频轨道覆盖交回自适应：$why")
+        engine.emitGuard("HDR_SDR", "缓冲跟不上，已放开自动降档保流畅")
+    }
+
+    /**
+     * 0.4.25：首帧之后的缓冲（播中转圈）计数——30 秒内第 2 次就让位 SDR，第 4 次说明 SDR 档也扛不住，清覆盖自由降档。
+     * 起播缓冲不算（调用方只在首帧后调）。
+     */
+    fun onBuffering(p: ExoPlayer) {
+        val now = SystemClock.elapsedRealtime()
+        rebuffers.addLast(now)
+        while (rebuffers.isNotEmpty() && now - rebuffers.first() > 30_000L) rebuffers.removeFirst()
+        when {
+            rebuffers.size >= 4 -> clearVideoOverride(p, "30 秒内 ${rebuffers.size} 次播中缓冲")
+            rebuffers.size >= 2 -> yieldToSdr(p, "30 秒内 ${rebuffers.size} 次播中缓冲", "缓冲跟不上，已切回 SDR 档保流畅")
+        }
+    }
+
+    /**
+     * 0.4.25：带宽估算持续低于初始保守估算（2.5M）→ 源送速不够喂当前档，提前让位 SDR（不等转满圈才动）。
+     * aheadJob 每 2 秒喂一次实测估算；估算为 0（还没样本）不算。
+     */
+    fun checkBandwidth(p: ExoPlayer, host: View?, estimateBps: Long) {
+        if (estimateBps <= 0L) return
+        val now = SystemClock.elapsedRealtime()
+        if (estimateBps >= com.linas.zxys.data.AbrPolicy.INITIAL_BITRATE_ESTIMATE_BPS) { lowBandwidthSince = 0L; return }
+        if (lowBandwidthSince == 0L) { lowBandwidthSince = now; return }
+        if (now - lowBandwidthSince < 4_000L) return
+        lowBandwidthSince = 0L
+        if (DisplayCaps.hdrBlockedByDrops) {
+            clearVideoOverride(p, "带宽估算持续低于门槛（$estimateBps bps）")
+            return
+        }
+        yieldToSdr(p, "带宽估算持续低于门槛（$estimateBps bps）", "网速跟不上，已切回 SDR 档保流畅")
+        restoreWindow(host)
     }
 
     /** 当前解码格式变了：真彩窗口 / 电视显示模式。 */

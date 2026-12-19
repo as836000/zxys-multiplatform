@@ -26,7 +26,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
  * 12.38：按用途分三档调优（选项名逐个对 libvlc-all 3.6.0 的 libvlc.so 字符串核过，
  * 都在；libvlc 3.6 没有 :http-header 选项，所以请求头只能走下面三条路）：
  * 直播要换台快、缓存不能太大，但他家网一抖就卡、缓存不能太小——网络缓存 1000ms；
- * 点播可以等一等求稳——网络缓存 3000ms；音乐是纯音频——500ms 就够。
+ * 点播可以等一等求稳——网络缓存 5000ms；音乐是纯音频——500ms 就够。
  * 三档都开 http-reconnect（网一抖断了自动重连）；视频两档开硬件解码 + 掉帧/跳帧
  *（老机器解不动时丢帧保音画同步，不硬扛）。
  */
@@ -141,10 +141,10 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
             "--avcodec-hw=any",
             "--http-reconnect"
         )
-        // 点播：起播优先（0.4.20 起播优化）：网络缓存 1500ms 就出画面，旧 5000 固定多等 3-5 秒；
-        // 网抖靠 http-reconnect 兜，播中攒的缓冲不受起播门槛影响。
+        // 点播：0.4.25 缓存回升——0.4.20 把 5000 砍到 1500 后慢源一抖就冻住转圈（同源在别的播放器顺），
+        // 回到 5000ms 厚缓冲扛抖动；起播会多等一两秒，换的是播中不卡。直播/音乐档不动。
         VlcProfile.VOD -> arrayListOf(
-            "--network-caching=1500",
+            "--network-caching=5000",
             "--live-caching=300",
             "--file-caching=1000",
             "--drop-late-frames",

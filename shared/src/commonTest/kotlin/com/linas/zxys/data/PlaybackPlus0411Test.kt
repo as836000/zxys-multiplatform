@@ -156,6 +156,17 @@ class PlaybackPlus0411Test {
         assertEquals("720.m3u8", AdFilter.pickVariant(plain, preferHdr = true, hdrCap = DisplayCaps.CAP_4K), "SDR 4K 照旧降权（≤1080p 规则不变）")
     }
 
+    // ---------------- 0.4.25 保守 ABR ----------------
+    @Test
+    fun abrPolicyIsConservative() {
+        assertEquals(2_500_000L, AbrPolicy.INITIAL_BITRATE_ESTIMATE_BPS)
+        assertEquals(30_000, AbrPolicy.MIN_DURATION_FOR_QUALITY_INCREASE_MS)
+        assertEquals(10_000, AbrPolicy.MAX_DURATION_FOR_QUALITY_DECREASE_MS)
+        assertTrue(AbrPolicy.MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS >= AbrPolicy.MIN_DURATION_FOR_QUALITY_INCREASE_MS)
+        assertEquals(0.6f, AbrPolicy.BANDWIDTH_FRACTION)
+        assertTrue(AbrPolicy.MAX_DURATION_FOR_QUALITY_DECREASE_MS < AbrPolicy.MIN_DURATION_FOR_QUALITY_INCREASE_MS, "降档门槛必须低于升档门槛：果断降、冷却升")
+    }
+
     @Test
     fun hdrDetection() {
         assertTrue(HdrInfo.isHdrStreamInf("#EXT-X-STREAM-INF:BANDWIDTH=1,VIDEO-RANGE=PQ"))

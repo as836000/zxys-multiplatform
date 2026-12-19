@@ -184,9 +184,10 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         // 0.4.11 下集预载：预载时已建好并开始加载列表的 AVURLAsset（同地址同头）直接用，起播少一轮列表请求
         val asset = takeWarm(url, headers) ?: AVURLAsset.URLAssetWithURL(nsUrl, opts)
         val itm = AVPlayerItem.playerItemWithAsset(asset)
-        // 0.4.10「卡 / 断」：点播往前多缓冲 30 秒（默认由系统定，通常只有几秒）；不限码率上限（0 = 不限），让它能升到最高清
-        // 0.4.11 预缓存：点播往前缓冲 60 秒（内存里；AVPlayer 的 HLS 不能接磁盘缓存，见 notes）
-        if (!live && !req.audioOnly) itm.preferredForwardBufferDuration = 10.0
+        // 0.4.10「卡 / 断」：不限码率上限（0 = 不限），让它能升到最高清（系统 ABR 自行升降）
+        // 0.4.11 预缓存：点播往前缓冲 60 秒（内存里；AVPlayer 的 HLS 不能接磁盘缓存，见 notes）——
+        // 0.4.25 核对发现代码实际只设了 10.0 与注释不符，慢源几秒一抖就转圈，改回注释承诺的 60 秒。
+        if (!live && !req.audioOnly) itm.preferredForwardBufferDuration = 60.0
         itm.preferredPeakBitRate = 0.0
         item = itm
         val p = player ?: AVPlayer().also { np -> player = np; host.playerLayer.player = np }

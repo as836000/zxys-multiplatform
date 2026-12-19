@@ -27,11 +27,13 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.datasource.HttpDataSource
+import com.linas.zxys.data.AbrPolicy
 import com.linas.zxys.data.AdFilter
 import com.linas.zxys.data.PlaybackGuard
 import com.linas.zxys.data.VodWatchdog
@@ -92,6 +94,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     private var scale = VideoScale.Fit
     // 本期：字幕/音轨面板
     private var selectorRef: DefaultTrackSelector? = null
+    private var meterRef: DefaultBandwidthMeter? = null
     private val _tracks = MutableStateFlow<List<TrackInfo>>(emptyList())
     override val trackList: StateFlow<List<TrackInfo>> = _tracks
     override val supportsTrackSelection: Boolean = true
@@ -169,8 +172,12 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             activity = SystemClock.elapsedRealtime()
             // 0.4.24：卡顿指标——只数首帧之后的缓冲（起播前本来就在缓冲，不算卡顿）
             when (playbackState) {
-                Player.STATE_BUFFERING -> if (metricsFirstFrameMs >= 0 && metricsBufferStart == 0L) {
-                    metricsBufferCount++; metricsBufferStart = SystemClock.elapsedRealtime()
+                Player.STATE_BUFFERING -> {
+                    if (metricsFirstFrameMs >= 0 && metricsBufferStart == 0L) {
+                        metricsBufferCount++; metricsBufferStart = SystemClock.elapsedRealtime()
+                    }
+                    // 0.4.25：首帧后反复缓冲 → HDR 让位 SDR 档、再不行清掉轨道覆盖交回自适应降档
+                    if (metricsFirstFrameMs >= 0) player?.let { video.onBuffering(it) }
                 }
                 Player.STATE_READY -> if (metricsBufferStart > 0) {
                     metricsBufferTotal += SystemClock.elapsedRealtime() - metricsBufferStart; metricsBufferStart = 0L
@@ -344,9 +351,15 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             .build()
         // 0.4.19：解锁最高码率，改自适应（Lin 拍板）：按实测网速自动升降档，别锁最高硬拉导致卡。
         // 清晰度（Lin 2026-12-17「总感觉不够清晰」）：封顶按屏幕——4K 屏放开到 4K（以前一律封 1080p，
-        // 4K 源在 4K 电视上也被压到 1080）；1080 屏照旧封 1080 保盒子硬解。初始带宽 2.5M→5M，起播后更快升最高档。
+        // 4K 源在 4K 电视上也被压到 1080）；1080 屏照旧封 1080 保盒子硬解。
+        // 0.4.25：慢源一抖就冻住转圈——初始带宽估算回保守值、低档起步，升档攒够缓冲（30 秒）才升、降档果断
+        //（参数集中在 AbrPolicy）；HDR 只锁「档位组」不再锁死单轨，播中反复缓冲就让位 SDR（见 ExoVideoPolicy）。
         val maxW = if (com.linas.zxys.data.DisplayCaps.maxPixels > com.linas.zxys.data.DisplayCaps.CAP_1080P) 3840 else 1920
-        val selector = DefaultTrackSelector(ctx).apply {
+        val selector = DefaultTrackSelector(ctx, AdaptiveTrackSelection.Factory(
+            AbrPolicy.MIN_DURATION_FOR_QUALITY_INCREASE_MS,
+            AbrPolicy.MAX_DURATION_FOR_QUALITY_DECREASE_MS,
+            AbrPolicy.MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
+            AbrPolicy.BANDWIDTH_FRACTION)).apply {
             setParameters(
                 buildUponParameters()
                     .setMaxVideoSize(maxW, if (maxW > 1920) 2176 else 1088)
@@ -355,7 +368,8 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             )
         }
         selectorRef = selector
-        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(5_000_000L).build()
+        val meter = DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(AbrPolicy.INITIAL_BITRATE_ESTIMATE_BPS).build()
+        meterRef = meter
         // 硬解优先（MediaCodecSelector.DEFAULT 先列硬件解码器）；硬解初始化失败才退软解
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
@@ -560,6 +574,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
                 kotlinx.coroutines.delay(2_000)
                 val p = player ?: continue
                 video.checkDrops(p, host)
+                video.checkBandwidth(p, host, meterRef?.bitrateEstimate ?: 0L)
                 readAhead(p)
             }
         }
