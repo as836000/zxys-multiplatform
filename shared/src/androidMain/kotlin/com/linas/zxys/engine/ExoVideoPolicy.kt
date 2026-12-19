@@ -88,7 +88,7 @@ class ExoVideoPolicy(private val engine: ExoPlayerEngine) {
             policyKey = key
             try {
                 p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, *tier.toIntArray())).build()
+                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, tier.toList())).build()
             } catch (_: Throwable) { }
             return
         }
