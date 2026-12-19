@@ -201,16 +201,26 @@ class ImportFlavorTest {
         val r6 = ImportStore.importSourceText(stores, "https://html.com/")
         assertIs<ImportOutcome.Fail>(r6)
         assertTrue(r6.message.contains("返回的是网页"), r6.message)
-        // py
+        // py：本测试宿主是非 iOS（桌面测试里 Flavor.Apple 实际模拟 Mac），Windows/Mac 都能跑 py 源，
+        // 故 .py 单链接按 spider 存入；真 iPhone（platformIsIos()=true）仍隐藏 py 源、报认不出。
         val r7 = ImportStore.importSourceText(stores, "https://py.com/a.py")
-        assertIs<ImportOutcome.Fail>(r7)
-        assertFalse(r7.message.contains("安卓"), r7.message)
-        assertTrue(r7.message.contains("没认出可导入的源"), r7.message)
+        if (platformIsIos()) {
+            assertIs<ImportOutcome.Fail>(r7)
+            assertFalse(r7.message.contains("安卓"), r7.message)
+            assertTrue(r7.message.contains("没认出可导入的源"), r7.message)
+        } else {
+            assertIs<ImportOutcome.Ok>(r7, r7.message)
+            assertEquals("已加进点播源「a」", r7.message)
+            val pySource = stores.loadVodSources().first { it.api == "https://py.com/a.py" }
+            assertEquals("spider", pySource.kind)
+            assertEquals("a", pySource.name)
+        }
         // 打不开
         val r8 = ImportStore.importSourceText(stores, "https://gone.com/cfg.json")
         assertIs<ImportOutcome.Fail>(r8)
         assertEquals("链接打不开：服务器回了 HTTP 404", r8.message)
-        assertEquals(4, stores.loadVodSources().size)
+        // r1/r2/r4/r5 四条采集源，外加非 iOS 宿主上 r7 存入的 spider 源
+        assertEquals(if (platformIsIos()) 4 else 5, stores.loadVodSources().size)
     }
 
     @Test
@@ -396,10 +406,12 @@ class ImportFlavorTest {
             VodSource("2", "b", "csp_X", kind = "jar"),
             VodSource("3", "c", "https://p/x.py", kind = "spider")
         )
+        // jar 源非安卓一律隐藏；py（spider）源：Windows 与 Mac（桌面宿主上模拟的 Apple）可见，
+        // 真 iPhone（platformIsIos()=true）隐藏。桌面测试宿主 platformIsIos()=false，Flavor.Apple 走 Mac 那条。
         PlatformProfile.flavor = Flavor.Apple
-        assertEquals(listOf("1"), list.forThisPlatform().map { it.id })
+        assertEquals(if (platformIsIos()) listOf("1") else listOf("1", "3"), list.forThisPlatform().map { it.id })
         PlatformProfile.flavor = Flavor.Windows
-        assertEquals(listOf("1"), list.forThisPlatform().map { it.id })
+        assertEquals(listOf("1", "3"), list.forThisPlatform().map { it.id })
         PlatformProfile.flavor = Flavor.Android
         assertEquals(3, list.forThisPlatform().size)
     }
