@@ -37,6 +37,39 @@ internal fun vlcHwFallbackReason(
     return null
 }
 
+/** 0.4.27 冻帧守护的恢复动作：小跳冲一下 / 同地址原地重开 / 再不行升级（硬解退软解，软解则停手交给原有卡死链）。 */
+internal enum class VlcjFreezeAction { SEEK_FLUSH, REOPEN, ESCALATE }
+
+/**
+ * 0.4.27 暂停恢复后画面冻结守护（纯函数，可测）。
+ *
+ * 现象（桌面 VLC 3.0.24 硬解已知回归一类）：暂停再继续后，进度与声音正常往前走、画面却冻在最后一帧。
+ * 旧看门狗只认「进度也不动」，这一类症状永远等不到处理。命中条件必须同时满足：
+ * - 点播（VOD）、非纯音频、已经出过首帧（[everPlayed] 且 [frames]>0）、正在播放（[playing]）；
+ * - 不是用户暂停、不是缓冲中、不是片尾最后 4 秒（[nearEnd]，片尾交给 Ended 处理）；
+ * - 画面帧数已经停住 [framesStagnantMs]（引擎测：帧计数自上次变化以来没动）；
+ * - 同期播放进度至少前进 [positionAdvancedMs]——进度停着的真缓冲【不】触发，交给 VodWatchdog。
+ * [recoveryLevel] 是本次冻帧已走到的恢复台阶（0 还没动、1 已小跳、2 已原地重开），决定返回哪一阶；
+ * [exhausted] 为真表示本路已走完整条梯子停手（再次暂停/拖动/换集由引擎清零），一律不触发防死循环。
+ */
+internal fun vlcFrozenFrameAction(
+    profile: VlcjProfile, audioOnly: Boolean, everPlayed: Boolean, paused: Boolean,
+    buffering: Boolean, playing: Boolean, nearEnd: Boolean, frames: Int,
+    framesStagnantMs: Long, positionAdvancedMs: Long, recoveryLevel: Int, exhausted: Boolean,
+    stagnantMs: Long = VlcjPlayerEngine.FREEZE_STAGNANT_MS,
+    minAdvanceMs: Long = VlcjPlayerEngine.FREEZE_MIN_POS_ADVANCE_MS
+): VlcjFreezeAction? {
+    if (profile != VlcjProfile.VOD || audioOnly || !everPlayed || paused || buffering ||
+        !playing || nearEnd || exhausted || frames <= 0
+    ) return null
+    if (framesStagnantMs < stagnantMs || positionAdvancedMs < minAdvanceMs) return null
+    return when (recoveryLevel) {
+        0 -> VlcjFreezeAction.SEEK_FLUSH
+        1 -> VlcjFreezeAction.REOPEN
+        else -> VlcjFreezeAction.ESCALATE
+    }
+}
+
 /**
  * 3期：桌面 libVLC 运行库（vlcj 4.8 + VLC 3.0.x）。
  *

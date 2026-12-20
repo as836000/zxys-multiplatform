@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
 import uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer
@@ -41,6 +42,9 @@ import java.util.concurrent.Executors
  * - 画面：CallbackVideoSurface → [VideoFrameSink] → PlayerSurface（Compose Canvas，画面比例在这边算）。
  * - 0.4.26 解码：默认硬解优先（[VlcjHwMode.HW]）；硬解首帧前报错/无帧/持续纯绿帧才退软解工厂同地址重播一次
  *   （软解再不行照旧抛 Error，播放页换线/换源）；硬解原生崩溃靠 CrashLog 哨兵跨启动自动落软解（防崩循环）。
+ * - 0.4.27 冻帧守护：暂停恢复后「进度走、画面帧停」这类冻结（桌面 VLC 3.0.24 硬解回归症状）由
+ *   [armFreezeWatchdog] 按小跳→原地重开→硬解退软解的梯子处理；起播时 libVLC 工厂提前在后台预建。
+ *   桌面随包仍是 VLC 3.0.24（见两处 workflow 默认值），不降级到 3.0.23（3.0.24 带 130+ 安全修复）。
  */
 class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : PlayerEngine, WatchdogTarget {
     override val name: String = "vlcj · libVLC 3（桌面）"
@@ -79,6 +83,22 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     private var hwWatchJob: Job? = null
     @Volatile private var currentAudioOnly = false
     @Volatile private var riskyArmed = false
+    // 0.4.27 冻帧守护状态（见 armFreezeWatchdog）：台阶与基线都放引擎字段上，跨原地重开保留台阶才知道升级。
+    private var freezeWatchJob: Job? = null
+    @Volatile private var freezeLevel = 0
+    @Volatile private var freezeExhausted = false
+    @Volatile private var freezeBaseFrames = -1
+    @Volatile private var freezeBasePos = -1L
+    @Volatile private var freezeLastFrameAtMs = 0L
+    @Volatile private var freezeActionFrames = -1
+
+    init {
+        // 0.4.27 起播优化：libVLC 工厂（找库 + 建实例）提前在后台建好，与上层解析地址/去广告重叠；
+        // 失败只记在 VlcjRuntime.lastError，真正起播时 openPlayer 仍会按原路取工厂并报错，不靠这次预建。
+        scope.launch {
+            try { withContext(Dispatchers.IO) { VlcjRuntime.factory(profile) } } catch (_: Throwable) { }
+        }
+    }
 
     @Volatile override var lastActivityMs: Long = 0L
         private set
@@ -116,6 +136,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
 
     override fun play(request: PlayRequest) {
         startJob?.cancel()
+        resetFreezeLadder()
         currentAudioOnly = request.audioOnly
         synchronized(fallbackLock) { hwFallbackUsed = false }
         _state.value = PlayState.Loading
@@ -129,11 +150,14 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         startJob = scope.launch {
             val ua = request.ua.ifBlank { headerValue(request.headers, "User-Agent") }
             val ref = request.referer.ifBlank { headerValue(request.headers, "Referer") }
+            val prepAt = System.currentTimeMillis()
             val playUrl = try {
                 prepareUrl(request.url, request.headers, ua, ref, vod && request.adFilter)
             } catch (_: Throwable) {
                 request.url
             }
+            // 0.4.27 起播分段计时（诊断）：地址准备（去广告/本地代理）这一段单独记，首帧总时长播放页指标已有。
+            jvmLog("VLC", "起播准备地址 ${System.currentTimeMillis() - prepAt}ms")
             originalUrl = request.url
             // 0.4.26：默认硬解优先；本机硬解崩过（哨兵）或本会话确诊坏了（无帧/纯绿）则直接软解起播。
             openPlayer(playUrl, ua, ref, request.headers, request.startMs, request.speed, VlcjRuntime.defaultHwMode())
@@ -211,6 +235,8 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         try { p.controls().setRate(lastRate) } catch (_: Throwable) { }
         // 0.4.26：硬解帧看门狗（无帧/纯绿帧退软解 + 稳播收哨兵）。纯音频不跑（永远没视频帧）。
         if (mode == VlcjHwMode.HW && !currentAudioOnly) armHwWatchdog(p)
+        // 0.4.27：冻帧守护（VOD 非纯音频才 arm；直播不跑，判定纯函数也只认 VOD）。
+        if (!currentAudioOnly) armFreezeWatchdog(p)
     }
 
     private inner class Listener(private val p: EmbeddedMediaPlayer) : MediaPlayerEventAdapter() {
@@ -302,12 +328,14 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     override fun play() = resume()
 
     fun resume() {
+        resetFreezeLadder()
         paused = false
         val p = mp ?: return
         try { if (p.status().state() == uk.co.caprica.vlcj.player.base.State.ENDED) p.controls().play() else p.controls().setPause(false) } catch (_: Throwable) { }
     }
 
     override fun pause() {
+        resetFreezeLadder()
         paused = true
         buffering = false
         try { mp?.controls()?.setPause(true) } catch (_: Throwable) { }
@@ -319,6 +347,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     }
 
     override fun seekTo(positionMs: Long) {
+        resetFreezeLadder()
         val target = positionMs.coerceAtLeast(0L)
         val p = mp ?: return
         if (!everPlayed) { pendingSeekMs = target; return }
@@ -326,6 +355,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
     }
 
     override fun seekBy(deltaMs: Long) {
+        resetFreezeLadder()
         val p = mp ?: return
         try {
             val len = p.status().length()
@@ -367,6 +397,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
 
     private fun stopCurrent() {
         hwWatchJob?.cancel(); hwWatchJob = null
+        freezeWatchJob?.cancel(); freezeWatchJob = null
         disarmRisky()
         everPlayed = false
         buffering = false
@@ -449,6 +480,114 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         }
     }
 
+    // ---- 0.4.27 冻帧守护（暂停恢复后进度走、画面帧停；只管 VOD） ----
+
+    /** 用户暂停/恢复/拖动/新开一集：冻帧梯子从头来（本路已走完梯子的停手标记也清）。 */
+    private fun resetFreezeLadder() {
+        freezeLevel = 0
+        freezeExhausted = false
+        freezeBaseFrames = -1
+        freezeBasePos = -1L
+        freezeLastFrameAtMs = 0L
+        freezeActionFrames = -1
+    }
+
+    /** 不该判冻帧的时候把基线贴到当前（暂停/缓冲/还没首帧时帧数本来就停，停住时钟从这儿重算）。 */
+    private fun freezeRebaseline(now: Long) {
+        freezeBaseFrames = frames.frameCount
+        freezeBasePos = positionMs
+        freezeLastFrameAtMs = now
+        if (freezeLevel > 0) freezeActionFrames = freezeBaseFrames
+    }
+
+    /**
+     * 冻帧守护（500ms 一轮，只在 VOD 非纯音频跑）：进度在走、[frames] 停住约 2.5 秒 → 按梯子救：
+     * 1) 小跳到当前进度 +[FREEZE_SEEK_STEP_MS] 冲一下（不动台阶基线以外的状态，故意不走 seekTo——
+     *    用户拖动才会 resetFreezeLadder）；
+     * 2) 还冻 → 同地址同进度原地重开一次（[reopenAtCurrent]，同一解码模式；新播放器上 arm 时保留台阶，
+     *    画面恢复连出 24 帧后才回落到 0）；
+     * 3) 还冻 → 硬解模式退软解多线程重播（claimHwFallback 保证每次 play() 只退一次，poison=true 本会话后续起播直接软解）；
+     *    已经是软解就停手（freezeExhausted），把场子让给 VodWatchdog 原有卡死链，不自动绕圈。
+     * 判定本体在 [vlcFrozenFrameAction]（纯函数）；这里只测基线（帧计数/进度/时间）并执行动作。
+     */
+    private fun armFreezeWatchdog(p: EmbeddedMediaPlayer) {
+        if (profile != VlcjProfile.VOD || currentAudioOnly) return
+        freezeWatchJob?.cancel()
+        freezeRebaseline(System.currentTimeMillis())
+        freezeWatchJob = scope.launch {
+            while (isActive) {
+                delay(500)
+                if (mp !== p) break
+                val now = System.currentTimeMillis()
+                if (paused || !everPlayed || buffering || currentAudioOnly) { freezeRebaseline(now); continue }
+                val fc = frames.frameCount
+                if (fc <= 0 || freezeBaseFrames < 0) { freezeRebaseline(now); continue }
+                if (fc != freezeBaseFrames) {
+                    // 画面在动：基线跟上；若已动过手（小跳/重开后），连出 24 帧才算真恢复、台阶回落。
+                    if (freezeLevel > 0 && freezeActionFrames >= 0 && fc - freezeActionFrames >= 24) {
+                        freezeLevel = 0
+                        freezeActionFrames = -1
+                    }
+                    freezeBaseFrames = fc
+                    freezeBasePos = positionMs
+                    freezeLastFrameAtMs = now
+                    continue
+                }
+                val pos = positionMs
+                val dur = durationMs
+                val act = vlcFrozenFrameAction(
+                    profile = profile, audioOnly = currentAudioOnly, everPlayed = everPlayed,
+                    paused = paused, buffering = buffering, playing = isPlaying,
+                    nearEnd = dur > 0L && dur - pos in 0..4000L, frames = fc,
+                    framesStagnantMs = now - freezeLastFrameAtMs,
+                    positionAdvancedMs = if (freezeBasePos >= 0L) pos - freezeBasePos else 0L,
+                    recoveryLevel = freezeLevel, exhausted = freezeExhausted
+                ) ?: continue
+                val stagnant = now - freezeLastFrameAtMs
+                when (act) {
+                    VlcjFreezeAction.SEEK_FLUSH -> {
+                        jvmLog("VLC", "0.4.27 冻帧守护：进度在走、画面 ${stagnant}ms 没动（pos=$pos frames=$fc 模式=$hwMode），小跳 ${FREEZE_SEEK_STEP_MS}ms")
+                        CrashLog.trail("VLC 冻帧守护 SEEK_FLUSH pos=$pos frames=$fc mode=$hwMode")
+                        freezeLevel = 1
+                        freezeActionFrames = fc
+                        freezeBasePos = pos
+                        freezeLastFrameAtMs = now
+                        try { p.controls().setTime(pos + FREEZE_SEEK_STEP_MS) } catch (_: Throwable) { }
+                        _events.tryEmit(PlayerEvent.Guard("FROZEN_SEEK_FLUSH", "画面冻结，已小跳恢复"))
+                    }
+                    VlcjFreezeAction.REOPEN -> {
+                        jvmLog("VLC", "0.4.27 冻帧守护：小跳后画面仍冻（pos=$pos frames=$fc 模式=$hwMode），同地址原地重开")
+                        CrashLog.trail("VLC 冻帧守护 REOPEN pos=$pos frames=$fc mode=$hwMode")
+                        freezeLevel = 2
+                        freezeActionFrames = fc
+                        freezeBasePos = pos
+                        freezeLastFrameAtMs = now
+                        // 重开会 stopCurrent + 重新 arm 本守护（台阶在字段上保留）；被拒（暂停中等）就停手防绕圈。
+                        if (!reopenAtCurrent(true)) {
+                            freezeLevel = 0
+                            freezeExhausted = true
+                        }
+                    }
+                    VlcjFreezeAction.ESCALATE -> {
+                        if (hwMode == VlcjHwMode.HW && claimHwFallback()) {
+                            jvmLog("VLC", "0.4.27 冻帧守护：原地重开后画面仍冻（pos=$pos frames=$fc），硬解退软解")
+                            CrashLog.trail("VLC 冻帧守护 FALLBACK_SOFT pos=$pos frames=$fc")
+                            freezeLevel = 0
+                            freezeActionFrames = fc
+                            fallbackToSoftAfterClaim("硬解暂停恢复后画面冻结（进度走、帧停）", poison = true)
+                        } else {
+                            jvmLog("VLC", "0.4.27 冻帧守护：梯子走完画面仍冻（pos=$pos frames=$fc 模式=$hwMode），停手交给原有卡死处理")
+                            CrashLog.trail("VLC 冻帧守护 EXHAUSTED pos=$pos frames=$fc mode=$hwMode")
+                            freezeLevel = 0
+                            freezeExhausted = true
+                            _events.tryEmit(PlayerEvent.Guard("FROZEN_GIVE_UP", "画面冻结恢复无效"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** 硬解原生崩溃哨兵：起播前立、稳播 3 秒后收（同安卓 vlc:hw）；真崩了下次启动 CrashLog 转 blocked，本机落软解。 */
     private fun armRisky() {
         riskyArmed = true
@@ -500,6 +639,13 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         /** 0.4.26 硬解无帧判死：点播给慢源起播留足余量（Playing 后 12 秒还没帧才退软解）；直播换台优先，4 秒。 */
         const val HW_VOD_NO_FRAME_MS = 12_000L
         const val HW_LIVE_NO_FRAME_MS = 4_000L
+
+        /** 0.4.27 冻帧守护门槛：画面帧停住约 2.5 秒（回归症状是恢复后 1-2 秒冻住，给解码器自己喘的时间再动手）。 */
+        const val FREEZE_STAGNANT_MS = 2_500L
+        /** 同一窗口里播放进度至少前进 1.5 秒才认定是「进度走、画面冻」，纯缓冲不会误触发。 */
+        const val FREEZE_MIN_POS_ADVANCE_MS = 1_500L
+        /** 小跳冲一下：跳到当前进度 +120ms，强制解码/合成链往前推一格。 */
+        const val FREEZE_SEEK_STEP_MS = 120L
 
         /** 播放音量 0..1（桌面没有系统音量接口，手势/滚轮/± 键调的是播放器音量，跨集保留）。 */
         @Volatile var volume: Float = 1f

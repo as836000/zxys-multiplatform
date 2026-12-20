@@ -189,8 +189,8 @@ class Release0420Test {
     // ---------------- 版本 ----------------
 
     @Test
-    fun versionIs0426() {
-        assertEquals("0.4.26", AppInfo.VERSION_NAME)
-        assertEquals(39, AppInfo.VERSION_CODE)
+    fun versionIs0427() {
+        assertEquals("0.4.27", AppInfo.VERSION_NAME)
+        assertEquals(40, AppInfo.VERSION_CODE)
     }
 }

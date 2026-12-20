@@ -1,6 +1,13 @@
 package com.linas.zxys.data
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -12,7 +19,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *（段内删切片补 DISCONTINUITY）；fix13：每个切片记住自己生效的 KEY/MAP，删段不带走密钥。
  * 任何一步失败、直播（无 ENDLIST）、没东西可删，都原样返回原地址。
  *
- * 纯文本处理在 [filterPlaylist]（可单测）；[prepare] 负责网络与写缓存文件。
+ * 纯文本处理在 [filterPlaylist]（可单测，只解析文本本身、起播前不拉任何分片）；[prepare] 负责网络与写缓存文件。
+ * 0.4.27 起播优化：主列表逐档拉取由串行改并行（[fetchFilterVariants]，并发上限 3，顺序与计数语义不变）；
+ * 会话缓存键加入 UA+Referer（同一地址换头不再误命中上一份结果），TTL 15 分钟。
  */
 object AdFilter {
     private val BUILTIN = listOf(
@@ -37,8 +46,8 @@ object AdFilter {
         if (!url.startsWith("http", true)) return url
         val low = url.substringBefore("?").lowercase()
         if (!low.endsWith(".m3u8") && !low.contains(".m3u8")) return url
-        // 0.4.11 下集预载：预载时已经处理过这一集（30 分钟内、同一档 HDR 偏好）→ 直接用，起播省掉最多 6 秒的拉列表
-        memoLock.withLock { prepared[memoKey(url, lockTopVariant)] }?.let { m ->
+        // 0.4.11 下集预载：预载时已经处理过这一集（15 分钟内、同一 UA/Referer 与 HDR 偏好）→ 直接用，起播省掉最多 6 秒的拉列表
+        memoLock.withLock { prepared[memoKey(url, lockTopVariant, ua, referer)] }?.let { m ->
             if (nowMs() - m.at < PREPARED_TTL_MS && (m.result == url || fileStillThere(m.result))) {
                 lastRemoved = m.removed
                 lastDurationMs = m.durationMs
@@ -51,8 +60,8 @@ object AdFilter {
                 try { filterToFile(url, ua, referer, lockTopVariant).also { completed = true } } catch (_: Throwable) { null }
             } ?: url
         }
-        // 超时 / 出错不记（下次再试，免得广告回来）；正常处理完（含「没东西可删」）记 30 分钟
-        if (completed) memoLock.withLock { remember(url, lockTopVariant, r) }
+        // 超时 / 出错不记（下次再试，免得广告回来）；正常处理完（含「没东西可删」）记 15 分钟（会话内短期缓存）
+        if (completed) memoLock.withLock { remember(url, lockTopVariant, ua, referer, r) }
         return r
     }
 
@@ -66,12 +75,15 @@ object AdFilter {
     private class Memo(val result: String, val removed: Int, val durationMs: Long, val at: Long)
     private val prepared = LinkedHashMap<String, Memo>()
     private val memoLock = kotlinx.coroutines.sync.Mutex()
-    private const val PREPARED_TTL_MS = 30 * 60_000L
-    private fun memoKey(url: String, lock: Boolean) = url + "|" + lock + "|" + DisplayCaps.preferHdr
+    // 0.4.27：30 分钟收窄到 15 分钟——CDN 地址签名过期更快，宁可偶尔重拉一遍也不播过期列表。
+    private const val PREPARED_TTL_MS = 15 * 60_000L
+    // 0.4.27：键加入 UA+Referer（同一 m3u8 地址不同头可能拿到不同正文，旧键会误命中）；只在内存里，不落盘。
+    private fun memoKey(url: String, lock: Boolean, ua: String, referer: String) =
+        url + "|" + lock + "|" + DisplayCaps.preferHdr + "|" + ua + "|" + referer
 
-    private fun remember(url: String, lock: Boolean, result: String) {
+    private fun remember(url: String, lock: Boolean, ua: String, referer: String, result: String) {
         if (prepared.size > 16) prepared.remove(prepared.keys.first())
-        prepared[memoKey(url, lock)] = Memo(result, lastRemoved, lastDurationMs, nowMs())
+        prepared[memoKey(url, lock, ua, referer)] = Memo(result, lastRemoved, lastDurationMs, nowMs())
     }
 
     private fun fileStillThere(u: String): Boolean = try {
@@ -309,6 +321,39 @@ object AdFilter {
     var lastRemoved: Int = 0
         private set
 
+    /** 0.4.27 主列表各档并行拉取上限：档数通常 3-5 档，3 并发把 «逐档等网络» 压成约一到两轮往返，又不像全开那样惊动慢源。 */
+    private const val VARIANT_FETCH_CONCURRENCY = 3
+
+    /**
+     * 0.4.27 起播优化：主列表每一档子列表【拉取+纯文本过滤】并行跑（[filterPlaylist] 不拉分片，这里贵的就是网络往返）。
+     * 返回与 [variants] 一一对齐的列表（失败/过滤不动的档为 null），顺序不随完成先后变；单档失败只让该档为 null，
+     * 与旧串行版「continue」语义相同。取消异常照常上抛（外层 6 秒超时要能掐断），其余异常吞下记 null。
+     */
+    internal suspend fun fetchFilterVariants(
+        variants: List<String>,
+        base: String,
+        ua: String,
+        referer: String,
+        fetch: suspend (url: String, ua: String, referer: String) -> Pair<String, String>? = fetcher,
+        dispatcher: CoroutineDispatcher = ioDispatcher
+    ): List<Filtered?> = coroutineScope {
+        val sem = Semaphore(VARIANT_FETCH_CONCURRENCY)
+        variants.map { v ->
+            async(dispatcher) {
+                try {
+                    sem.withPermit {
+                        val r = fetch(abs(base, v), ua, referer) ?: return@withPermit null
+                        filterPlaylist(r.first, r.second)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }.awaitAll()
+    }
+
     private suspend fun filterToFile(url: String, ua: String, referer: String, lockTopVariant: Boolean = false): String? {
         lastRemoved = 0
         lastDurationMs = 0L
@@ -337,10 +382,12 @@ object AdFilter {
         var pickedDuration = 0L
         var anyRemoved = false
         var pickedLocal: String? = null
-        for (v in variants) {
+        // 0.4.27：各档并行拉取+过滤（并发上限见 VARIANT_FETCH_CONCURRENCY），写文件/计数仍按原顺序串行走，
+        // 语义与旧串行版逐字一致：选中档计数、anyRemoved、拉不到的档跳过、全档齐了才重组本地主列表。
+        val filteredList = fetchFilterVariants(variants, base, ua, referer)
+        for ((v, f0) in variants.zip(filteredList)) {
+            val f = f0 ?: continue
             try {
-                val r = fetcher(abs(base, v), ua, referer) ?: continue
-                val f = filterPlaylist(r.first, r.second) ?: continue
                 val isPicked = picked != null && v == picked
                 if (isPicked) { pickedRemoved = f.removed; pickedDuration = playlistDurationMs(f.text) }
                 if (f.removed > 0) anyRemoved = true

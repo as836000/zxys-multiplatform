@@ -33,9 +33,11 @@ import com.linas.zxys.data.Episode
 import com.linas.zxys.data.FavoriteVod
 import com.linas.zxys.data.FetchError
 import com.linas.zxys.data.FetchException
+import com.linas.zxys.data.MediaPrefetch
 import com.linas.zxys.data.MediaUrls
 import com.linas.zxys.data.NeedsSniffingException
 import com.linas.zxys.data.PlayLine
+import com.linas.zxys.data.PrefetchRequest
 import com.linas.zxys.data.SearchFilter
 import com.linas.zxys.data.VodClient
 import com.linas.zxys.data.VodDetail
@@ -249,6 +251,35 @@ fun DetailScreen(route: Route.Detail) {
         val line = d.lines.firstOrNull { l -> l.episodes.any { it.name == wantEp } } ?: d.lines.firstOrNull() ?: return@LaunchedEffect
         val ep = SearchFilter.findSameEpisode(line.episodes, wantEp, -1) ?: line.episodes.firstOrNull() ?: return@LaunchedEffect
         play(d, line, ep, if (ep.name == wantEp) wantPos else 0L)
+    }
+
+    // 0.4.27 起播优化：详情刚加载完就预热最可能先播的那一集（断点集，没有就第一条线路第一集）——
+    // 引擎源复用上面的焦点预解析（preResolve，同一份 Deferred 不重打爬虫），解析到直链后顺手交给平台预取
+    // （去广告预处理 + 开头分片进缓存）；CMS 直链集本身就是媒体地址时直接预取原地址。用户点集走原路不受影响，
+    // 离开详情页 scope 取消即止，不留后台尾巴。自动续播进来（autoPlay）它自己就会解析起播，这里跳过避免重复。
+    LaunchedEffect(detail) {
+        val d = detail ?: return@LaunchedEffect
+        if (route.autoPlay) return@LaunchedEffect
+        val line = d.lines.firstOrNull { l -> l.episodes.any { it.name == wantEp } } ?: d.lines.firstOrNull() ?: return@LaunchedEffect
+        val ep = (if (wantEp.isNotBlank()) SearchFilter.findSameEpisode(line.episodes, wantEp, -1) else null)
+            ?: line.episodes.firstOrNull() ?: return@LaunchedEffect
+        if (src.isEngineKind) {
+            preResolve(line, ep)
+            val key = line.name + "|" + ep.url
+            scope.launch {
+                delay(500)
+                if (preKey != key) return@launch
+                val def = preDeferred ?: return@launch
+                val r = try { def.await() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+                if (preKey != key) return@launch
+                val (u, h) = r?.getOrNull() ?: return@launch
+                val ua = h.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: ""
+                val ref = h.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: ""
+                MediaPrefetch.prefetch(PrefetchRequest(url = u, headers = h, ua = ua, referer = ref, adFilter = app.adFilterOn))
+            }
+        } else if (ep.url.startsWith("http", true) && MediaUrls.isPlayableMediaUrl(ep.url)) {
+            MediaPrefetch.prefetch(PrefetchRequest(url = ep.url, adFilter = app.adFilterOn))
+        }
     }
 
     val primaryFocus = remember { FocusRequester() }
