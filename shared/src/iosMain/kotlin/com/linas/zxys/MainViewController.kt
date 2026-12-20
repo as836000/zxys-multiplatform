@@ -9,7 +9,6 @@ import com.linas.zxys.platform.IosPlayers
 import com.linas.zxys.platform.NativeVideoPlayerFactory
 import com.linas.zxys.platform.PlayerEngines
 import com.linas.zxys.platform.createIosEngine
-import platform.AVFoundation.AVAudioSession
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSNotificationCenter
 import platform.MediaPlayer.MPVolumeView
@@ -29,7 +28,9 @@ private var lifecycleHooked = false
 private var iosRootView: UIView? = null
 private var iosVolumeView: MPVolumeView? = null
 private var iosSavedBrightness: Double? = null
+private var iosLastVolume: Float = 0.5f
 
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 private fun iosEnsureVolumeView(): MPVolumeView? {
     iosVolumeView?.let { return it }
     val parent = iosRootView ?: return null
@@ -84,9 +85,13 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
         iosSavedBrightness?.let { UIScreen.mainScreen.brightness = it }
         iosSavedBrightness = null
     }
-    // 系统输出音量：读数优先取系统音量滑杆本身（写后立即同步），取不到退 AVAudioSession 输出音量
-    DeviceControls.getVolume = { iosVolumeSlider()?.value?.toFloat() ?: AVAudioSession.sharedInstance().outputVolume.toFloat() }
-    DeviceControls.setVolume = { v -> iosVolumeSlider()?.setValue(v.coerceIn(0f, 1f), false) }
+    // 系统输出音量：读数取系统音量滑杆本身（写后立即同步）；滑杆还没建出来时用上次写入的值兜底
+    DeviceControls.getVolume = { iosVolumeSlider()?.value?.toFloat() ?: iosLastVolume }
+    DeviceControls.setVolume = { v ->
+        val vv = v.coerceIn(0f, 1f)
+        iosLastVolume = vv
+        iosVolumeSlider()?.setValue(vv, false)
+    }
     if (!lifecycleHooked) {
         lifecycleHooked = true
         val nc = NSNotificationCenter.defaultCenter
