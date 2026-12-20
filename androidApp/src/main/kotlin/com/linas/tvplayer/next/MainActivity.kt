@@ -145,19 +145,70 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    /** 手机播放页手势：上下滑亮度（本窗口）/ 音量（媒体音量）；播放时常亮。 */
+    /**
+     * 手机播放页手势（0.4.27 修）：亮度优先写系统亮度（Settings.System，需要「修改系统设置」权限，
+     * 没给时才落本窗口亮度并发起一次申请）；音量走系统媒体音量。进播放页第一次改亮度前
+     * 保存系统亮度模式 + 数值与窗口亮度，离开播放页由 restoreBrightness 恢复，不把整机亮度永久改掉。
+     */
     private fun installDeviceControls() {
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        var savedMode: Int? = null
+        var savedBright: Int? = null
+        var savedWindow: Float? = null
+        var askedWriteSettings = false
+        fun sysBright(): Int? = try {
+            android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS)
+        } catch (_: Exception) { null }
+        fun sysMode(): Int? = try {
+            android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE)
+        } catch (_: Exception) { null }
+        fun canWriteBright() = try {
+            android.provider.Settings.System.canWrite(this@MainActivity)
+        } catch (_: Throwable) { false }
         DeviceControls.getBrightness = {
             val b = window.attributes.screenBrightness
-            if (b in 0f..1f) b else try {
-                android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f
-            } catch (_: Exception) { 0.5f }
+            if (b in 0f..1f) b else (sysBright()?.toFloat()?.div(255f)) ?: 0.5f
         }
         DeviceControls.setBrightness = { v ->
-            val lp = window.attributes
-            lp.screenBrightness = v.coerceIn(0.02f, 1f)
-            window.attributes = lp
+            val vv = v.coerceIn(0.02f, 1f)
+            if (savedMode == null && savedBright == null && savedWindow == null) {
+                savedMode = sysMode(); savedBright = sysBright(); savedWindow = window.attributes.screenBrightness
+            }
+            if (canWriteBright()) {
+                try {
+                    android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                    android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, (vv * 255f).toInt().coerceIn(1, 255))
+                } catch (_: Throwable) { }
+                // 系统亮度生效的前提是本窗口不压着覆盖值
+                val lp = window.attributes
+                if (lp.screenBrightness >= 0f) { lp.screenBrightness = -1f; window.attributes = lp }
+            } else {
+                val lp = window.attributes
+                lp.screenBrightness = vv
+                window.attributes = lp
+            }
+        }
+        DeviceControls.onBrightnessDragEnd = {
+            if (!askedWriteSettings && !canWriteBright()) {
+                askedWriteSettings = true
+                try {
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:$packageName")))
+                } catch (_: Throwable) { }
+            }
+        }
+        DeviceControls.restoreBrightness = {
+            if (savedMode != null || savedBright != null || savedWindow != null) {
+                if (canWriteBright()) {
+                    try {
+                        savedBright?.let { android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, it) }
+                        savedMode?.let { android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, it) }
+                    } catch (_: Throwable) { }
+                }
+                val lp = window.attributes
+                lp.screenBrightness = savedWindow ?: -1f
+                window.attributes = lp
+                savedMode = null; savedBright = null; savedWindow = null
+            }
         }
         DeviceControls.getVolume = {
             if (am == null) 0.5f else {
@@ -168,7 +219,8 @@ class MainActivity : ComponentActivity() {
         DeviceControls.setVolume = { v ->
             if (am != null) {
                 val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, (v.coerceIn(0f, 1f) * max).toInt(), 0)
+                val idx = ((v.coerceIn(0f, 1f) * max) + 0.5f).toInt().coerceIn(0, max)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0)
             }
         }
         DeviceControls.fullscreen = { on ->

@@ -116,6 +116,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
             if (previewEngine == null) ctl.dispose()
             DeviceControls.keepScreenOn?.invoke(false)
             DeviceControls.fullscreen?.invoke(false)
+            DeviceControls.restoreBrightness?.invoke()
         }
     }
     // 12.30：无操作自动收起（TV 8 秒 / 手机 4 秒）；面板开着不收
@@ -547,6 +548,7 @@ private fun GestureLayer(ctl: PlayerController, onTap: () -> Unit) {
                     },
                     onDragEnd = {
                         if (mode == Drag.Seek) ctl.seekTo(seekTarget)
+                        if (mode == Drag.Bright) DeviceControls.onBrightnessDragEnd?.invoke()
                         mode = Drag.None
                     },
                     onDragCancel = { mode = Drag.None },
@@ -563,8 +565,8 @@ private fun GestureLayer(ctl: PlayerController, onTap: () -> Unit) {
                             val span = minOf(180_000L, ctl.durationMs)
                             seekTarget = (seekTarget + (drag.x / size.width.coerceAtLeast(1) * span).toLong()).coerceIn(0L, ctl.durationMs)
                         }
-                        Drag.Bright -> { level = (level - drag.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f); DeviceControls.setBrightness?.invoke(level) }
-                        Drag.Volume -> { level = (level - drag.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f); DeviceControls.setVolume?.invoke(level) }
+                        Drag.Bright -> { level = (level - drag.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f); DeviceControls.setBrightness?.invoke(level); level = DeviceControls.getBrightness?.invoke() ?: level }
+                        Drag.Volume -> { level = (level - drag.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f); DeviceControls.setVolume?.invoke(level); level = DeviceControls.getVolume?.invoke() ?: level }
                         Drag.None -> {}
                     }
                 }

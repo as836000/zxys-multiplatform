@@ -9,15 +9,40 @@ import com.linas.zxys.platform.IosPlayers
 import com.linas.zxys.platform.NativeVideoPlayerFactory
 import com.linas.zxys.platform.PlayerEngines
 import com.linas.zxys.platform.createIosEngine
+import platform.AVFoundation.AVAudioSession
+import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSNotificationCenter
+import platform.MediaPlayer.MPVolumeView
 import platform.Foundation.NSOperationQueue
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIScreen
+import platform.UIKit.UISlider
+import platform.UIKit.UIView
 import platform.UIKit.UIViewController
 
 private var lifecycleHooked = false
+
+// 0.4.27 手势修复：iOS 系统音量靠 MPVolumeView 的系统滑杆写（公开做法），亮度仍走 UIScreen，
+// 但进播放页第一次改亮度前保存原值，离开播放页 restoreBrightness 恢复。
+private var iosRootView: UIView? = null
+private var iosVolumeView: MPVolumeView? = null
+private var iosSavedBrightness: Double? = null
+
+private fun iosEnsureVolumeView(): MPVolumeView? {
+    iosVolumeView?.let { return it }
+    val parent = iosRootView ?: return null
+    // 放到屏幕外但仍挂在视图层级里：滑杆要进层级后由系统创建，layoutIfNeeded 触发一次布局
+    val vv = MPVolumeView(CGRectMake(-1000.0, -1000.0, 16.0, 16.0))
+    parent.addSubview(vv)
+    vv.layoutIfNeeded()
+    iosVolumeView = vv
+    return vv
+}
+
+private fun iosVolumeSlider(): UISlider? =
+    iosEnsureVolumeView()?.subviews?.filterIsInstance<UISlider>()?.firstOrNull()
 
 /**
  * Swift 侧调用：`MainViewControllerKt.MainViewController(factory: MPVPlayerFactory())`。
@@ -51,7 +76,17 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
     com.linas.zxys.platform.LanSync.discover = { pairCode -> com.linas.zxys.platform.discoverSyncTvsIos(pairCode) }
     DeviceControls.keepScreenOn = { on -> UIApplication.sharedApplication.idleTimerDisabled = on }
     DeviceControls.getBrightness = { UIScreen.mainScreen.brightness.toFloat() }
-    DeviceControls.setBrightness = { v -> UIScreen.mainScreen.brightness = v.coerceIn(0f, 1f).toDouble() }
+    DeviceControls.setBrightness = { v ->
+        if (iosSavedBrightness == null) iosSavedBrightness = UIScreen.mainScreen.brightness
+        UIScreen.mainScreen.brightness = v.coerceIn(0f, 1f).toDouble()
+    }
+    DeviceControls.restoreBrightness = {
+        iosSavedBrightness?.let { UIScreen.mainScreen.brightness = it }
+        iosSavedBrightness = null
+    }
+    // 系统输出音量：读数优先取系统音量滑杆本身（写后立即同步），取不到退 AVAudioSession 输出音量
+    DeviceControls.getVolume = { iosVolumeSlider()?.value?.toFloat() ?: AVAudioSession.sharedInstance().outputVolume.toFloat() }
+    DeviceControls.setVolume = { v -> iosVolumeSlider()?.setValue(v.coerceIn(0f, 1f), false) }
     if (!lifecycleHooked) {
         lifecycleHooked = true
         val nc = NSNotificationCenter.defaultCenter
@@ -61,7 +96,9 @@ fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
     }
     // 0.4.4：键盘弹出时不再整页上推（默认 FocusableAboveKeyboard 只保证输入框露出，下面的「确定」仍被键盘盖住），
     // 改由界面自己 imePadding（导入等底部抽屉整体垫在键盘上方）
-    return ComposeUIViewController(configure = { onFocusBehavior = androidx.compose.ui.uikit.OnFocusBehavior.DoNothing }) { App(isTv = false) }
+    val vc = ComposeUIViewController(configure = { onFocusBehavior = androidx.compose.ui.uikit.OnFocusBehavior.DoNothing }) { App(isTv = false) }
+    iosRootView = vc.view
+    return vc
 }
 
 /** 4期：Swift onOpenURL 调（zxys://connect?h=IP&p=9958&a=5555，电视「扫码连接」的二维码）。 */

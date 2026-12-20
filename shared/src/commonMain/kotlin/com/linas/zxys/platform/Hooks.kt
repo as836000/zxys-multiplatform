@@ -42,6 +42,10 @@ object DeviceControls {
     var setBrightness: ((Float) -> Unit)? = null
     var getVolume: (() -> Float)? = null
     var setVolume: ((Float) -> Unit)? = null
+    /** 离开播放页时恢复进播放页前保存的系统亮度（0.4.27 手势修复；没保存过为空操作）。 */
+    var restoreBrightness: (() -> Unit)? = null
+    /** 一次亮度手势拖动结束（安卓没拿到系统亮度权限时跳系统设置申请，由平台端自己节制只问一次）。 */
+    var onBrightnessDragEnd: (() -> Unit)? = null
     var keepScreenOn: ((Boolean) -> Unit)? = null
     /** 播放页全屏：手机横屏 + 隐藏系统栏；退出播放页恢复。 */
     var fullscreen: ((Boolean) -> Unit)? = null
