@@ -58,11 +58,13 @@ object ZxysAndroid {
         JarEngine.init(app)
         // 2b：直播用 LIVE 档 VLC；扫码推送导入的局域网小服务。
         com.linas.zxys.platform.PlayerEngines.factory = { live -> VlcPlayerEngine(if (live) VlcProfile.LIVE else VlcProfile.VOD) }
-        // 0.4.9：默认内核 = 系统原生 ExoPlayer（Media3）；libVLC 留作备用（出错 / 超时自动换，播放页可手动切）
+        // 内核顺序 0.4.28 起：默认先播备用 libVLC，系统原生 ExoPlayer 退兜底（播不了自动换，播放页可手动切）；见下方 defaultKernel
         com.linas.zxys.platform.NativePlayers.nativeName = "ExoPlayer"
         com.linas.zxys.platform.NativePlayers.backupName = "libVLC"
-        // 0.4.15：安卓 6.0 以下没选过内核时默认 libVLC（fix16 只用 libVLC，老盒子上它是验证过的）
-        if (android.os.Build.VERSION.SDK_INT < 23) com.linas.zxys.platform.NativePlayers.defaultKernel = com.linas.zxys.platform.PlayerKernel.Backup
+        // 0.4.28：全版本（手机 + 电视共用这条路径）没选过内核时默认备用 libVLC 先播。0.4.15 起安卓 6.0 以下本就默认备用，口径统一到全版本。
+        // 已在设置里选过内核的老用户以存档为准（AppModel 优先读存档、空了才读 defaultKernel），这里不覆盖显式选择；
+        // Media3Probe 判不可用时下面 disable() 置空工厂、只用备用，结果不变。
+        com.linas.zxys.platform.NativePlayers.defaultKernel = com.linas.zxys.platform.PlayerKernel.Backup
         // 0.4.15：天猫魔盒 YunOS 系统框架带旧 Guava 盖住 APK 里的 → Media3 一建播放器就 NoSuchMethodError 闪退。
         // 启动时探一次：用不了就不注册系统原生内核（只用 libVLC），预载/段落缓存（Media3 SimpleCache）也不接。
         val exoProblem = Media3Probe.problem()

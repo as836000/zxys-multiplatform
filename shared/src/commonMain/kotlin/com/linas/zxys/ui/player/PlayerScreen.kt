@@ -281,7 +281,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
                     }
                     Panel.Speed -> ListPanel("倍速", "", RATES.map { formatSpeed(it) }, RATES.indexOf(ctl.speed), tv) { i -> ctl.changeSpeed(RATES[i]); closePanel() }
                     Panel.Scale -> ListPanel("画面", "", VideoScale.entries.map { it.label }, ctl.scale.ordinal, tv) { i -> ctl.changeScale(VideoScale.entries[i]); closePanel() }
-                    Panel.Kernel -> ListPanel("播放内核", "系统原生播不了会自动换备用；默认内核在「设置」里改", com.linas.zxys.platform.PlayerKernel.entries.map { it.label }, ctl.kernel.ordinal, tv) { i ->
+                    Panel.Kernel -> ListPanel("播放内核", "首选内核播不了会自动换另一个；默认内核在「设置」里改", com.linas.zxys.platform.PlayerKernel.entries.map { it.label }, ctl.kernel.ordinal, tv) { i ->
                         ctl.changeKernel(com.linas.zxys.platform.PlayerKernel.entries[i]); closePanel()
                     }
                     Panel.Subtitles -> SubtitlePanel(ctl, tv) { closePanel() }

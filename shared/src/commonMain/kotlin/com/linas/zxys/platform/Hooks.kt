@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.4.27"
-    const val VERSION_CODE = 40
+    const val VERSION_NAME = "0.4.28"
+    const val VERSION_CODE = 41
 }
 
 /**
@@ -29,7 +29,7 @@ object PlayerEngines {
     var factory: ((live: Boolean) -> PlayerEngine)? = null
     /** 备用内核（原来的 VLC / MPV）。 */
     fun createBackup(live: Boolean): PlayerEngine = factory?.invoke(live) ?: createPlayerEngine()
-    /** 0.4.9：平台有系统原生播放器就给双内核（默认系统原生，出错 / 超时自动换备用）；没有就是备用。 */
+    /** 平台有系统原生播放器就给双内核（先播哪个由 NativePlayers.preferred 定，首选播不了自动换另一个）；没有就是备用。 */
     fun create(live: Boolean): PlayerEngine {
         val nf = NativePlayers.factory ?: return createBackup(live)
         return SwitchingPlayerEngine(live, nf, { createBackup(it) }, NativePlayers.preferred)

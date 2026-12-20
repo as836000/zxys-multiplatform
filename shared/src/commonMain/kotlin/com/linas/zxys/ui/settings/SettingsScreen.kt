@@ -87,12 +87,12 @@ fun SettingsScreen(standalone: Boolean) {
         Group("多端同步") {
             SyncSettings()
         }
-        // 0.4.9：播放内核（用户要求加回这一项）：系统原生默认，播不了自动换备用
+        // 播放内核：默认先播哪个由平台定（Windows / 安卓 0.4.28 起默认备用，Mac / iOS 默认系统原生；用户选过以存档为准），播不了自动换另一个
         Group("播放") {
             if (com.linas.zxys.platform.NativePlayers.factory != null) {
                 SettingRow(
                     "播放内核",
-                    "系统原生（${com.linas.zxys.platform.nativePlayerName()}）更省电更流畅；播不了会自动换备用（${com.linas.zxys.platform.backupPlayerName()}）",
+                    "默认先播「${app.playerKernel.label}」；播不了会自动换另一个内核（系统原生 ${com.linas.zxys.platform.nativePlayerName()} / 备用 ${com.linas.zxys.platform.backupPlayerName()}）",
                     app.playerKernel.label,
                 ) {
                     val next = if (app.playerKernel == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.PlayerKernel.Backup else com.linas.zxys.platform.PlayerKernel.Native

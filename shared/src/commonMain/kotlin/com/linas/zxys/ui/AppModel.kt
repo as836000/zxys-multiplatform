@@ -94,7 +94,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
 
     /** 0.4.9：默认播放内核（系统原生 / 备用）。 */
     var playerKernel by mutableStateOf(prefsObj().optString("kernel", "").let { k ->
-        // 0.4.15：没选过 = 平台默认（安卓 6.0 以下 libVLC，同 fix16）；系统原生用不了时 PlayerEngines 本来就只给备用
+        // 没选过 = 平台默认（0.4.15 起安卓 6.0 以下 libVLC，0.4.28 起安卓全版本 + Windows 默认备用）；选过以存档为准，不静默覆盖；系统原生用不了时 PlayerEngines 本来就只给备用
         if (k.isBlank()) com.linas.zxys.platform.NativePlayers.defaultKernel
         else com.linas.zxys.platform.PlayerKernel.of(k)
     })

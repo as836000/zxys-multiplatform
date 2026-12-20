@@ -14,7 +14,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-/** 0.4.9：播放内核。系统原生（安卓 ExoPlayer / iOS·Mac AVPlayer / Windows Media Foundation）是默认，备用 = 原来的 VLC / MPV。 */
+/** 播放内核。系统原生（安卓 ExoPlayer / iOS·Mac AVPlayer / Windows Media Foundation）与备用（VLC / MPV）双向兜底；
+ * 默认先播哪个由平台定（[NativePlayers.defaultKernel]）：0.4.28 起 Windows 与安卓默认备用先播，Mac / iOS 仍默认系统原生。 */
 enum class PlayerKernel(val id: String, val label: String) {
     Native("native", "系统原生"), Backup("backup", "备用");
 
@@ -42,7 +43,7 @@ object NativePlayers {
     }
     /** 设置里选的默认内核（AppModel 启动时读 ui_prefs.json 写进来）。 */
     var preferred: PlayerKernel = PlayerKernel.Native
-    /** 0.4.15：用户没在设置里选过时的默认内核（安卓 6.0 以下 = 备用 libVLC，同 fix16 只用 libVLC）。 */
+    /** 用户没在设置里选过时的默认内核（平台 init 定：0.4.15 安卓 6.0 以下备用；0.4.28 起安卓全版本 + Windows 桌面默认备用）。 */
     var defaultKernel: PlayerKernel = PlayerKernel.Native
     /** 0.4.15：本机系统原生内核用不了的原因（null = 能用；非 null 时 [factory] 也已置空，界面只用备用并明说）。 */
     var unavailableReason: String? = null
@@ -52,7 +53,7 @@ object NativePlayers {
         factory = null
         preferred = PlayerKernel.Backup
     }
-    /** 系统播放器多久还没出画面就换备用（点播 / 直播）。直播比播放页 5 秒换线早一点。 */
+    /** 默认内核多久还没出画面就自动换另一个内核（点播 / 直播）。直播比播放页 5 秒换线早一点。 */
     var vodTimeoutMs = 10_000L
     var liveTimeoutMs = 4_500L
     var nativeName = "系统播放器"
@@ -60,8 +61,10 @@ object NativePlayers {
 }
 
 /**
- * 0.4.9：双内核播放器。对播放页它就是一个 [PlayerEngine]；里面先用系统原生，出错 / 超时没画面就自动换备用内核从同一进度重播
- * （发 [PlayerEvent.KernelSwitched]，播放页提示一句并重置换线计时）。本播放页里换过一次就一直用备用（同一片源格式通常一样）。
+ * 双内核播放器。对播放页它就是一个 [PlayerEngine]；先播哪个由平台默认（[initial]：Windows / 安卓 0.4.28 起备用先播，
+ * Mac / iOS 系统原生先播），首选内核出错 / 超时没画面就自动换另一个从同一进度重播（发 [PlayerEvent.KernelSwitched]，
+ * 播放页提示一句并重置换线计时）。每轮起播只自动翻一次（防乒乓）；翻过之后该路失败也停在本内核，
+ * 由引擎自己的看门狗 / 播放页兜底链处理。本播放页里某内核失败过会被记住（nativeFailed / backupFailed），下集直接用另一个。
  * 播放页「内核」也能手动切。画面：[current] 变了 PlayerSurface 会换成新内核的画面。
  */
 class SwitchingPlayerEngine(
@@ -88,6 +91,10 @@ class SwitchingPlayerEngine(
     private var watchJob: Job? = null
     /** 本播放页里系统原生失败过（之后都用备用）。 */
     private var nativeFailed = false
+    /** 0.4.28：本播放页里备用失败过（之后新一集直接先用系统原生，不再白等备用）。 */
+    private var backupFailed = false
+    /** 0.4.28：本轮起播自动翻转过一次没有（防双内核乒乓）。新一轮 play / 手动切内核时重置。 */
+    private var autoFlipped = false
     private var released = false
     private var scaleNow = VideoScale.Fit
     private var speedNow = 1f
@@ -114,24 +121,38 @@ class SwitchingPlayerEngine(
             launch {
                 e.events.collect { ev ->
                     if (e !== inner) return@collect
-                    if (_kernel.value == PlayerKernel.Native && (ev is PlayerEvent.Error || (ev is PlayerEvent.Ended && !e.hasStarted))) {
+                    // 0.4.28：双向自动回落一次——首选内核（原生或备用）播不了（报错 / 没出画面就 Ended）就换另一个；
+                    // 已经自动翻过一次的本轮不再翻（防乒乓），事件照常透传给播放页兜底链。
+                    if (!autoFlipped && (ev is PlayerEvent.Error || (ev is PlayerEvent.Ended && !startedOf(e)))) {
                         val why = (ev as? PlayerEvent.Error)?.detail ?: "没出画面就结束了"
-                        fallback("系统播放器播不了（$why）")
+                        autoFallback(why)
                         return@collect
                     }
-                    if (ev is PlayerEvent.Playing) watchJob?.cancel()
+                    // 0.4.28：Playing 只是“开始播了”不等于出了画面（VLC 可能先播声后出帧），真出了帧才取消起播守护。
+                    if (ev is PlayerEvent.Playing && startedOf(e)) watchJob?.cancel()
                     _events.tryEmit(ev)
                 }
             }
         }
     }
 
-    /** 系统原生 → 备用，从当前进度（没出画面就从起播进度）重播。 */
-    private fun fallback(reason: String) {
-        if (released || _kernel.value != PlayerKernel.Native) return
-        nativeFailed = true
-        switchTo(PlayerKernel.Backup, reason, auto = true)
+    /** 首选内核 → 另一个内核，从当前进度（没出画面就从起播进度）重播。0.4.28：双向，每轮只自动翻一次。 */
+    private fun autoFallback(why: String) {
+        if (released || autoFlipped) return
+        val from = _kernel.value
+        val to = if (from == PlayerKernel.Native) PlayerKernel.Backup else PlayerKernel.Native
+        // 目标内核本页已经失败过（已记为 failed）就不再翻回去硬试（等用户手动切）；双双失败时停在本内核由兜底链处理。
+        if (to == PlayerKernel.Native && nativeFailed) return
+        if (to == PlayerKernel.Backup && backupFailed) return
+        autoFlipped = true
+        val reason = if (from == PlayerKernel.Native) "系统播放器播不了（$why）" else "备用播放器播不了（$why）"
+        if (from == PlayerKernel.Native) nativeFailed = true else backupFailed = true
+        switchTo(to, reason, auto = true)
     }
+
+    /** 引擎真起播信号（见 [startedSignal]）。 */
+    private fun startedOf(e: PlayerEngine): Boolean =
+        startedSignal((e as? WatchdogTarget)?.displayedFrames() ?: -1, e.hasStarted)
 
     private fun switchTo(k: PlayerKernel, reason: String, auto: Boolean) {
         watchJob?.cancel()
@@ -149,18 +170,23 @@ class SwitchingPlayerEngine(
         pipe()
         _events.tryEmit(PlayerEvent.KernelSwitched(k.label, reason, auto))
         lastRequest?.let { r -> e.play(r.copy(startMs = pos, speed = speedNow, newEpisode = false)) }
+        // 0.4.28：手动切内核后起播守护重新生效（自动翻转后 autoFlipped=true，armWatch 直接返回防乒乓）。
+        lastRequest?.let { r -> if (!r.audioOnly) armWatch(r) }
     }
 
     /** 播放页「内核」手动切换（会记住为本页内核；默认值在设置里改）。 */
     fun selectKernel(k: PlayerKernel) {
         if (k == _kernel.value || released) return
         if (k == PlayerKernel.Native) nativeFailed = false
+        if (k == PlayerKernel.Backup) backupFailed = false
+        autoFlipped = false
         switchTo(k, "手动切换", auto = false)
     }
 
     private fun armWatch(r: PlayRequest) {
         watchJob?.cancel()
-        if (_kernel.value != PlayerKernel.Native) return
+        // 0.4.28：守的是“默认先播的那个内核”；已经自动翻过去的本轮不再守护（防乒乓），手动切回后 autoFlipped 重置、守护恢复。
+        if (autoFlipped) return
         val e = inner
         val timeout = if (live || !r.vod) NativePlayers.liveTimeoutMs else NativePlayers.vodTimeoutMs
         watchJob = scope.launch {
@@ -171,12 +197,12 @@ class SwitchingPlayerEngine(
             var t0 = armed
             while (nowMs() - t0 < timeout) {
                 delay(250)
-                if (e !== inner || e.hasStarted) return@launch
+                if (e !== inner || startedOf(e)) return@launch
                 // 用户暂停中：不计时
                 if (e.userPaused) return@launch
                 if (e.playCalledWallMs == p0 && nowMs() - armed < 15_000) t0 = nowMs()
             }
-            if (e === inner && !e.hasStarted) fallback("${timeout / 1000} 秒没出画面")
+            if (e === inner && !startedOf(e)) autoFallback("${timeout / 1000} 秒没出画面")
         }
     }
 
@@ -225,6 +251,25 @@ class SwitchingPlayerEngine(
         fontScaleNow = request.subtitleFontScale
         subtitleOffsetNow = request.subtitleOffsetMs.coerceIn(-3000L, 3000L)
         externalSubsNow = request.externalSubtitles
+        // 新一轮起播：自动翻转额度重置（本页失败粘性 nativeFailed / backupFailed 保留，下面的短路直达另一内核）。
+        autoFlipped = false
+        // 0.4.28：本页备用失败过且这条地址系统原生能认 → 新一集直接先用系统原生（不白等备用超时）。
+        if (_kernel.value == PlayerKernel.Backup && backupFailed && NativePlayers.canPlay(request.url)) {
+            watchJob?.cancel()
+            autoFlipped = true // 直达本身就是本轮的翻转：不再自动翻回去，失败时提示已在自动翻转那次发过
+            val old = inner
+            runCatching { old.stop() }; runCatching { old.release() }
+            _kernel.value = PlayerKernel.Native
+            val e = make(PlayerKernel.Native)
+            e.switching = switchingFlag
+            runCatching { e.setVideoScale(scaleNow) }
+            runCatching { e.setSubtitleFontScale(fontScaleNow) }
+            runCatching { e.setSubtitleOffsetMs(subtitleOffsetNow) }
+            _current.value = e
+            pipe()
+            e.play(request)
+            return
+        }
         // 本页系统原生失败过 / 地址系统播放器不认 → 直接备用（不白等超时）
         if (_kernel.value == PlayerKernel.Native && (nativeFailed || !NativePlayers.canPlay(request.url))) {
             watchJob?.cancel()
@@ -238,6 +283,7 @@ class SwitchingPlayerEngine(
             runCatching { e.setSubtitleOffsetMs(subtitleOffsetNow) }
             _current.value = e
             pipe()
+            autoFlipped = true // 直达本身就是本轮的翻转（见备用直达处注释）
             if (!nativeFailed) _events.tryEmit(PlayerEvent.KernelSwitched(PlayerKernel.Backup.label, "系统播放器不支持这种地址", true))
             e.play(request)
             return
@@ -262,6 +308,13 @@ class SwitchingPlayerEngine(
         scope.cancel()
     }
 }
+
+/**
+ * 0.4.28：真起播信号判断——帧计数可信（>=0）时以真帧为准：VLC 的 Playing 在首帧前就到，
+ * 只看 hasStarted 会把“已播声未出画”误判成起播成功。帧计数读不到（-1，如 AVPlayer）才退回 hasStarted。
+ */
+internal fun startedSignal(displayedFrames: Int, hasStarted: Boolean): Boolean =
+    if (displayedFrames >= 0) displayedFrames > 0 else hasStarted
 
 /** 设置页显示用的内核名（平台注入时一起写）。 */
 fun nativePlayerName(): String = NativePlayers.nativeName

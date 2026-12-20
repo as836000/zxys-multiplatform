@@ -152,7 +152,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
             val ref = request.referer.ifBlank { headerValue(request.headers, "Referer") }
             val prepAt = System.currentTimeMillis()
             val playUrl = try {
-                prepareUrl(request.url, request.headers, ua, ref, vod && request.adFilter)
+                prepareUrl(request.url, request.headers, ua, ref, vod && request.adFilter, vod)
             } catch (_: Throwable) {
                 request.url
             }
@@ -164,13 +164,16 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         }
     }
 
-    /** 去广告 / 本地代理（VLC 塞不进去的请求头）。 */
-    private suspend fun prepareUrl(url: String, headers: Map<String, String>, ua: String, ref: String, adFilter: Boolean): String {
+    /** 去广告 / 本地代理（VLC 塞不进去的请求头）。
+     * 0.4.28 暂停缓存：点播 HLS 即便没有额外请求头也走本机代理并带 c=1，吃 SegmentCache 那套段落磁盘缓存 + 预取水位
+     * （aheadSeconds 240 秒；暂停时 VLC 不再要新分片，预取线程仍按水位往后补，恢复直接接上）。直播、非 HLS 文件局限在此不走。 */
+    private suspend fun prepareUrl(url: String, headers: Map<String, String>, ua: String, ref: String, adFilter: Boolean, vod: Boolean = false): String {
         if (!url.startsWith("http", true)) return url
         val extra = HeaderProxy.extraHeaders(headers)
-        if (extra.isNotEmpty()) {
+        val cacheVod = vod && url.substringBefore('?').lowercase().contains(".m3u8")
+        if (extra.isNotEmpty() || cacheVod) {
             HeaderProxy.ensureInstalled()
-            HeaderProxy.wrap(url, headers, ua, ref, adFilter)?.let { return it }
+            HeaderProxy.wrap(url, headers, ua, ref, adFilter, cacheVod)?.let { return it }
         }
         return if (adFilter) AdFilter.prepare(url, ua, ref) else url
     }
@@ -553,6 +556,8 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
                         freezeBasePos = pos
                         freezeLastFrameAtMs = now
                         try { p.controls().setTime(pos + FREEZE_SEEK_STEP_MS) } catch (_: Throwable) { }
+                        // 0.4.28 协调：冻帧守护刚处理过，VodWatchdog 的计时基线重置，避免老看门狗按旧基线紧接着重复动作（双重触发窗口）。
+                        watchdog.markStart()
                         _events.tryEmit(PlayerEvent.Guard("FROZEN_SEEK_FLUSH", "画面冻结，已小跳恢复"))
                     }
                     VlcjFreezeAction.REOPEN -> {
@@ -567,6 +572,7 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
                             freezeLevel = 0
                             freezeExhausted = true
                         }
+                        watchdog.markStart() // 0.4.28：同上，基线重置交给重开后的新一轮判定
                     }
                     VlcjFreezeAction.ESCALATE -> {
                         if (hwMode == VlcjHwMode.HW && claimHwFallback()) {
@@ -575,11 +581,13 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
                             freezeLevel = 0
                             freezeActionFrames = fc
                             fallbackToSoftAfterClaim("硬解暂停恢复后画面冻结（进度走、帧停）", poison = true)
+                            watchdog.markStart() // 0.4.28：退软解重开后基线重置（同上）
                         } else {
                             jvmLog("VLC", "0.4.27 冻帧守护：梯子走完画面仍冻（pos=$pos frames=$fc 模式=$hwMode），停手交给原有卡死处理")
                             CrashLog.trail("VLC 冻帧守护 EXHAUSTED pos=$pos frames=$fc mode=$hwMode")
                             freezeLevel = 0
                             freezeExhausted = true
+                            watchdog.markStart() // 0.4.28：梯子走完把场子让给 VodWatchdog 时基线重置，不按旧基线立刻重复动作
                             _events.tryEmit(PlayerEvent.Guard("FROZEN_GIVE_UP", "画面冻结恢复无效"))
                         }
                     }

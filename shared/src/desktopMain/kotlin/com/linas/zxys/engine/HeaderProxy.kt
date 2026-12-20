@@ -46,10 +46,11 @@ object HeaderProxy {
         val i = it.indexOf('\t'); if (i <= 0) null else it.substring(0, i) to it.substring(i + 1)
     }.toMap()
 
-    /** 代理地址；代理起不来返回 null（调用方原样播）。 */
-    fun wrap(url: String, headers: Map<String, String>, ua: String, ref: String, adFilter: Boolean): String? {
+    /** 代理地址；代理起不来返回 null（调用方原样播）。
+     * 0.4.28：[cache]=点播会话（c=1，分片进段落磁盘缓存 / 预取水位，暂停时预取继续补）；只有点播 HLS 传 true，直播/普通文件保持 false。 */
+    fun wrap(url: String, headers: Map<String, String>, ua: String, ref: String, adFilter: Boolean, cache: Boolean = false): String? {
         val base = LocalProxyServer.address().ifBlank { return null }
-        return proxied(base, url, packHeaders(headers, ua, ref), adFilter)
+        return proxied(base, url, packHeaders(headers, ua, ref), adFilter, cache)
     }
 
     /**
