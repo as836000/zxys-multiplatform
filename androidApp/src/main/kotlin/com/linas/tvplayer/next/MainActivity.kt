@@ -162,9 +162,13 @@ class MainActivity : ComponentActivity() {
         fun sysMode(): Int? = try {
             android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE)
         } catch (_: Exception) { null }
-        fun canWriteBright() = try {
-            android.provider.Settings.System.canWrite(this@MainActivity)
-        } catch (_: Throwable) { false }
+        fun canWriteBright(): Boolean {
+            // canWrite 是 API 23+；API 21/22 上没有修改系统设置这一页，直接按没权限走窗口亮度
+            if (android.os.Build.VERSION.SDK_INT < 23) return false
+            return try {
+                android.provider.Settings.System.canWrite(this@MainActivity)
+            } catch (_: Throwable) { false }
+        }
         DeviceControls.getBrightness = {
             val b = window.attributes.screenBrightness
             if (b in 0f..1f) b else (sysBright()?.toFloat()?.div(255f)) ?: 0.5f
