@@ -82,6 +82,18 @@ object TvToolbox {
      *  本机真机未验，包名对不上的电视会如实显示「没读到」，不乱冻别的包。 */
     const val OTA_UPDATE_PACKAGE = "com.yunos.osupdate"
 
+    /** 0.4.29：电视桌面自定义壁纸目录（桌面端按同样两个路径扫描选用，一字不差）。图片只进 static，mp4 只进 dynamic。 */
+    const val WALLPAPER_STATIC_DIR = "/sdcard/ZXYS/wallpapers/static"
+    const val WALLPAPER_DYNAMIC_DIR = "/sdcard/ZXYS/wallpapers/dynamic"
+
+    enum class WallpaperKind { STATIC_IMAGE, DYNAMIC_VIDEO }
+
+    /** 壁纸上传路由结论：Ok 带完整目标路径；Reject 带说清原因（类型不符/伪装/不支持，绝不放进错目录）。 */
+    sealed interface WallpaperRoute {
+        data class Ok(val kind: WallpaperKind, val dir: String, val fileName: String, val remotePath: String) : WallpaperRoute
+        data class Reject(val reason: String) : WallpaperRoute
+    }
+
     /** 桌面：某台电视装桌面之前记下的原默认桌面组件（设备 key → 组件），用于「恢复原桌面」。 */
     fun homeOriginal(deviceKey: String): String? =
         prefs().homeOriginal[deviceKey]?.takeIf { AdbText.isSafeComponent(it) }
@@ -454,6 +466,147 @@ object TvToolbox {
             lastProgressCalls = cbs
         }
     }
+
+    /** 0.4.29：壁纸文件名防穿越——只取基名，非 [A-Za-z0-9._-] 的字符换下划线；结果为空、"."、".." 时拒绝（null）。 */
+    fun safeWallpaperFileName(name: String): String? {
+        val base = name.replace('\\', '/').substringAfterLast('/').trim()
+        if (base.isBlank() || base == "." || base == "..") return null
+        val safe = base.map { ch ->
+            if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '_' || ch == '-') ch else '_'
+        }.joinToString("")
+        return safe.takeIf { it.isNotBlank() && it != "." && it != ".." }
+    }
+
+    /** 文件头魔数认类型：JPEG/PNG/WEBP/GIF/MP4，认不出返回 null。 */
+    private fun wallpaperHeadKind(head: ByteArray): String? {
+        fun b(i: Int) = if (i < head.size) head[i].toInt() and 0xFF else -1
+        fun txt(at: Int, text: String): Boolean {
+            if (at + text.length > head.size) return false
+            return text.indices.all { head[at + it] == text[it].code.toByte() }
+        }
+        return when {
+            head.size >= 3 && b(0) == 0xFF && b(1) == 0xD8 && b(2) == 0xFF -> "JPEG"
+            head.size >= 8 && b(0) == 0x89 && b(1) == 0x50 && b(2) == 0x4E && b(3) == 0x47 && b(4) == 0x0D && b(5) == 0x0A && b(6) == 0x1A && b(7) == 0x0A -> "PNG"
+            head.size >= 12 && txt(0, "RIFF") && txt(8, "WEBP") -> "WEBP"
+            head.size >= 4 && txt(0, "GIF8") -> "GIF"
+            head.size >= 8 && txt(4, "ftyp") -> "MP4"
+            else -> null
+        }
+    }
+
+    private fun wallpaperExtKind(name: String): String? {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "jpg", "jpeg" -> "JPEG"
+            "png" -> "PNG"
+            "webp" -> "WEBP"
+            "gif" -> "GIF"
+            "mp4" -> "MP4"
+            else -> null
+        }
+    }
+
+    /**
+     * 0.4.29：壁纸分类路由——扩展名和文件头魔数双路校验，两路必须一致才放行：
+     * 图片（jpg/jpeg/png/webp/gif）只进 static，mp4 只进 dynamic；类型不符、伪装扩展名、其它类型一律拒绝并说清。
+     */
+    fun wallpaperRoute(name: String, head: ByteArray): WallpaperRoute {
+        val safe = safeWallpaperFileName(name)
+            ?: return WallpaperRoute.Reject("文件名不对（为空或只有目录），拒绝上传：$name")
+        val extKind = wallpaperExtKind(safe)
+            ?: return WallpaperRoute.Reject("不支持这个文件类型，只支持图片（jpg/png/webp/gif）和动态壁纸 mp4：$safe")
+        val headKind = wallpaperHeadKind(head)
+            ?: return WallpaperRoute.Reject("读不到有效文件头（文件为空或损坏），无法确认类型，拒绝上传：$safe")
+        if (extKind != headKind) return WallpaperRoute.Reject(
+            "文件类型对不上：扩展名像是 $extKind，实际内容像是 $headKind，已拒绝，不会放进错误的壁纸目录：$safe"
+        )
+        val isMp4 = headKind == "MP4"
+        val dir = if (isMp4) WALLPAPER_DYNAMIC_DIR else WALLPAPER_STATIC_DIR
+        return WallpaperRoute.Ok(
+            if (isMp4) WallpaperKind.DYNAMIC_VIDEO else WallpaperKind.STATIC_IMAGE,
+            dir, safe, "$dir/$safe",
+        )
+    }
+
+    /** 读文件头 16 字节后走 [wallpaperRoute]（IO 线程）。 */
+    suspend fun wallpaperRouteFor(file: ApkSource): WallpaperRoute = withContext(ioDispatcher) {
+        if (file.size <= 0L) return@withContext WallpaperRoute.Reject("文件大小是 0，拒绝上传：${file.name}")
+        val head = ByteArray(16)
+        var got = 0
+        file.open().buffer().use { src ->
+            while (got < head.size) {
+                val r = src.read(head, got, head.size - got)
+                if (r < 0) break
+                got += r
+            }
+        }
+        wallpaperRoute(file.name, if (got == head.size) head else head.copyOf(got))
+    }
+
+    /** 解析电视回读的大小：stat 的纯数字行优先，其次 ls -l 的大小列，再次 wc -c 的首列。 */
+    fun parseWallpaperRemoteSize(raw: String): Long? {
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotBlank() }
+        lines.firstOrNull { it.matches(Regex("^\\d+$")) }?.toLongOrNull()?.let { return it }
+        for (line in lines) {
+            val t = line.split(Regex("\\s+"))
+            if (t.size >= 5) t[4].toLongOrNull()?.let { return it }
+        }
+        for (line in lines) {
+            val t = line.split(Regex("\\s+"))
+            if (t.size == 2) t[0].toLongOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * 0.4.29：把壁纸推到电视桌面壁纸目录——先双路校验定目录，mkdir -p 建目录，sync 推文件（老盒子并行分段），
+     * 推完在电视上 ls/stat 回读大小核对，对得上才算成功。返回串带完整目标路径和电视回读原话；任何一步失败抛 AdbException，不假装成功。
+     */
+    suspend fun pushWallpaper(conn: AdbConnection, file: ApkSource, onProgress: (Progress) -> Unit = {}): String =
+        withContext(ioDispatcher) {
+            val route = when (val r = wallpaperRouteFor(file)) {
+                is WallpaperRoute.Reject -> throw AdbException(r.reason)
+                is WallpaperRoute.Ok -> r
+            }
+            val mkdirRaw = conn.shell("mkdir -p '${route.dir}'; echo ZXYS_MK=\$?", 60_000)
+            if (!mkdirRaw.contains("ZXYS_MK=0")) throw AdbException(
+                "在电视上建壁纸目录失败，什么都没传。\n目标目录：${route.dir}\n电视原话：${mkdirRaw.ifBlank { "（电视没有回话）" }}"
+            )
+            val opened = mutableListOf<okio.BufferedSource>()
+            fun readerAt(offset: Long): suspend (ByteArray) -> Int {
+                val src = file.open().buffer().also { opened += it }
+                if (offset > 0) src.skip(offset)
+                return { buf ->
+                    var got = 0
+                    while (got < buf.size) {
+                        val r = src.read(buf, got, buf.size - got)
+                        if (r < 0) break
+                        got += r
+                    }
+                    if (got == 0) -1 else got
+                }
+            }
+            try {
+                val parts = if (conn.writeChunk < 64 * 1024) 4 else 1
+                conn.pushParallel(route.remotePath, file.size, parts, ::readerAt) { s2, t2 ->
+                    onProgress(Progress(Stage.Transfer, s2, t2))
+                }
+            } finally {
+                opened.forEach { runCatching { it.close() } }
+            }
+            val verify = conn.shell(
+                "ls -l '${route.remotePath}'; stat -c %s '${route.remotePath}' 2>/dev/null; wc -c < '${route.remotePath}'",
+                60_000,
+            )
+            val remoteSize = parseWallpaperRemoteSize(verify)
+            if (remoteSize == null || remoteSize != file.size) throw AdbException(
+                "传完了但回读核对大小对不上，没有假装成功。\n目标：${route.remotePath}\n" +
+                    "应是 ${file.size} 字节，电视回读：${remoteSize ?: "没读到"}\n" +
+                    "电视原话：${verify.ifBlank { "（电视没有回话）" }}"
+            )
+            "壁纸已上传到电视 ✓\n目标：${route.remotePath}（${file.size} 字节，已回读核对）\n" +
+                "电视回读：${verify.lines().firstOrNull { it.isNotBlank() } ?: ""}"
+        }
 
     fun cleanupDownloads() {
         runCatching { platformFileSystem().deleteRecursively(platformCacheDir() / "toolbox") }

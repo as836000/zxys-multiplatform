@@ -49,6 +49,7 @@ object ZxysDesktop {
         DeviceInfo.name = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull()?.takeIf { it.isNotBlank() && it != "localhost" }
             ?: (System.getProperty("os.name") + " 电脑")
         FilePicker.pickApk = { pickApkDesktop() }
+        FilePicker.pickWallpaperFile = { pickFileDesktop("选择要上传到电视壁纸的图片或 mp4", listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4")) }
         ImageSaver.save = { bytes, name ->
             runCatching {
                 val dir = java.io.File(System.getProperty("user.home"), "Pictures/ZXYS").apply { mkdirs() }
@@ -67,10 +68,14 @@ object ZxysDesktop {
 }
 
 /** 桌面选 APK / zip（AWT 文件对话框，在 EDT 上弹）。 */
-private suspend fun pickApkDesktop(): com.linas.zxys.adb.ApkSource? {
+private suspend fun pickApkDesktop(): com.linas.zxys.adb.ApkSource? =
+    pickFileDesktop("选择要装到电视的 APK", listOf(".apk", ".zip"))
+
+/** 桌面选任意指定扩展名的文件（AWT 文件对话框，在 EDT 上弹）。 */
+private suspend fun pickFileDesktop(title: String, exts: List<String>): com.linas.zxys.adb.ApkSource? {
     val path = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-        val fd = java.awt.FileDialog(null as java.awt.Frame?, "选择要装到电视的 APK", java.awt.FileDialog.LOAD)
-        fd.setFilenameFilter { _, n -> n.endsWith(".apk", true) || n.endsWith(".zip", true) }
+        val fd = java.awt.FileDialog(null as java.awt.Frame?, title, java.awt.FileDialog.LOAD)
+        fd.setFilenameFilter { _, n -> exts.any { n.endsWith(it, true) } }
         fd.isVisible = true
         val f = fd.file ?: return@withContext null
         java.io.File(fd.directory, f).absolutePath

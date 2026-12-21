@@ -40,30 +40,47 @@ object IosFilePicker {
     }
 
     fun install() {
-        FilePicker.pickApk = pick@{
-            val done = CompletableDeferred<NSURL?>()
-            withContext(Dispatchers.Main) {
-                val types = listOfNotNull(UTType.typeWithFilenameExtension("apk"), UTTypeZIP, UTTypeData)
-                val picker = UIDocumentPickerViewController(forOpeningContentTypes = types, asCopy = true)
-                val d = PickerDelegate(done)
-                delegate = d
-                picker.delegate = d
-                picker.allowsMultipleSelection = false
-                val top = topController()
-                if (top == null) done.complete(null) else top.presentViewController(picker, animated = true, completion = null)
-            }
-            val url = done.await()
-            delegate = null
-            if (url == null) return@pick null
-            val path = url.path ?: return@pick null
-            withContext(Dispatchers.Default) {
-                url.startAccessingSecurityScopedResource()
-                try {
-                    com.linas.zxys.adb.TvToolbox.fromFile(path.toPath())
-                } catch (e: Throwable) {
-                    url.stopAccessingSecurityScopedResource()
-                    throw e
-                }
+        FilePicker.pickApk = {
+            pickDocument(listOfNotNull(UTType.typeWithFilenameExtension("apk"), UTTypeZIP, UTTypeData))
+        }
+        // 0.4.29：选壁纸（图片或 mp4）推到电视桌面壁纸目录，类型在工具箱里按扩展名+文件头双校验
+        FilePicker.pickWallpaperFile = {
+            pickDocument(
+                listOfNotNull(
+                    UTType.typeWithFilenameExtension("jpg"),
+                    UTType.typeWithFilenameExtension("jpeg"),
+                    UTType.typeWithFilenameExtension("png"),
+                    UTType.typeWithFilenameExtension("webp"),
+                    UTType.typeWithFilenameExtension("gif"),
+                    UTType.typeWithFilenameExtension("mp4"),
+                    UTTypeData,
+                )
+            )
+        }
+    }
+
+    private suspend fun pickDocument(types: List<UTType>): com.linas.zxys.adb.ApkSource? {
+        val done = CompletableDeferred<NSURL?>()
+        withContext(Dispatchers.Main) {
+            val picker = UIDocumentPickerViewController(forOpeningContentTypes = types, asCopy = true)
+            val d = PickerDelegate(done)
+            delegate = d
+            picker.delegate = d
+            picker.allowsMultipleSelection = false
+            val top = topController()
+            if (top == null) done.complete(null) else top.presentViewController(picker, animated = true, completion = null)
+        }
+        val url = done.await()
+        delegate = null
+        if (url == null) return null
+        val path = url.path ?: return null
+        return withContext(Dispatchers.Default) {
+            url.startAccessingSecurityScopedResource()
+            try {
+                com.linas.zxys.adb.TvToolbox.fromFile(path.toPath())
+            } catch (e: Throwable) {
+                url.stopAccessingSecurityScopedResource()
+                throw e
             }
         }
     }

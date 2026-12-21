@@ -325,4 +325,92 @@ class ToolboxDesktopTest {
         // 没有足迹不降级
         assertFalse(CrashLog.openGlCrashDowngrade(true, "（无）"))
     }
+
+    // 0.4.29：壁纸分类路由（扩展名+文件头双路校验，图片进 static、mp4 进 dynamic、伪装/其它拒绝）
+
+    private fun headBytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
+
+    @Test
+    fun wallpaperImagesRouteToStatic() {
+        val jpeg = headBytes(0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10) + headBytes(0x4A, 0x46, 0x49, 0x46, 0)
+        val png = headBytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D)
+        val webp = headBytes(0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x45, 0x42, 0x50)
+        val gif = headBytes(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0)
+        val cases = listOf("a.jpg" to jpeg, "b.JPEG" to jpeg, "c.png" to png, "d.webp" to webp, "e.gif" to gif)
+        for ((name, head) in cases) {
+            val r = TvToolbox.wallpaperRoute(name, head)
+            assertTrue(r is TvToolbox.WallpaperRoute.Ok, "$name 应放行")
+            r as TvToolbox.WallpaperRoute.Ok
+            assertEquals(TvToolbox.WallpaperKind.STATIC_IMAGE, r.kind)
+            assertEquals(TvToolbox.WALLPAPER_STATIC_DIR, r.dir)
+            assertEquals("${TvToolbox.WALLPAPER_STATIC_DIR}/$name", r.remotePath)
+        }
+        assertEquals("/sdcard/ZXYS/wallpapers/static", TvToolbox.WALLPAPER_STATIC_DIR)
+    }
+
+    @Test
+    fun wallpaperMp4RoutesToDynamic() {
+        val mp4 = headBytes(0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32, 0, 0, 0, 0)
+        val r = TvToolbox.wallpaperRoute("loop.MP4", mp4)
+        assertTrue(r is TvToolbox.WallpaperRoute.Ok)
+        r as TvToolbox.WallpaperRoute.Ok
+        assertEquals(TvToolbox.WallpaperKind.DYNAMIC_VIDEO, r.kind)
+        assertEquals("/sdcard/ZXYS/wallpapers/dynamic/loop.MP4", r.remotePath)
+    }
+
+    @Test
+    fun wallpaperDisguisedExtensionRejected() {
+        val jpeg = headBytes(0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0x4A, 0x46)
+        val mp4 = headBytes(0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32)
+        // mp4 内容改名 .jpg、jpg 内容改名 .mp4：双路对不上，一律拒绝且不给目录
+        assertTrue(TvToolbox.wallpaperRoute("fake.jpg", mp4) is TvToolbox.WallpaperRoute.Reject)
+        assertTrue(TvToolbox.wallpaperRoute("fake.mp4", jpeg) is TvToolbox.WallpaperRoute.Reject)
+        val png = headBytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        assertTrue(TvToolbox.wallpaperRoute("fake.png", jpeg) is TvToolbox.WallpaperRoute.Reject)
+        assertTrue(TvToolbox.wallpaperRoute("fake.png", mp4) is TvToolbox.WallpaperRoute.Reject)
+    }
+
+    @Test
+    fun wallpaperUnsupportedAndEmptyRejected() {
+        val mp4 = headBytes(0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32)
+        val jpeg = headBytes(0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10)
+        // 其它类型：即便文件头认得出（mov 的 ftyp / apk 的 zip 头），扩展名不在白名单就拒绝
+        assertTrue(TvToolbox.wallpaperRoute("clip.zip", mp4) is TvToolbox.WallpaperRoute.Reject)
+        assertTrue(TvToolbox.wallpaperRoute("movie.mov", mp4) is TvToolbox.WallpaperRoute.Reject)
+        assertTrue(TvToolbox.wallpaperRoute("notes.txt", jpeg) is TvToolbox.WallpaperRoute.Reject)
+        assertTrue(TvToolbox.wallpaperRoute("app.apk", jpeg) is TvToolbox.WallpaperRoute.Reject)
+        assertTrue(TvToolbox.wallpaperRoute("noext", jpeg) is TvToolbox.WallpaperRoute.Reject)
+        // 空文件头 / 认不出的内容拒绝
+        assertTrue(TvToolbox.wallpaperRoute("empty.jpg", ByteArray(0)) is TvToolbox.WallpaperRoute.Reject)
+        assertTrue(TvToolbox.wallpaperRoute("empty.mp4", headBytes(1, 2, 3)) is TvToolbox.WallpaperRoute.Reject)
+    }
+
+
+    @Test
+    fun wallpaperSafeFileNameBlocksTraversal() {
+        assertEquals("evil.jpg", TvToolbox.safeWallpaperFileName("../evil.jpg"))
+        assertEquals("c_d.jpg", TvToolbox.safeWallpaperFileName("a/b\\c d.jpg"))
+        assertEquals("passwd.jpg", TvToolbox.safeWallpaperFileName("../../etc/passwd.jpg"))
+        assertNull(TvToolbox.safeWallpaperFileName(".."))
+        assertNull(TvToolbox.safeWallpaperFileName(""))
+        assertNull(TvToolbox.safeWallpaperFileName("a/b/"))
+        // 路由用的是净化后的基名，推不到目录外
+        val jpeg = headBytes(0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10)
+        val r = TvToolbox.wallpaperRoute("../../x.jpg", jpeg)
+        assertTrue(r is TvToolbox.WallpaperRoute.Ok)
+        assertEquals("/sdcard/ZXYS/wallpapers/static/x.jpg", (r as TvToolbox.WallpaperRoute.Ok).remotePath)
+    }
+
+    @Test
+    fun wallpaperRemoteSizeParsing() {
+        // stat 纯数字行优先
+        assertEquals(12345L, TvToolbox.parseWallpaperRemoteSize("-rw-r--r-- 1 root root 999 Jan 1 00:00 a.jpg\n12345\n12345 /sdcard/ZXYS/wallpapers/static/a.jpg"))
+        // 只有 ls -l：取第 5 列大小
+        assertEquals(2048L, TvToolbox.parseWallpaperRemoteSize("-rw-r--r-- 1 root root 2048 2026-01-01 00:00 a.jpg"))
+        // 只有 wc -c
+        assertEquals(777L, TvToolbox.parseWallpaperRemoteSize("777 /sdcard/ZXYS/wallpapers/dynamic/a.mp4"))
+        assertNull(TvToolbox.parseWallpaperRemoteSize(""))
+        assertNull(TvToolbox.parseWallpaperRemoteSize("No such file or directory"))
+    }
+
 }

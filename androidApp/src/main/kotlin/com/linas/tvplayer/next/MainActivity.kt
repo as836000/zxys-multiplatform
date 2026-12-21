@@ -28,6 +28,11 @@ class MainActivity : ComponentActivity() {
     private val subLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         subWaiter?.complete(uri); subWaiter = null
     }
+    // 0.4.29：工具箱上传壁纸选文件（图片 / mp4，系统选择器）
+    private var wallpaperWaiter: kotlinx.coroutines.CompletableDeferred<android.net.Uri?>? = null
+    private val wallpaperLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        wallpaperWaiter?.complete(uri); wallpaperWaiter = null
+    }
     private fun displayName(uri: android.net.Uri): String = runCatching {
         contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
@@ -51,6 +56,7 @@ class MainActivity : ComponentActivity() {
         isTv = isTelevision()
         installDeviceControls()
         installFilePicker()
+        installWallpaperPicker()
         installSubtitlePicker()
         installSelfUpdate()
         handleIntent(intent)
@@ -111,6 +117,50 @@ class MainActivity : ComponentActivity() {
                 }
                 val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").let { if (it.endsWith(".apk", true) || it.endsWith(".zip", true)) it else "$it.apk" }
                 val dir = java.io.File(cacheDir, "toolbox/local").apply { mkdirs() }
+                val f = java.io.File(dir, safe)
+                contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } } ?: return@withContext null
+                com.linas.zxys.adb.TvToolbox.fromFile(okio.Path.Companion.run { f.absolutePath.toPath() })
+            }
+        }
+    }
+
+    /** 0.4.29：工具箱「上传壁纸到电视」——系统文件选择器选图片 / mp4，类型在工具箱里按扩展名+文件头双校验。 */
+    private fun installWallpaperPicker() {
+        com.linas.zxys.platform.FilePicker.pickWallpaperFile = pickWall@{
+            val waiter = kotlinx.coroutines.CompletableDeferred<android.net.Uri?>()
+            var noPicker = false
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                wallpaperWaiter?.complete(null)
+                wallpaperWaiter = waiter
+                try {
+                    wallpaperLauncher.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "*/*"))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    noPicker = true
+                    waiter.complete(null)
+                } catch (_: Throwable) {
+                    waiter.complete(null)
+                }
+            }
+            if (noPicker) throw com.linas.zxys.adb.AdbException("这台设备没有系统文件选择器（电视盒子常见），请用手机或电脑上的壳工具箱上传")
+            val uri = waiter.await() ?: return@pickWall null
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val name = displayName(uri)
+                var size = -1L
+                runCatching {
+                    contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst() && !c.isNull(0)) size = c.getLong(0)
+                    }
+                }
+                if (name.isNotBlank() && size > 0) {
+                    // 直接按流读（上传时按需要重新打开、跳到断点）
+                    return@withContext com.linas.zxys.adb.ApkSource(name, size) {
+                        val input = contentResolver.openInputStream(uri) ?: throw com.linas.zxys.adb.AdbException("读不了这个文件（权限已失效，请重新选择）")
+                        input.source()
+                    }
+                }
+                // 拿不到显示名 / 大小：先拷到缓存再走本地文件路
+                val safe = com.linas.zxys.adb.TvToolbox.safeWallpaperFileName(name) ?: "wallpaper"
+                val dir = java.io.File(cacheDir, "toolbox/wallpaper").apply { mkdirs() }
                 val f = java.io.File(dir, safe)
                 contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } } ?: return@withContext null
                 com.linas.zxys.adb.TvToolbox.fromFile(okio.Path.Companion.run { f.absolutePath.toPath() })

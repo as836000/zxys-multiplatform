@@ -135,6 +135,8 @@ data class PickedFile(val uri: String, val name: String = "")
 
 object FilePicker {
     var pickApk: (suspend () -> com.linas.zxys.adb.ApkSource?)? = null
+    /** 0.4.29：选壁纸文件（图片或 mp4）推到电视桌面壁纸目录；未注入 = 该平台本期不支持。 */
+    var pickWallpaperFile: (suspend () -> com.linas.zxys.adb.ApkSource?)? = null
     /** 本期：选外挂字幕文件（srt/ass/vtt 等；安卓系统选择器，未注入 = 该平台本期不支持）。 */
     var pickSubtitleFile: (suspend () -> PickedFile?)? = null
     /** 0.4.9：桌面把 .apk / .zip 拖进窗口 → 工具箱页登记的接收者（不在工具箱页时为 null，拖进来不处理）。 */

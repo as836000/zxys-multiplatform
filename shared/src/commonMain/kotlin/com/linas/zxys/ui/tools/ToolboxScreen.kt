@@ -159,7 +159,7 @@ fun ToolboxScreen() {
                 color = if (conn?.isConnected == true) c.accent else c.text2, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold
             )
             if (busy.isNotBlank() || msg.isNotBlank()) Text(
-                listOf(if (busy.isNotBlank() && busy != "安装" && busy != "装壳" && busy != "装桌面" && busy != "恢复桌面" && msg.isBlank()) "正在$busy…" else "", msg).filter { it.isNotBlank() }.joinToString("  "),
+                listOf(if (busy.isNotBlank() && busy != "安装" && busy != "装壳" && busy != "装桌面" && busy != "恢复桌面" && busy != "上传壁纸" && msg.isBlank()) "正在$busy…" else "", msg).filter { it.isNotBlank() }.joinToString("  "),
                 color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp)
             )
             Spacer(Modifier.height(10.dp))
@@ -186,6 +186,9 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     var fail by remember(d.key) { mutableStateOf("") }
     var localApk by remember { mutableStateOf<ApkSource?>(null) }
     var desktopApk by remember { mutableStateOf<ApkSource?>(null) }
+    // 0.4.29：待上传的壁纸文件 + 已校验出的完整目标路径（图片进 static、mp4 进 dynamic）
+    var wallpaperFile by remember { mutableStateOf<ApkSource?>(null) }
+    var wallpaperTarget by remember { mutableStateOf("") }
     var desktopLink by remember { mutableStateOf("") }
     var deskStep by remember { mutableStateOf("") }
     var deskFail by remember { mutableStateOf("") }
@@ -425,6 +428,10 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
         "0.4.29 新增：点「设置设备所有者」可把原助手（com.zxys.homeowner）设为这台电视的设备所有者。执行前先回读当前所有者——已有所有者直接拒绝并显示是谁，读不到就停手不发命令；设完再回读，回读到 homeowner 才算成功，电视原始返回原样显示。「魔盒自动更新」管理云OS 系统升级包 com.yunos.osupdate：先点「读取自动更新状态」回读它在这台电视上实际存不存在、冻没冻，在了才出现冻结/解冻按钮（两次点击确认，只停用不删除，随时可解冻恢复）。绝不会把咱们桌面 com.zxys.tvdesktop 当冻结目标，也不会自动删除或自动解冻任何东西。",
         color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
     )
+    Text(
+        "上传壁纸：选一张图片或一个 mp4，工具箱按扩展名和文件头双重校验——图片只推到 /sdcard/ZXYS/wallpapers/static/，mp4 只推到 /sdcard/ZXYS/wallpapers/dynamic/，类型对不上、伪装过的会直接拒绝；推完回读电视上的文件大小核对，目标完整路径和电视原始返回都会显示。",
+        color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
+    )
     @OptIn(ExperimentalLayoutApi::class)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ZxButton("下载我们的桌面并设默认", Icons.Outlined.Home, primary = true, onClick = {
@@ -444,6 +451,20 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                     if (!apk.name.endsWith(".apk", true)) { app.toast("请选 .apk 文件（或里面带 apk 的 .zip）"); return@launch }
                     desktopApk = apk
                     deskStep = ""; deskFail = ""
+                }
+            })
+        }
+        // 0.4.29：上传壁纸到电视桌面壁纸目录——先选文件并双路校验，校验过了才显示完整目标路径和确认按钮
+        FilePicker.pickWallpaperFile?.let { pick ->
+            ZxButton("上传壁纸到电视", Icons.Outlined.FolderOpen, primary = false, onClick = {
+                pickScope.launch {
+                    val wf = try { pick() } catch (e: CancellationException) { throw e } catch (e: Throwable) { app.toast(if (e is com.linas.zxys.adb.AdbException) e.message ?: "读不了这个文件" else "读不了这个文件：${e.message ?: ""}"); null }
+                    if (wf == null) return@launch
+                    val route = try { TvToolbox.wallpaperRouteFor(wf) } catch (e: CancellationException) { throw e } catch (e: Throwable) { TvToolbox.WallpaperRoute.Reject("读不了这个文件：${e.message ?: ""}") }
+                    when (route) {
+                        is TvToolbox.WallpaperRoute.Reject -> { wallpaperFile = null; wallpaperTarget = ""; deskFail = route.reason }
+                        is TvToolbox.WallpaperRoute.Ok -> { wallpaperFile = wf; wallpaperTarget = route.remotePath; deskFail = "" }
+                    }
                 }
             })
         }
@@ -594,6 +615,31 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                 act("装桌面") { cn -> installDesktopApk(cn, da) }
             })
             ZxButton("取消", primary = false, onClick = { desktopApk = null })
+        }
+    }
+    // 0.4.29：壁纸已选好并校验通过——显示完整目标路径，点确认才推；推送中进度走 deskStep，失败原样显示
+    val wf = wallpaperFile
+    if (wf != null) {
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("将上传壁纸：${wf.name}（${InstallText.mb(wf.size)}）→ $wallpaperTarget", color = c.text, fontSize = if (tv) 18.sp else 14.sp, modifier = Modifier.weight(1f))
+            ZxButton("确认上传到电视壁纸", Icons.Outlined.FolderOpen, primary = true, onClick = {
+                wallpaperFile = null
+                val target = wallpaperTarget
+                wallpaperTarget = ""
+                act("上传壁纸") { cn ->
+                    deskStep = "正在把壁纸上传到电视…"
+                    try {
+                        val out = TvToolbox.pushWallpaper(cn, wf) { pr ->
+                            deskStep = if (pr.stage == TvToolbox.Stage.Transfer) "正在上传壁纸 ${pct(pr.done, pr.total)}（→ $target）" else "传完了，正在回读核对大小…"
+                        }
+                        out
+                    } finally {
+                        deskStep = ""
+                    }
+                }
+            })
+            ZxButton("取消", primary = false, onClick = { wallpaperFile = null; wallpaperTarget = "" })
         }
     }
     if (deskStep.isNotBlank()) Text(deskStep, color = c.accent, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
