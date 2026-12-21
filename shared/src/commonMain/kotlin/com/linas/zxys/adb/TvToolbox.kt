@@ -70,6 +70,18 @@ object TvToolbox {
     /** 自有桌面的 HOME 入口组件（桌面仓库清单里声明的，和包名对得上时兜底用）。 */
     const val OUR_DESKTOP_COMPONENT = "com.zxys.tvdesktop/com.zxys.tvdesktop.DesktopActivity"
 
+    /** 0.4.29：原助手 homeowner（设备所有者 app）——工具箱「设置设备所有者」的目标组件。
+     *  只改代码不内置该 APK；用户在电视上装好它（且管理员接收器已声明）后，工具箱才可把它设为设备所有者。 */
+    const val HOMEOWNER_PACKAGE = "com.zxys.homeowner"
+    const val HOMEOWNER_COMPONENT = "com.zxys.homeowner/com.zxys.homeowner.AdminReceiver"
+
+    /** 0.4.29：云OS / 天猫魔盒的系统升级（OTA 自动更新）包。
+     *  包名经公开教程核实：多篇天猫魔盒 M17 精简教程的 pm block/uninstall 清单都把 com.yunos.osupdate 标为
+     *  「系统升级」必删项（如 ZNDS《天猫魔盒无需ROOT精简教程》、M17 阻止自动升级帖），2024 年魔盒帖亦同。
+     *  界面不会直接冻：先 pm path 回读确认这台电视上确实有这个包，才出现冻结/解冻按钮（只停用不删）。
+     *  本机真机未验，包名对不上的电视会如实显示「没读到」，不乱冻别的包。 */
+    const val OTA_UPDATE_PACKAGE = "com.yunos.osupdate"
+
     /** 桌面：某台电视装桌面之前记下的原默认桌面组件（设备 key → 组件），用于「恢复原桌面」。 */
     fun homeOriginal(deviceKey: String): String? =
         prefs().homeOriginal[deviceKey]?.takeIf { AdbText.isSafeComponent(it) }

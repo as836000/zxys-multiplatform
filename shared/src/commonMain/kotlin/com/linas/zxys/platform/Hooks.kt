@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - iOS：Swift 启动时把 MPV 播放器工厂交给 IosPlayers.nativeFactory（MainViewController 里接成 PlayerEngines.factory）。
  */
 object AppInfo {
-    const val VERSION_NAME = "0.4.28"
-    const val VERSION_CODE = 41
+    const val VERSION_NAME = "0.4.29"
+    const val VERSION_CODE = 42
 }
 
 /**

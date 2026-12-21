@@ -78,6 +78,17 @@ object AdbSyncMsg {
     fun header(id: String, len: Int): ByteArray = id.encodeToByteArray() + Bytes.le32(len)
 }
 
+/** 0.4.29：设备所有者（Device Owner）回读结论。[UNKNOWN] = 读不到/认不出，绝不能当「无所有者」往下设。 */
+enum class DeviceOwnerKind { NONE, HOMEOWNER, OTHER, UNKNOWN }
+
+/** 0.4.29：设备所有者回读结果。[raw] 是与所有者相关的原始输出片段（限长），原样显示给用户看。 */
+data class DeviceOwnerRead(
+    val kind: DeviceOwnerKind,
+    val component: String? = null,
+    val pkg: String? = null,
+    val raw: String = "",
+)
+
 /** adb 的 input text：空格 → %s，并单引号包起来（单引号本身转义）。 */
 object AdbText {
     fun inputTextCommand(text: String): String {
@@ -185,6 +196,84 @@ object AdbText {
         val pkg = packageOfComponent(c.trim()) ?: return c
         val cls = c.substringAfter('/', "")
         return if (cls.startsWith("$pkg.")) "$pkg/${cls.removePrefix(pkg)}" else c
+    }
+
+
+    // ---- 设备所有者（Device Owner，0.4.29）----
+
+    /**
+     * 0.4.29：`dpm set-device-owner <扁平化组件>` 命令构造。组件先过 isSafeComponent（只许包名/类名字符），
+     * 带空格、引号、命令拼接符的直接拒，绝不拼进 shell。扁平写法两种都合法（全名 / 短名），调用方两写法都试、
+     * 每试完立刻回读确认（沿用设默认桌面的口径）。
+     */
+    fun deviceOwnerSetCommand(component: String): String {
+        require(isSafeComponent(component)) { "设备所有者组件名不安全" }
+        return "dpm set-device-owner $component"
+    }
+
+    /**
+     * 0.4.29：解析设备所有者输出（`dpm get-device-owner` 的回话，或 `dumpsys device_policy` 里所有者那一段）。
+     * 只认「所有者」那一段附近的内容：整份 dumpsys 里别处组件再多也不会被误认成所有者（段落按缩进收，
+     * 遇到同级下一个段头即停，最多看 13 行）。
+     * - 明说「No device owner」/「Device owner: null」之类且段里没有所有者组件 → NONE
+     * - 段里出现 homeowner 包（组件或 packageName=）→ HOMEOWNER（组件尽量展开全名）
+     * - 段里出现别的组件 / packageName= → OTHER
+     * - 读不出、认不出（空输出、命令不存在的报错文案、别的 ROM 怪格式）→ UNKNOWN。
+     *   UNKNOWN 时调用方必须停手，不得假装「无所有者」就去设置。
+     */
+    fun parseDeviceOwner(out: String, homeownerPkg: String = TvToolbox.HOMEOWNER_PACKAGE): DeviceOwnerRead {
+        val lines = out.lines()
+        fun excerpt(l0: List<String>) = l0.map { it.trim() }.filter { it.isNotBlank() }.joinToString("\n").take(400)
+        if (lines.none { it.isNotBlank() }) return DeviceOwnerRead(DeviceOwnerKind.UNKNOWN, raw = "")
+        // 单行就是个扁平组件（个别 ROM 的 get-device-owner 只吐这一行）
+        val only = out.trim()
+        if (!only.contains("\n") && isSafeComponent(only)) {
+            val pkg = packageOfComponent(only)
+            val full = expandComponent(componentRe.matchEntire(only)!!, pkg!!)
+            return DeviceOwnerRead(
+                if (pkg == homeownerPkg) DeviceOwnerKind.HOMEOWNER else DeviceOwnerKind.OTHER,
+                full, pkg, only
+            )
+        }
+        val segStart = lines.indexOfFirst {
+            Regex("(?i)device[\\s-]*owner|mdeviceowner").containsMatchIn(it)
+        }
+        if (segStart < 0) return DeviceOwnerRead(DeviceOwnerKind.UNKNOWN, raw = excerpt(lines).take(200))
+        val headerIndent = lines[segStart].takeWhile { it == ' ' || it == '\t' }.length
+        var segEnd = segStart + 1
+        while (segEnd < lines.size && segEnd < segStart + 13) {
+            val l = lines[segEnd]
+            if (l.isBlank()) { segEnd++; continue }
+            val ind = l.takeWhile { it == ' ' || it == '\t' }.length
+            if (ind <= headerIndent) break
+            segEnd++
+        }
+        val seg = lines.subList(segStart, segEnd)
+        val segText = seg.joinToString("\n")
+        val segLower = segText.lowercase()
+        // 段里所有组件（展开相对类名）；homeowner 优先于别的组件
+        val comps = componentRe.findAll(segText).map { expandComponent(it, it.groupValues[1]) }.distinct().toList()
+        val homeComp = comps.firstOrNull { packageOfComponent(it) == homeownerPkg }
+        if (homeComp != null) return DeviceOwnerRead(DeviceOwnerKind.HOMEOWNER, homeComp, homeownerPkg, excerpt(seg))
+        val pkgNameRe = Regex("packageName=([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+)")
+        val pkgNames = pkgNameRe.findAll(segText).map { it.groupValues[1] }.distinct().toList()
+        if (homeownerPkg in pkgNames) {
+            return DeviceOwnerRead(DeviceOwnerKind.HOMEOWNER, null, homeownerPkg, excerpt(seg))
+        }
+        comps.firstOrNull()?.let {
+            return DeviceOwnerRead(DeviceOwnerKind.OTHER, it, packageOfComponent(it), excerpt(seg))
+        }
+        pkgNames.firstOrNull()?.let {
+            return DeviceOwnerRead(DeviceOwnerKind.OTHER, null, it, excerpt(seg))
+        }
+        val nonePhrases = listOf("no device owner", "device owner is not set", "device owner not set", "not a device owner")
+        if (nonePhrases.any { it in segLower } ||
+            Regex("(?i)device[\\s-]*owner\\s*[:=]\\s*(null|none)\\b").containsMatchIn(segText) ||
+            Regex("(?i)mdeviceowner\\s*[:=]\\s*(null|none)\\b").containsMatchIn(segText)
+        ) {
+            return DeviceOwnerRead(DeviceOwnerKind.NONE, raw = excerpt(seg))
+        }
+        return DeviceOwnerRead(DeviceOwnerKind.UNKNOWN, raw = excerpt(seg))
     }
 
     /** 包名能不能直接拼进 shell 命令（冻结/解冻前校验，只许包名字符）。 */

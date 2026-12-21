@@ -543,6 +543,101 @@ class AdbConnection private constructor(
     /** 当前被停用（冻结）的包列表（pm list packages -d），冻结/解冻后回读确认用。 */
     suspend fun disabledPackages(): List<String> =
         AdbText.parsePackages(shell("pm list packages -d", 20_000))
+
+    /** 0.4.29：某包在不在这台电视上（pm path 的原话）。系统升级包那类系统包不在工具箱的第三方应用列表里，只能这么回读确认它存不存在。 */
+    suspend fun packagePath(pkg: String): String {
+        require(AdbText.isSafePackage(pkg)) { "包名不安全" }
+        return shell("pm path $pkg", 15_000).trim()
+    }
+
+    /**
+     * 0.4.29：回读当前设备所有者。先 `dpm get-device-owner`（安卓 7+ 有），认不出再整份 `dumpsys device_policy`，
+     * 还认不出走 grep 窄读兜底（老盒子整份 dumpsys 慢）。三种都认不出 → UNKNOWN，调用方必须停手，
+     * 不得把「读不到」当「没有所有者」。
+     */
+    suspend fun deviceOwner(): DeviceOwnerRead {
+        var lastRaw = ""
+        try {
+            val r = AdbText.parseDeviceOwner(shell("dpm get-device-owner", 15_000))
+            if (r.raw.isNotBlank()) lastRaw = r.raw
+            if (r.kind != DeviceOwnerKind.UNKNOWN) return r
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* 换 dumpsys */ }
+        try {
+            val r = AdbText.parseDeviceOwner(shell("dumpsys device_policy", 30_000))
+            if (r.raw.isNotBlank()) lastRaw = r.raw
+            if (r.kind != DeviceOwnerKind.UNKNOWN) return r
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* 换 grep 窄读 */ }
+        try {
+            val r = AdbText.parseDeviceOwner(shell("dumpsys device_policy | grep -i -A 8 -B 2 owner", 15_000))
+            if (r.raw.isNotBlank()) lastRaw = r.raw
+            if (r.kind != DeviceOwnerKind.UNKNOWN) return r
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* 下面如实报读不到 */ }
+        return DeviceOwnerRead(DeviceOwnerKind.UNKNOWN, raw = lastRaw.ifBlank { "（电视没有回话）" })
+    }
+
+    /**
+     * 0.4.29：把 [component] 设为设备所有者并回读验证（工具箱「设置设备所有者」按钮，目标是原助手 homeowner）。
+     * - 执行前先回读：已经是它 → via=already（不用重复设）；已有别的 → via=exists 拒绝并报出当前所有者；
+     *   读不到 → via=unread 直接停手，绝不先发命令再说。
+     * - 无所有者才发 `dpm set-device-owner`（全名、短名两种写法都试，沿用设默认桌面的口径）。
+     * - 只有执行后回读到它成为所有者才 done=true；电视原话与每次回读都记进 detail 原样带给界面。
+     * 硬约束：咱们桌面（com.zxys.tvdesktop）绝不做设备所有者目标，组件不安全直接拒。
+     */
+    suspend fun setDeviceOwnerHomeowner(
+        component: String,
+        onWaiting: (String) -> Unit = {},
+    ): HomeSetResult {
+        require(AdbText.isSafeComponent(component)) { "设备所有者组件名不安全" }
+        val targetPkg = AdbText.packageOfComponent(component)
+        require(targetPkg != null && targetPkg != TvToolbox.OUR_DESKTOP_COMPONENT.substringBefore('/')) { "不能把咱们桌面设为设备所有者" }
+        val notes = mutableListOf<String>()
+        fun firstLine(s: String): String = s.lines().firstOrNull { it.isNotBlank() }?.trim()?.take(160).orEmpty()
+        fun describe(r: DeviceOwnerRead): String = when (r.kind) {
+            DeviceOwnerKind.HOMEOWNER -> "当前所有者是 ${r.component ?: r.pkg ?: TvToolbox.HOMEOWNER_PACKAGE}"
+            DeviceOwnerKind.OTHER -> "当前所有者是 ${r.component ?: r.pkg ?: "（认出了所有者但没读全，见原始返回）"}"
+            DeviceOwnerKind.NONE -> "当前无设备所有者"
+            DeviceOwnerKind.UNKNOWN -> "读不到当前设备所有者"
+        }
+        fun rawOf(r: DeviceOwnerRead): String = r.raw.ifBlank { "（电视没有回话）" }
+
+        val before = deviceOwner()
+        notes += "执行前回读：${describe(before)}\n原始返回：${rawOf(before)}"
+        when {
+            before.kind == DeviceOwnerKind.HOMEOWNER && before.pkg == targetPkg ->
+                return HomeSetResult(true, "already", notes.joinToString("\n"))
+            before.kind == DeviceOwnerKind.OTHER ->
+                return HomeSetResult(false, "exists", notes.joinToString("\n") + "\n同一时间只能有一个设备所有者，这台电视已有所有者，拒绝重复设置，什么都没发。")
+            before.kind == DeviceOwnerKind.UNKNOWN ->
+                return HomeSetResult(false, "unread", notes.joinToString("\n") + "\n读不到就不能确定有没有所有者，这次没有发送设置命令，什么都没改。")
+            before.kind == DeviceOwnerKind.HOMEOWNER ->
+                // pkg 不是目标却认成 HOMEOWNER 只可能解析口径变了，停手不猜
+                return HomeSetResult(false, "exists", notes.joinToString("\n") + "\n回读到的所有者不是这次要设的组件包，拒绝重复设置。")
+        }
+
+        var lastAfter: DeviceOwnerRead = before
+        for (form in listOf(component, AdbText.shortComponent(component)).distinct()) {
+            onWaiting("正在设置设备所有者：dpm set-device-owner $form")
+            try {
+                val out = shell(AdbText.deviceOwnerSetCommand(form), 30_000).trim()
+                notes += "dpm set-device-owner $form：${out.ifBlank { "（电视没有回话）" }.take(300)}"
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                notes += "dpm set-device-owner $form 失败：${firstLine(e.message.orEmpty()).ifBlank { "电视拒绝执行" }}"
+            }
+            onWaiting("正在回读设备所有者确认是否设成…")
+            val after = try { deviceOwner() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                DeviceOwnerRead(DeviceOwnerKind.UNKNOWN, raw = firstLine(e.message.orEmpty()))
+            }
+            lastAfter = after
+            notes += "执行后回读：${describe(after)}\n原始返回：${rawOf(after)}"
+            if (after.kind == DeviceOwnerKind.HOMEOWNER && after.pkg == targetPkg) {
+                return HomeSetResult(true, "dpm", notes.joinToString("\n"))
+            }
+            if (after.kind == DeviceOwnerKind.OTHER) {
+                return HomeSetResult(false, "exists", notes.joinToString("\n") + "\n回读到的所有者不是 $targetPkg，已停手不再试第二种写法。")
+            }
+        }
+        return HomeSetResult(false, "failed", notes.joinToString("\n") + "\n两种写法都试完、回读仍不是目标所有者（最后回读：${describe(lastAfter)}），这次没设成，如上为电视原始返回。")
+    }
     suspend fun keyevent(code: Int) { shell("input keyevent $code", 10_000) }
     /** 0.4.20：整理 + 分段注入（AdbText.sendTextCommand）；电视上 input 报错就抛出原因，不再照样提示「已发送」。 */
     suspend fun text(t: String) {

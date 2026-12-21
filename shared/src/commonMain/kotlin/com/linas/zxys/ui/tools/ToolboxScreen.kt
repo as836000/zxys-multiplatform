@@ -25,6 +25,7 @@ import com.linas.zxys.adb.AdbText
 import com.linas.zxys.adb.AdbDevice
 import com.linas.zxys.adb.InstallText
 import com.linas.zxys.adb.TvAbi
+import com.linas.zxys.adb.DeviceOwnerKind
 import com.linas.zxys.adb.ApkSource
 import com.linas.zxys.adb.TvToolbox
 import com.linas.zxys.platform.FilePicker
@@ -191,6 +192,10 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     var origHome by remember(d.key) { mutableStateOf(TvToolbox.homeOriginal(d.key)) }
     // 0.4.24：冻结/解冻的两步确认（""=没待确认 / "freeze"=待确认冻结 / "unfreeze"=待确认解冻）；冻哪个包在按钮上写全名
     var freezeArm by remember(d.key) { mutableStateOf("") }
+    // 0.4.29：设置设备所有者的两步确认 + 魔盒自动更新（系统升级包）的状态回读与两步确认；自动更新必须先回读到包存在才出现冻/解冻按钮
+    var ownerArm by remember(d.key) { mutableStateOf("") }
+    var otaState by remember(d.key) { mutableStateOf("") } // ""=还没读 / missing=不在这台电视上 / enabled=在且未冻 / disabled=在且已冻
+    var otaArm by remember(d.key) { mutableStateOf("") }
     val pickScope = rememberCoroutineScope()
     // 拖进来的文件（桌面）
     DisposableEffect(Unit) {
@@ -416,6 +421,10 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
         "一键下载并装我们的电视桌面（v0.1.2，约 11 MB），或装你自己的桌面 APK，并试着设为默认桌面。原来的桌面会提前记下、不会被禁用，想换回来点「恢复原桌面」。老盒子（安卓 6）设默认时电视上会弹选择框，选新桌面再点「始终」就好，工具箱会等你点完并回读确认。若选择框不弹或总是跳回原桌面：先在电视上打开一次咱们桌面，再点「冻结原桌面」——会先显示原桌面全包名、两次点击确认；冻结只是停用不删，点「解冻原桌面」即回来。",
         color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
     )
+    Text(
+        "0.4.29 新增：点「设置设备所有者」可把原助手（com.zxys.homeowner）设为这台电视的设备所有者。执行前先回读当前所有者——已有所有者直接拒绝并显示是谁，读不到就停手不发命令；设完再回读，回读到 homeowner 才算成功，电视原始返回原样显示。「魔盒自动更新」管理云OS 系统升级包 com.yunos.osupdate：先点「读取自动更新状态」回读它在这台电视上实际存不存在、冻没冻，在了才出现冻结/解冻按钮（两次点击确认，只停用不删除，随时可解冻恢复）。绝不会把咱们桌面 com.zxys.tvdesktop 当冻结目标，也不会自动删除或自动解冻任何东西。",
+        color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
+    )
     @OptIn(ExperimentalLayoutApi::class)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ZxButton("下载我们的桌面并设默认", Icons.Outlined.Home, primary = true, onClick = {
@@ -482,6 +491,79 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                     val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(origPkgFrozen)
                     deskStep = ""
                     if (!disabled) "已解冻原桌面 ✓（$origPkgFrozen）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n想设回默认点「恢复原桌面」。" else "解冻后回读它还在停用列表里，可能没解成。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
+                }
+            })
+        }
+        // 0.4.29：设置设备所有者（原助手 homeowner）——先回读、已有所有者拒绝重复设、两步确认、设完再回读才报成功，原始返回原样显示
+        ZxButton("读取设备所有者", Icons.Outlined.AdminPanelSettings, primary = false, onClick = {
+            ownerArm = ""
+            act("读设备所有者") { cn ->
+                val r = cn.deviceOwner()
+                when (r.kind) {
+                    DeviceOwnerKind.HOMEOWNER -> "当前设备所有者已经是 homeowner（${r.component ?: r.pkg ?: TvToolbox.HOMEOWNER_PACKAGE}），不用重复设置，点「设置设备所有者」也会直接拒绝。\n原始返回：${r.raw.ifBlank { "（电视没有回话）" }}"
+                    DeviceOwnerKind.OTHER -> "当前设备所有者是：${r.component ?: r.pkg ?: "（认出了所有者但没读全）"}\n不是这次要设的 homeowner，系统同一时间只允许一个所有者。\n原始返回：${r.raw.ifBlank { "（电视没有回话）" }}"
+                    DeviceOwnerKind.NONE -> "当前没有设备所有者，可以点「设置设备所有者」把它设为 homeowner（会先回读确认再发命令）。\n原始返回：${r.raw.ifBlank { "（电视没有回话）" }}"
+                    DeviceOwnerKind.UNKNOWN -> "读不到当前设备所有者：${r.raw.ifBlank { "（电视没有回话）" }}\n读不到时工具箱不会假装「没有所有者」就去设置。"
+                }
+            }
+        })
+        ZxButton(if (ownerArm == "owner") "确认设置设备所有者" else "设置设备所有者", Icons.Outlined.AdminPanelSettings, primary = false, onClick = {
+            if (ownerArm != "owner") { ownerArm = "owner"; app.toast("再点一次「确认设置设备所有者」才发送；发送前还会回读一次，已有所有者直接拒绝"); return@ZxButton }
+            ownerArm = ""
+            act("设置设备所有者") { cn ->
+                deskStep = "正在回读当前设备所有者…"
+                val res = cn.setDeviceOwnerHomeowner(TvToolbox.HOMEOWNER_COMPONENT) { deskStep = it }
+                deskStep = ""
+                when (res.via) {
+                    "already" -> "设备所有者已经是 homeowner 了，无需重复设置 ✓\n${res.detail}"
+                    "dpm" -> "已设为设备所有者 ✓（${TvToolbox.HOMEOWNER_PACKAGE}，回读已确认）\n${res.detail}\n注：手机工具箱经 ADB 发命令，和电脑 ADB 是同一种连接方式，但这台电视上是否同样生效还要真机验，上面回读结果才是准数。"
+                    "exists" -> "没设置：这台电视已经有设备所有者，拒绝重复设置，什么都没发。\n${res.detail}"
+                    "unread" -> "没设置：读不到当前设备所有者，不确定有没有，为免误设这次停手了，什么都没发。\n${res.detail}"
+                    else -> "没设成（回读没有确认到 homeowner），没有假装成功。\n${res.detail}"
+                }
+            }
+        })
+        // 0.4.29：魔盒自动更新（云OS 系统升级包 com.yunos.osupdate）——先 pm path 回读包在这台电视上存不存在，在了才给冻/解冻（两次确认，只停用不删，绝不自动删冻）
+        ZxButton("读取自动更新状态", Icons.Outlined.SystemUpdateAlt, primary = false, onClick = {
+            otaArm = ""
+            act("读自动更新状态") { cn ->
+                val pkg = TvToolbox.OTA_UPDATE_PACKAGE
+                val path = cn.packagePath(pkg)
+                if (!path.contains("package:")) {
+                    otaState = "missing"
+                    "这台电视上没读到系统升级包 $pkg，什么都没冻结。\n电视原话：${path.ifBlank { "（电视没有回话）" }}\n（工具箱的应用列表只列第三方应用，系统升级包是系统应用、不在那张列表里；若确定这台是云OS魔盒，可在电脑上用 pm list packages 查这一行再告诉我。）"
+                } else {
+                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(pkg)
+                    otaState = if (disabled) "disabled" else "enabled"
+                    if (disabled) "系统升级包 $pkg 在这台电视上，现在是冻结状态（在停用列表里）。想恢复系统自动更新点「解冻自动更新」。" else "系统升级包 $pkg 在这台电视上，现在没被冻结。点「冻结自动更新」可停用它、不再自动升级（只停用不删除，两次点击确认，随时可解冻）。"
+                }
+            }
+        })
+        if (otaState == "enabled") {
+            val otaPkg = TvToolbox.OTA_UPDATE_PACKAGE
+            ZxButton(if (otaArm == "freeze") "确认冻结 $otaPkg" else "冻结自动更新", Icons.Outlined.Block, primary = false, onClick = {
+                if (otaArm != "freeze") { otaArm = "freeze"; return@ZxButton }
+                otaArm = ""
+                act("冻结自动更新") { cn ->
+                    deskStep = "正在冻结系统升级包 $otaPkg…"
+                    val raw = cn.setPackageEnabled(otaPkg, false)
+                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(otaPkg)
+                    deskStep = ""
+                    if (disabled) { otaState = "disabled"; "已冻结系统升级包 ✓（$otaPkg）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n这台电视不再自动升级系统；想恢复点「解冻自动更新」。" } else "冻结后回读没看到它在停用列表里，可能被这台系统拒绝，什么都没改。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
+                }
+            })
+        }
+        if (otaState == "disabled") {
+            val otaPkg = TvToolbox.OTA_UPDATE_PACKAGE
+            ZxButton(if (otaArm == "unfreeze") "确认解冻 $otaPkg" else "解冻自动更新", Icons.Outlined.PlayArrow, primary = false, onClick = {
+                if (otaArm != "unfreeze") { otaArm = "unfreeze"; return@ZxButton }
+                otaArm = ""
+                act("解冻自动更新") { cn ->
+                    deskStep = "正在解冻系统升级包 $otaPkg…"
+                    val raw = cn.setPackageEnabled(otaPkg, true)
+                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(otaPkg)
+                    deskStep = ""
+                    if (!disabled) { otaState = "enabled"; "已解冻系统升级包 ✓（$otaPkg）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n系统自动更新恢复了。" } else "解冻后回读它还在停用列表里，可能没解成。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
                 }
             })
         }

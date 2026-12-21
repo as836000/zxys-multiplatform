@@ -3,6 +3,7 @@ package com.linas.zxys.adb
 import com.linas.zxys.data.CrashLog
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -225,6 +226,89 @@ class ToolboxDesktopTest {
         assertNull(TvToolbox.desktopIncompatibleReason(tv(28, "arm64-v8a"), "flauncher-universal-release.apk"))
         assertNull(TvToolbox.desktopIncompatibleReason(tv(28, "arm64-v8a", "armeabi-v7a"), "flauncher-armeabi-v7a-release.apk"))
         assertNull(TvToolbox.desktopIncompatibleReason(tv(0), "desktop.apk"))
+    }
+
+
+    @Test
+    fun deviceOwnerParseNoneAndUnknown() {
+        // 明说无所有者才认 NONE；空、报错文案、无关组件都必须 UNKNOWN（读不到绝不能当无所有者往下设）
+        assertEquals(DeviceOwnerKind.NONE, AdbText.parseDeviceOwner("No device owner.").kind)
+        assertEquals(DeviceOwnerKind.NONE, AdbText.parseDeviceOwner("Device owner: null").kind)
+        assertEquals(DeviceOwnerKind.UNKNOWN, AdbText.parseDeviceOwner("").kind)
+        assertEquals(DeviceOwnerKind.UNKNOWN, AdbText.parseDeviceOwner("Error: Unknown command: get-device-owner").kind)
+        assertEquals(DeviceOwnerKind.UNKNOWN, AdbText.parseDeviceOwner("Unknown command 'get-device-owner'").kind)
+        assertEquals(DeviceOwnerKind.UNKNOWN, AdbText.parseDeviceOwner("com.example.other/.Main filter 1").kind)
+    }
+
+    @Test
+    fun deviceOwnerParseHomeownerAndOther() {
+        val full = AdbText.parseDeviceOwner("Device owner: com.zxys.homeowner/com.zxys.homeowner.AdminReceiver")
+        assertEquals(DeviceOwnerKind.HOMEOWNER, full.kind)
+        assertEquals("com.zxys.homeowner", full.pkg)
+        assertEquals("com.zxys.homeowner/com.zxys.homeowner.AdminReceiver", full.component)
+        // 短名写法展开全名
+        val short = AdbText.parseDeviceOwner("Device owner: com.zxys.homeowner/.AdminReceiver")
+        assertEquals(DeviceOwnerKind.HOMEOWNER, short.kind)
+        assertEquals(full.component, short.component)
+        // 别人家的所有者
+        val other = AdbText.parseDeviceOwner("Device owner: com.example.mdm/.Admin")
+        assertEquals(DeviceOwnerKind.OTHER, other.kind)
+        assertEquals("com.example.mdm", other.pkg)
+        assertEquals("com.example.mdm/com.example.mdm.Admin", other.component)
+        // 单行裸组件也认
+        assertEquals(DeviceOwnerKind.HOMEOWNER, AdbText.parseDeviceOwner("com.zxys.homeowner/.AdminReceiver").kind)
+        assertEquals(DeviceOwnerKind.OTHER, AdbText.parseDeviceOwner("com.example.mdm/.Admin").kind)
+    }
+
+    @Test
+    fun deviceOwnerParseDumpsysStyle() {
+        // dumpsys device_policy：所有者头下面跟 info（packageName=）；同级下个段头（Policies）里的组件不能冒充所有者
+        val byPkg = """
+            Current Device Policy Manager state:
+                Device Owner:
+                  packageName=com.example.otherowner
+                  userId=0
+                Policies:
+                  com.zxys.homeowner/.AdminReceiver
+        """.trimIndent()
+        val r = AdbText.parseDeviceOwner(byPkg)
+        assertEquals(DeviceOwnerKind.OTHER, r.kind)
+        assertEquals("com.example.otherowner", r.pkg)
+        val homePkg = byPkg.replace("com.example.otherowner", "com.zxys.homeowner")
+        assertEquals(DeviceOwnerKind.HOMEOWNER, AdbText.parseDeviceOwner(homePkg).kind)
+        assertEquals("com.zxys.homeowner", AdbText.parseDeviceOwner(homePkg).pkg)
+        val byComp = """
+            mDeviceOwner:
+              com.zxys.homeowner/.AdminReceiver
+        """.trimIndent()
+        val rc = AdbText.parseDeviceOwner(byComp)
+        assertEquals(DeviceOwnerKind.HOMEOWNER, rc.kind)
+        assertEquals("com.zxys.homeowner/com.zxys.homeowner.AdminReceiver", rc.component)
+    }
+
+    @Test
+    fun deviceOwnerSetCommandConstruction() {
+        assertEquals("dpm set-device-owner com.zxys.homeowner/com.zxys.homeowner.AdminReceiver",
+            AdbText.deviceOwnerSetCommand(TvToolbox.HOMEOWNER_COMPONENT))
+        assertEquals("dpm set-device-owner com.zxys.homeowner/.AdminReceiver",
+            AdbText.deviceOwnerSetCommand(AdbText.shortComponent(TvToolbox.HOMEOWNER_COMPONENT)))
+        // 带命令拼接符、空格的绝不拼进 shell
+        assertFailsWith<IllegalArgumentException> { AdbText.deviceOwnerSetCommand("a.b/.C; rm -rf /") }
+        assertFailsWith<IllegalArgumentException> { AdbText.deviceOwnerSetCommand("a.b/C D") }
+        assertFailsWith<IllegalArgumentException> { AdbText.deviceOwnerSetCommand("") }
+    }
+
+    @Test
+    fun homeownerAndOtaConstantsSafe() {
+        assertTrue(AdbText.isSafeComponent(TvToolbox.HOMEOWNER_COMPONENT))
+        assertTrue(AdbText.isSafePackage(TvToolbox.HOMEOWNER_PACKAGE))
+        assertEquals("com.zxys.homeowner", TvToolbox.HOMEOWNER_COMPONENT.substringBefore('/'))
+        // 自动更新目标包：公开教程核实的云OS 系统升级包，且绝不是咱们桌面、也不是泰坦桌面
+        assertEquals("com.yunos.osupdate", TvToolbox.OTA_UPDATE_PACKAGE)
+        assertTrue(AdbText.isSafePackage(TvToolbox.OTA_UPDATE_PACKAGE))
+        assertFalse(TvToolbox.OTA_UPDATE_PACKAGE == TvToolbox.OUR_DESKTOP_COMPONENT.substringBefore('/'))
+        assertFalse(TvToolbox.OTA_UPDATE_PACKAGE == "com.youku.taitan.tv")
+        assertFalse(TvToolbox.HOMEOWNER_PACKAGE == TvToolbox.OUR_DESKTOP_COMPONENT.substringBefore('/'))
     }
 
     @Test
