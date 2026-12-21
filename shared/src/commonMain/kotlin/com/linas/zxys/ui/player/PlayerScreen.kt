@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linas.zxys.data.localTimeLabel
+import com.linas.zxys.data.stripSourceDomainPrefix
 import com.linas.zxys.platform.DeviceControls
 import com.linas.zxys.platform.PlayerEngines
 import com.linas.zxys.platform.PlayerSurface
@@ -276,7 +277,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
             Box(Modifier.onFocusChanged { if (it.hasFocus) childFocused = true }) {
                 when (panel) {
                     Panel.Episodes -> EpisodePanel(ctl, tv) { closePanel() }
-                    Panel.Lines -> ListPanel("线路", "同源切换，不自动换到别的源", ctl.lines.map { it.name + "  ·  " + it.episodes.size + " 集" }, ctl.lines.indexOfFirst { it.name == ctl.currentLineName }, tv) { i ->
+                    Panel.Lines -> ListPanel("线路", "播不了自动换线，再换下一个源（每次10秒）", ctl.lines.map { stripSourceDomainPrefix(it.name) + "  ·  " + it.episodes.size + " 集" }, ctl.lines.indexOfFirst { it.name == ctl.currentLineName }, tv) { i ->
                         ctl.selectLine(ctl.lines[i].name); closePanel()
                     }
                     Panel.Speed -> ListPanel("倍速", "", RATES.map { formatSpeed(it) }, RATES.indexOf(ctl.speed), tv) { i -> ctl.changeSpeed(RATES[i]); closePanel() }

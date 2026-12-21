@@ -44,6 +44,7 @@ import com.linas.zxys.data.VodDetail
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.data.WatchProgress
 import com.linas.zxys.data.sniffIfPage
+import com.linas.zxys.data.stripSourceDomainPrefix
 import com.linas.zxys.data.ParseResolver
 import com.linas.zxys.data.PlayerConfig
 import com.linas.zxys.data.SniffBlackBox
@@ -341,7 +342,7 @@ fun DetailScreen(route: Route.Detail) {
                         )
                     }
                     Text(
-                        "来源 " + src.name, color = c.accent, fontSize = if (tv) 16.sp else 13.sp,
+                        "来源 " + stripSourceDomainPrefix(src.name), color = c.accent, fontSize = if (tv) 16.sp else 13.sp,
                         modifier = Modifier.padding(top = if (tv) 10.dp else 6.dp)
                     )
                     if (!d?.content.isNullOrBlank()) Text(
@@ -408,11 +409,11 @@ fun DetailScreen(route: Route.Detail) {
                     // ---- 线路 ----
                     if (d.lines.isNotEmpty()) {
                         Spacer(Modifier.height(if (tv) 64.dp else 28.dp))
-                        SectionTitle("线路", "同源切换，不自动换到别的源")
+                        SectionTitle("线路", "播不了自动换线，再换下一个源（每次10秒）")
                         Spacer(Modifier.height(if (tv) 20.dp else 12.dp))
                         ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
                             itemsIndexed(d.lines) { i, l ->
-                                ZxChip(src.name + " · " + l.name, i == lineIdx, { lineIdx = i }, tail = "${l.episodes.size}集", check = true)
+                                ZxChip(stripSourceDomainPrefix(src.name + " · " + l.name), i == lineIdx, { lineIdx = i }, tail = "${l.episodes.size}集", check = true)
                             }
                         }
                     }

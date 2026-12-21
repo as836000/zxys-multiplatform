@@ -22,9 +22,9 @@ object PlayerConfig {
     /** 嗅探超时（12.45：15 秒）。 */
     const val sniffTimeoutMs = 15_000L
     /** 点播自动换源：同一集最多试这么多个候选。 */
-    const val maxAltTries = 6
+    const val maxAltTries = 15
     /** 点播自动换源：整场累计失败到这个数就停。 */
-    const val sessionAltFailMax = 12
+    const val sessionAltFailMax = 30
 
     const val musicStallSeconds = 15
     const val musicStallProgressMs = 500L
@@ -36,6 +36,8 @@ object PlayerConfig {
     const val vodStartIdleMs = 20_000L
     /** 点播起播硬顶（含去广告预取，fix16：45→75 秒）。 */
     const val vodStartHardMs = 75_000L
+    /** 0.4.30：一次起播尝试只等这么久（10 秒）还没首帧就换下一个候选；同一次尝试里的内核回落不重置这张表。 */
+    const val vodSwitchStartTimeoutMs = 10_000L
     /** 播中卡死：进度/画面不动这么久（不在缓冲）→ 软恢复（暂停→继续）。 */
     const val stallSoftMs = 7_000L
     /** 播中卡死：缓冲中进度不动这么久 → 软恢复。 */
@@ -55,6 +57,6 @@ object PlayerConfig {
     /** 嗅探队列里每条等多久没拦到直链就换下一条（单条队列仍用 sniffTimeoutMs）。起播优化：12s→6s，会员链接少等一半。 */
     const val sniffQueueTimeoutMs = 6000L
 
-    /** fix16：起播失败只试同源其他线路，不自动换别的源。 */
-    const val autoSwitchOtherSource = false
+    /** 0.4.30：起播失败先试同源其他线路，同源试完自动换下一个源（用户 2026-12-21 要求；fix16 曾只同源）。 */
+    const val autoSwitchOtherSource = true
 }

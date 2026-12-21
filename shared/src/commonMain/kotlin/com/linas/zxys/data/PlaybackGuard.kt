@@ -82,6 +82,10 @@ open class PlaybackGuardState {
         return now - engineStart >= PlayerConfig.vodStartTimeoutMs && quiet >= PlayerConfig.vodStartIdleMs
     }
 
+    /** 0.4.30：一次起播尝试的 10 秒门——从 attemptStartMs 起过了 vodSwitchStartTimeoutMs 且还没首帧才算播不了。 */
+    fun startAttemptTimedOut(now: Long, attemptStartMs: Long, firstFrameSeen: Boolean): Boolean =
+        attemptStartMs > 0L && !firstFrameSeen && now - attemptStartMs >= PlayerConfig.vodSwitchStartTimeoutMs
+
     /** 播中“看起来卡着”（给转圈用）。 */
     fun looksStalled(now: Long): Boolean = lock.withLock { stage in 1..2 || (lastPos >= 0 && now - lastAdvanceAt >= 2500L) }
 

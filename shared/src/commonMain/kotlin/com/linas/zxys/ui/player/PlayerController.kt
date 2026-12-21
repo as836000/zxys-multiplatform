@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.linas.zxys.data.AltLine
 import com.linas.zxys.data.AltSource
+import com.linas.zxys.data.AutoSwitchPlan
 import com.linas.zxys.data.EpgProg
 import com.linas.zxys.data.EpgStore
 import com.linas.zxys.data.Episode
@@ -153,6 +154,8 @@ class PlayerController(
     private val altMutex = Mutex()
     private var adHintShownGen = -1
     private var startJob: Job? = null
+    private var startWatchJob: Job? = null
+    private var attemptStartMs = 0L
 
     /** 同源其他线路（12.25：当前线路以外的，全集列表）。 */
     private val altLines: List<AltLine> get() = lines.filter { it.name != currentLineName }.map { AltLine(it.name, it.episodes) }
@@ -227,6 +230,7 @@ class PlayerController(
     }
 
     fun dispose() {
+        startWatchJob?.cancel()
         saveProgressNow()
         try { engine.release() } catch (_: Throwable) { }
     }
@@ -260,6 +264,17 @@ class PlayerController(
         loadSubPrefForCurrent()
         if (force) lastPlayUrl = null
         resetWatch()
+        // 0.4.30：本次尝试起播计时——10 秒还没首帧就进兜底链（先同源、再下一源）；首帧到达、手动换集/换线/离开播放页都会取消。
+        startWatchJob?.cancel()
+        attemptStartMs = nowMs()
+        startWatchJob = scope.launch {
+            delay(PlayerConfig.vodSwitchStartTimeoutMs)
+            if (gen != generation) return@launch
+            if (!isVod || vodSwitching || vodDead || userPaused || inBackground) return@launch
+            if (PlaybackGuard.startAttemptTimedOut(nowMs(), attemptStartMs, firstFrameMs != 0L)) {
+                scope.launch { tryAltSource() }
+            }
+        }
         startJob?.cancel()
         startJob = scope.launch {
             var url = ep.url
@@ -367,6 +382,7 @@ class PlayerController(
                 liveAutoTries = 0
                 firstFrameMs = nowMs()
                 lastAdvanceMs = firstFrameMs
+                startWatchJob?.cancel()
                 if (isVod && adHintShownGen != generation) {
                     adHintShownGen = generation
                     if (hint?.startsWith("正在换") == true) showHint(null)
@@ -511,7 +527,8 @@ class PlayerController(
         while (true) {
             if (vodDead) return
             if (!allowAfterFirstFrame && firstFrameMs != 0L) return
-            val cand = altLines.firstOrNull { it.lineName !in triedLines && it.lineName != currentLineName } ?: break
+            val candName = AutoSwitchPlan.nextSameSourceLine(altLines.map { it.lineName }, currentLineName, triedLines) ?: break
+            val cand = altLines.firstOrNull { it.lineName == candName } ?: break
             if (sessionAltFails >= PlayerConfig.sessionAltFailMax) {
                 vodDead = true
                 showHint(null)
@@ -558,7 +575,7 @@ class PlayerController(
             if (switched) return
         }
         showHint(null)
-        // fix16：不自动换别的源（用户 2026-12-09 要求），同源线路试完就停
+        // 0.4.30：同源线路试完自动换下一个源（用户 2026-12-21 要求）
         if (!PlayerConfig.autoSwitchOtherSource) {
             vodDead = true
             showHint("这一集的线路都播不了，换一集或回详情换源试试", 6000)
@@ -567,13 +584,13 @@ class PlayerController(
         tryOtherSources(idx, gen, pos, ep0, allowAfterFirstFrame)
     }
 
-    /** 第二阶段（fix16 起关闭，PlayerConfig.autoSwitchOtherSource=false）：别的源的全部线路。 */
+    /** 第二阶段（0.4.30 打开）：按详情页换源列表顺序逐个别的源，走到末尾停。 */
     private suspend fun tryOtherSources(idx: Int, gen: Int, pos: Long, ep0: String, allowAfterFirstFrame: Boolean) {
         val a = vodArgs ?: return
         while (true) {
             if (vodDead) return
             if (!allowAfterFirstFrame && firstFrameMs != 0L) return
-            var cand = a.altSources.firstOrNull { (it.sourceApi to it.vodId) !in triedPairs }
+            var cand = AutoSwitchPlan.nextOtherSource(a.altSources, triedPairs)
             if (cand == null && altTries < PlayerConfig.maxAltTries) {
                 vodSwitching = true
                 try {
@@ -581,7 +598,7 @@ class PlayerController(
                         fallbackSearchTitle = a.title
                         searchTitleSources(a.title)
                     }
-                    cand = fallbackSources.firstOrNull { (it.sourceApi to it.vodId) !in triedPairs }
+                    cand = AutoSwitchPlan.nextOtherSource(fallbackSources, triedPairs)
                 } finally {
                     vodSwitching = false
                 }
@@ -589,6 +606,7 @@ class PlayerController(
             }
             if (altTries >= PlayerConfig.maxAltTries || sessionAltFails >= PlayerConfig.sessionAltFailMax || cand == null) {
                 vodDead = true
+                showHint("所有线路和源都播不了，换一集或回详情换源试试", 6000)
                 return
             }
             triedPairs.add(cand.sourceApi to cand.vodId)
@@ -600,21 +618,18 @@ class PlayerController(
             try {
                 val lineEps = app.repo.resolveAltSourceLineEpisodes(src, cand.vodId, ep0, idx)
                 if (gen != generation || idx != curIdx) return
-                for (le in lineEps) {
+                val le = AutoSwitchPlan.firstPlayableAltEpisode(lineEps, triedPlayUrls) { playUrlKey(it) }
+                if (le != null) {
                     val ep = le.episode
-                    if (ep.url.isBlank() || !MediaUrls.isPlayableMediaUrl(ep.url)) continue
-                    val key = playUrlKey(ep.url)
-                    if (key != null && key in triedPlayUrls) continue
-                    if (key != null) triedPlayUrls.add(key)
+                    playUrlKey(ep.url)?.let { triedPlayUrls.add(it) }
                     altTries++
                     sessionAltFails++
                     vodSwitching = false
-                    switchTo(idx, pos, Episode(ep.name, ep.url), gen)
                     currentSourceApi = src.api
                     currentVodId = cand.vodId
                     currentLineName = le.lineName
+                    switchTo(idx, pos, Episode(ep.name, ep.url), gen)
                     switched = true
-                    break
                 }
             } catch (e: CancellationException) {
                 if (e !is TimeoutCancellationException) throw e
