@@ -421,14 +421,6 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     // ---------------- 电视桌面 ----------------
     SectionLabel("电视桌面")
     Text(
-        "一键下载并装我们的电视桌面（v0.1.2，约 11 MB），或装你自己的桌面 APK，并试着设为默认桌面。原来的桌面会提前记下、不会被禁用，想换回来点「恢复原桌面」。老盒子（安卓 6）设默认时电视上会弹选择框，选新桌面再点「始终」就好，工具箱会等你点完并回读确认。若选择框不弹或总是跳回原桌面：先在电视上打开一次咱们桌面，再点「冻结原桌面」——会先显示原桌面全包名、两次点击确认；冻结只是停用不删，点「解冻原桌面」即回来。",
-        color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
-    )
-    Text(
-        "0.4.29 新增：点「设置设备所有者」可把原助手（com.zxys.homeowner）设为这台电视的设备所有者。执行前先回读当前所有者——已有所有者直接拒绝并显示是谁，读不到就停手不发命令；设完再回读，回读到 homeowner 才算成功，电视原始返回原样显示。「魔盒自动更新」管理云OS 系统升级包 com.yunos.osupdate：先点「读取自动更新状态」回读它在这台电视上实际存不存在、冻没冻，在了才出现冻结/解冻按钮（两次点击确认，只停用不删除，随时可解冻恢复）。绝不会把咱们桌面 com.zxys.tvdesktop 当冻结目标，也不会自动删除或自动解冻任何东西。",
-        color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
-    )
-    Text(
         "上传壁纸：选一张图片或一个 mp4，工具箱按扩展名和文件头双重校验——图片只推到 /sdcard/ZXYS/wallpapers/static/，mp4 只推到 /sdcard/ZXYS/wallpapers/dynamic/，类型对不上、伪装过的会直接拒绝；推完回读电视上的文件大小核对，目标完整路径和电视原始返回都会显示。",
         color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
     )
