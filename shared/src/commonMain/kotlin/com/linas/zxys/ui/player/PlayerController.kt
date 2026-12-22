@@ -110,7 +110,7 @@ class PlayerController(
     var userPaused by mutableStateOf(false)
     var speed by mutableStateOf(if (isVod) stores.loadPlaySpeed() else 1f)
     var scale by mutableStateOf(VideoScale.Fit)
-    val adFilterOn: Boolean = false // 0.4.18：去广告去掉，恒关
+    val adFilterOn: Boolean get() = app.adFilterOn // 去广告默认开可关（设置→播放）
     // ---- 本期：字幕 / 音轨面板状态（按集记忆在 subtitle_prefs.json）----
     var tracks by mutableStateOf<List<TrackInfo>>(emptyList())
     var tracksSupported by mutableStateOf(engine.supportsTrackSelection)

@@ -85,8 +85,9 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     private fun prefsObj(): JsonObject = stores.readObject("ui_prefs.json")
     var focusOutline by mutableStateOf(prefsObj().optBoolean("focusOutline", true))
         private set
-    // 0.4.18：去广告去掉（Lin 定）：恒关，不读旧偏好，播放原样播 m3u8
-    val adFilterOn: Boolean = false
+    /** 去广告（对齐 OK 名单制 + 收紧阈值，默认开可关；引擎起播时读）。 */
+    var adFilterOn by mutableStateOf(prefsObj().optBoolean("adFilter", true))
+        private set
 
     /** 0.3.1：背景图亮度档 0 关 / 1 暗 / 2 标准（默认）/ 3 亮。 */
     var backdropLevel by mutableStateOf(prefsObj().optInt("backdrop", 2).coerceIn(0, 3))
@@ -111,6 +112,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     var audioNormalize by mutableStateOf(prefsObj().optBoolean("audioNormalize", true))
         private set
     init {
+        // 去广告名单从盘上装回内存（导入时已装，冷启动补装）
+        runCatching { val (a, r) = stores.loadAdRules(); com.linas.zxys.data.AdRules.install(a, r) }
         com.linas.zxys.platform.NativePlayers.preferred = playerKernel
         com.linas.zxys.data.VideoEnhance.enabled = videoEnhance
         com.linas.zxys.data.AudioNormalize.enabled = audioNormalize
@@ -120,6 +123,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         com.linas.zxys.data.VideoEnhance.enabled = on
         savePrefs()
     }
+    fun changeAdFilter(on: Boolean) { adFilterOn = on; savePrefs() }
     fun changeAudioNormalize(on: Boolean) {
         audioNormalize = on
         com.linas.zxys.data.AudioNormalize.enabled = on
@@ -141,6 +145,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             put("kernelV", 2)
             put("videoEnhance", videoEnhance)
             put("audioNormalize", audioNormalize)
+            put("adFilter", adFilterOn)
         })
     }
 

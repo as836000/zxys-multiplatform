@@ -63,13 +63,23 @@ fun BrowseTab() {
                 )
             }
         }
-        // 分类
-        if (vod.types.isNotEmpty()) ZxLazyRow(
+        // 分类 + 年份行（Lin 2026-12-22：年份单独一行放分类下面第一行；采集站年份 type_id=10000+年份，
+        // 分类行里不再重复出现年份，点年份筛该年，点「全部年份」回全部）
+        val yearTypes = vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) >= 10000 }
+        val catTypes = vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }
+        if (catTypes.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
             modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp)
         ) {
             item { ZxChip("全部", vod.type == "", { vod.selectType("") }) }
-            itemsIndexed(vod.types) { _, (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }) }
+            itemsIndexed(catTypes) { _, (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }) }
+        }
+        if (yearTypes.isNotEmpty()) ZxLazyRow(
+            contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
+            modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp)
+        ) {
+            item { ZxChip("全部年份", yearTypes.none { it.first == vod.type }, { vod.selectType("") }) }
+            itemsIndexed(yearTypes) { _, (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }) }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {

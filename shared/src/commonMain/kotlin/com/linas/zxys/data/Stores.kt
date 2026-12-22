@@ -480,6 +480,32 @@ class Stores(
     fun saveParseDefaultsEnabled(on: Boolean) =
         writeObject("parse_settings.json", buildJsonObject { put("defaults", on) })
 
+    // ---- 去广告名单制（对齐 OK）：导入配置 ads 域名表 + rules 嗅探规则存 ad_rules.json ----
+    fun loadAdRules(): Pair<List<String>, List<SniffRule>> {
+        val o = readObject("ad_rules.json")
+        val ads = o.optJSONArray("ads")?.stringList() ?: emptyList()
+        val rules = o.optJSONArray("rules")?.mapJson { SniffRule.fromJson(it) } ?: emptyList()
+        return ads to rules
+    }
+
+    /** 并入新导入的 ads/rules（域名去重、规则按 name+hosts 去重），装进内存，返回新增条数。 */
+    fun addAdRules(inAds: List<String>, inRules: List<SniffRule>): Int = transaction {
+        if (inAds.isEmpty() && inRules.isEmpty()) return@transaction 0
+        val (curAds, curRules) = loadAdRules()
+        val ads = (curAds + inAds).distinct()
+        val seen = curRules.map { it.name + "|" + it.hosts.joinToString(",") }.toMutableSet()
+        val rules = curRules + inRules.filter { seen.add(it.name + "|" + it.hosts.joinToString(",")) }
+        val added = (ads.size - curAds.size) + (rules.size - curRules.size)
+        if (added > 0) {
+            writeObject("ad_rules.json", buildJsonObject {
+                put("ads", JsonArray(ads.map { JsonPrimitive(it) }))
+                put("rules", JsonArray(rules.map { it.toJson() }))
+            })
+        }
+        AdRules.install(ads, rules)
+        added
+    }
+
     // ---- 0.4.20 多端同步（局域网直连）：sync.json 记上次电视地址、本机设备标识、已记住的发送设备 ----
     fun loadSyncTarget(): String = readObject("sync.json").optString("target", "")
     fun saveSyncTarget(target: String) = transaction {

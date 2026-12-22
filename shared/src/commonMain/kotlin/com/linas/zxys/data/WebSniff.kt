@@ -9,6 +9,9 @@ import okio.Path
  */
 object SniffMatch {
     fun isSniffMediaUrl(url: String): Boolean {
+        // 去广告名单制（对齐 OK）：ads 域名表命中直接不算媒体；rules 按域名判定优先于默认格式判定
+        if (AdRules.isAdUrl(url)) return false
+        AdRules.sniffVerdict(url)?.let { return it }
         val path = url.substringBefore('#').substringBefore('?').lowercase()
         return path.contains(".m3u8") || path.endsWith(".mp4")
     }

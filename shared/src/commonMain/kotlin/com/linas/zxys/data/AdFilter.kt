@@ -15,7 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 12.53 点播去广告（m3u8 插播广告）。来源 android data/AdFilter.kt（fix13/14/15 全保留）。
  * 起播前拉 m3u8（0.4.25：主列表逐档子列表都过滤后重组本地主列表，多档全保留交给播放器自适应升降；
  * 旧版只留选中一档本地文件，慢源硬拉最高档冻住转圈、永不降档），按 #EXT-X-DISCONTINUITY 切段，
- * 正片特征 = 总时长最大的“域名+目录+文件名数字换#”；特征对不上且 ≤3 分钟的段删掉；内置正则删常见广告切片
+ * 正片特征 = 总时长最大的“域名+目录+文件名数字换#”；特征对不上且 ≤60 秒的段删掉（累计删除 ≤20%、正片特征 ≥60% 才按段删、最长段永不删）；ads 域名表命中直接删；内置正则只删不在正片目录的广告命名切片
  *（段内删切片补 DISCONTINUITY）；fix13：每个切片记住自己生效的 KEY/MAP，删段不带走密钥。
  * 任何一步失败、直播（无 ENDLIST）、没东西可删，都原样返回原地址。
  *
@@ -193,8 +193,8 @@ object AdFilter {
         return if (replaced > 0) out.toString() else text
     }
 
-    /** 结果：去广告后的 m3u8 文本 + 删掉的切片数（0 = 没东西可删，调用方原样播）。 */
-    data class Filtered(val text: String, val removed: Int)
+    /** 结果：去广告后的 m3u8 文本 + 删掉的切片数（0 = 没东西可删，调用方原样播）+ 删掉的秒数（验收可核对）。 */
+    data class Filtered(val text: String, val removed: Int, val removedSeconds: Double = 0.0)
 
     /**
      * 纯文本去广告：输入媒体列表正文与它的地址（用于把相对地址改成绝对）。
@@ -248,7 +248,6 @@ object AdFilter {
         all.forEach { val f = dirFeature(it.uri); dirDur[f] = (dirDur[f] ?: 0.0) + it.dur }
         val mainFeat = featDur.maxByOrNull { it.value }
         val mainDir = dirDur.maxByOrNull { it.value }
-        val half = total * 0.5
         // 正片特征要明显占多数（≥60%），一半对一半（前后半集换了 CDN）认不出谁是正片 → 不按段删
         val majority = total * 0.6
         val isMain: ((Seg) -> Boolean)? = when {
@@ -258,6 +257,8 @@ object AdFilter {
             else -> null
         }
         val longest = nonEmpty.maxByOrNull { b -> b.sumOf { it.dur } }
+        // 正片目录（域名+目录）：内置广告命名正则只删不在正片目录的切片，正片目录本身叫 /ads/ 不误杀
+        val mainDirKey = if (mainDir != null && total > 0.0 && mainDir.value >= majority) mainDir.key else null
 
         // 先定哪些切片删（按段 + 内置正则），再整体核对安全线
         val drop = HashSet<SegView>()
@@ -268,23 +269,37 @@ object AdFilter {
                 if (bDur <= MAX_AD_BLOCK_SEC && b.none(isMain)) drop.addAll(b)
             }
         }
-        for (sg in all) if (BUILTIN.any { it.containsMatchIn(sg.uri) }) drop.add(sg)
-        if (drop.isEmpty()) return Filtered(rebuild(header, nonEmpty, drop), 0)
+        var builtinMatched = false
+        for (sg in all) {
+            // ads 域名表命中 = 证据明确，直接删（总量上限在下面兜底）
+            if (AdRules.isAdUrl(sg.uri)) { drop.add(sg); continue }
+            if (BUILTIN.any { it.containsMatchIn(sg.uri) }) {
+                builtinMatched = true
+                val notMain = isMain?.invoke(sg) != true && (mainDirKey == null || dirFeature(sg.uri) != mainDirKey)
+                if (notMain && isMain != null) drop.add(sg)
+            }
+        }
+        if (drop.isEmpty()) {
+            if (builtinMatched) lastVerdict = "去广告放弃：广告命名都在正片目录里，原样播"
+            return Filtered(rebuild(header, nonEmpty, drop), 0)
+        }
         val kept = total - drop.sumOf { it.dur }
-        val safe = kept >= half && drop.size < all.size
+        // 累计删除 ≤ 总时长 20%（删完保留 ≥80%），超了整份放弃原样播
+        val safe = kept >= total * 0.8 && drop.size < all.size
         if (!safe) {
             lastVerdict = "去广告放弃：删完只剩 ${kept.toInt()} 秒 / 共 ${total.toInt()} 秒，原样播"
             return Filtered(rebuild(header, nonEmpty, emptySet()), 0)
         }
         lastVerdict = "去广告：删 ${drop.size} 片（${(total - kept).toInt()} 秒），剩 ${kept.toInt()} / ${total.toInt()} 秒"
-        return Filtered(rebuild(header, nonEmpty, drop), drop.size)
+        return Filtered(rebuild(header, nonEmpty, drop), drop.size, total - kept)
     }
 
     /** 最近一次 [filterPlaylist] 的判断（诊断 / 日志用）。 */
     var lastVerdict: String = ""
         private set
 
-    private const val MAX_AD_BLOCK_SEC = 180.0
+    // 对齐 OK/采集站：广告段只删 ≤60 秒的组（旧 180 秒门槛误杀正片，Lin 2026-12-22 定收紧）
+    private const val MAX_AD_BLOCK_SEC = 60.0
 
     private fun rebuild(header: List<String>, bl: List<List<SegView>>, drop: Set<SegView>): String {
         val out = StringBuilder()

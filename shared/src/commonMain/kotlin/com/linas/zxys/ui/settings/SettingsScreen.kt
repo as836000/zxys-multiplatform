@@ -115,6 +115,14 @@ fun SettingsScreen(standalone: Boolean) {
                 app.toast(if (app.audioNormalize) "音量均衡已开，下次起播生效" else "音量均衡已关")
             }
             SettingRow(
+                "去广告",
+                "按导入配置的广告域名名单拦，插播段只删证据明确的短段；播出问题就关掉",
+                if (app.adFilterOn) "已开" else "已关",
+            ) {
+                app.changeAdFilter(!app.adFilterOn)
+                app.toast(if (app.adFilterOn) "去广告已开，下次起播生效" else "去广告已关")
+            }
+            SettingRow(
                 "画质增强（超分/锐化）",
                 "低清片放大更锐：MPV 高质量缩放、VLC 锐化滤镜；系统原生内核不生效。费性能，盒子卡就关",
                 if (app.videoEnhance) "已开" else "已关",

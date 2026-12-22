@@ -45,6 +45,9 @@ fun AndroidWebSniffer(pageUrl: String, onUrl: (String) -> Unit, onError: (String
         var webView: WebView? = null
 
         fun hit(url: String): WebResourceResponse? {
+            // 去广告名单制：ads 域名表的请求直接回空挡住，不让广告脚本/流加载
+            if (com.linas.zxys.data.AdRules.isAdUrl(url))
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             if (!SniffMatch.isSniffMediaUrl(url)) return null
             if (!reported.getAndSet(true)) {
                 SniffBlackBox.log("拦到媒体地址 " + SniffMatch.desensitizeUrl(url))
