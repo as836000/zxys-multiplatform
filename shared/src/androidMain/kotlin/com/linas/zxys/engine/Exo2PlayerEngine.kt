@@ -126,8 +126,9 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
 
     private val loudness = AndroidLoudness()
     private val listener = object : Player.EventListener {
-        override fun onAudioSessionIdChanged(audioSessionId: Int) { loudness.apply(audioSessionId) }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // ExoPlayer2 2.13 的 EventListener 没有 onAudioSessionIdChanged，播起来时按当前会话挂均衡
+            if (isPlaying) player?.let { loudness.apply(it.audioSessionId) }
             activity = SystemClock.elapsedRealtime()
             if (isPlaying && (started || current?.audioOnly == true)) {
                 if (!started) started = true
