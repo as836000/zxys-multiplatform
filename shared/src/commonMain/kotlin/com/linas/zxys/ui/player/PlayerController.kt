@@ -264,17 +264,9 @@ class PlayerController(
         loadSubPrefForCurrent()
         if (force) lastPlayUrl = null
         resetWatch()
-        // 0.4.30：本次尝试起播计时——10 秒还没首帧就进兜底链（先同源、再下一源）；首帧到达、手动换集/换线/离开播放页都会取消。
-        startWatchJob?.cancel()
-        attemptStartMs = nowMs()
-        startWatchJob = scope.launch {
-            delay(PlayerConfig.vodSwitchStartTimeoutMs)
-            if (gen != generation) return@launch
-            if (!isVod || vodSwitching || vodDead || userPaused || inBackground) return@launch
-            if (PlaybackGuard.startAttemptTimedOut(nowMs(), attemptStartMs, firstFrameMs != 0L)) {
-                scope.launch { tryAltSource() }
-            }
-        }
+        // 0.4.30：本次尝试起播计时——超时还没首帧就进兜底链（先同源、再下一源）；首帧到达、手动换集/换线/离开播放页都会取消。
+        // 0.4.31 后修正：这里先起表兜住解析/嗅探卡死，引擎真正 play() 和换内核时再重置（见 armStartWatch 调用处）。
+        armStartWatch(gen)
         startJob?.cancel()
         startJob = scope.launch {
             var url = ep.url
@@ -306,6 +298,8 @@ class PlayerController(
             currentUrl = url
             lastStartPos = pos
             if (inBackground) return@launch
+            // 解析/嗅探耗时不算进起播超时：引擎真正起播时重新计时
+            armStartWatch(gen)
             engine.setSpeed(speed)
             engine.play(
                 PlayRequest(
@@ -315,6 +309,20 @@ class PlayerController(
                     subtitleFontScale = subtitleFontScale, subtitleOffsetMs = subtitleOffsetMs
                 )
             )
+        }
+    }
+
+    /** 起播尝试计时（0.4.30 引入，0.4.31 后修正数值与重置点）：超时无首帧进兜底链。 */
+    private fun armStartWatch(gen: Int) {
+        startWatchJob?.cancel()
+        attemptStartMs = nowMs()
+        startWatchJob = scope.launch {
+            delay(PlayerConfig.vodSwitchStartTimeoutMs)
+            if (gen != generation) return@launch
+            if (!isVod || vodSwitching || vodDead || userPaused || inBackground) return@launch
+            if (PlaybackGuard.startAttemptTimedOut(nowMs(), attemptStartMs, firstFrameMs != 0L)) {
+                scope.launch { tryAltSource() }
+            }
         }
     }
 
@@ -411,6 +419,8 @@ class PlayerController(
                 val now = nowMs()
                 liveWatchStart = now; lastAdvanceMs = now; lastPosChangeMs = now; lastStallFireMs = now
                 playing = false
+                // 换内核重播同一地址：起播计时重置，别让上一个内核耗掉的时间把新内核也切了
+                if (isVod && firstFrameMs == 0L) armStartWatch(generation)
                 kernel = dual?.kernel?.value ?: kernel
                 if (ev.auto) showHint("系统播放器播不了，已换${ev.kernel}内核", 3000)
             }

@@ -6,7 +6,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-// 0.4.30：播不了自动切换——同源优先、下一源按序、去重、按集匹配跳过、到末尾停、10 秒起播门。
+// 0.4.30：播不了自动切换——同源优先、下一源按序、去重、按集匹配跳过、到末尾停、25 秒起播门。
 class AutoSwitch0430Test {
 
     @Test
@@ -52,13 +52,13 @@ class AutoSwitch0430Test {
     }
 
     @Test
-    fun startTimeoutIsTenSeconds() {
-        assertEquals(10_000L, PlayerConfig.vodSwitchStartTimeoutMs)
+    fun startTimeoutIsTwentyFiveSeconds() {
+        assertEquals(25_000L, PlayerConfig.vodSwitchStartTimeoutMs)
         assertTrue(PlayerConfig.autoSwitchOtherSource)
         val guard = PlaybackGuardState()
-        assertFalse(guard.startAttemptTimedOut(10_999L, 1_000L, false))
-        assertTrue(guard.startAttemptTimedOut(11_000L, 1_000L, false))
-        assertFalse(guard.startAttemptTimedOut(11_000L, 1_000L, true))
-        assertFalse(guard.startAttemptTimedOut(11_000L, 0L, false))
+        assertFalse(guard.startAttemptTimedOut(25_999L, 1_000L, false))
+        assertTrue(guard.startAttemptTimedOut(26_000L, 1_000L, false))
+        assertFalse(guard.startAttemptTimedOut(26_000L, 1_000L, true))
+        assertFalse(guard.startAttemptTimedOut(26_000L, 0L, false))
     }
 }

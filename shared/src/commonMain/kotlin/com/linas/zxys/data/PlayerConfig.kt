@@ -36,8 +36,9 @@ object PlayerConfig {
     const val vodStartIdleMs = 20_000L
     /** 点播起播硬顶（含去广告预取，fix16：45→75 秒）。 */
     const val vodStartHardMs = 75_000L
-    /** 0.4.30：一次起播尝试只等这么久（10 秒）还没首帧就换下一个候选；同一次尝试里的内核回落不重置这张表。 */
-    const val vodSwitchStartTimeoutMs = 10_000L
+    /** 0.4.30：一次起播尝试只等这么久还没首帧就换下一个候选。0.4.31 后修正：10 秒太短，魔盒+清洗线路起播常超 10 秒，
+     *  每条线还没起播就被切、一直换源。放宽到 25 秒，计时在引擎真正 play() 与换内核时重置（解析/嗅探不算）。 */
+    const val vodSwitchStartTimeoutMs = 25_000L
     /** 播中卡死：进度/画面不动这么久（不在缓冲）→ 软恢复（暂停→继续）。 */
     const val stallSoftMs = 7_000L
     /** 播中卡死：缓冲中进度不动这么久 → 软恢复。 */
