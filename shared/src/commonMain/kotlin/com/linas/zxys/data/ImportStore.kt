@@ -368,7 +368,7 @@ object ImportStore {
             val t = if (!text.contains('?') && text.trimEnd('/').lowercase().endsWith("/api.php")) text.trimEnd('/') + "/provide/vod/" else text
             if (!PlatformProfile.isAndroid && isCmsApiUrl(t)) {
                 // 多仓地址常伪装成采集接口：先拉一遍认内容，是多仓就列条目选，不是再走采集导入
-                val body = VodClient.fetchTextResult(cleanCmsUrl(t)).getOrNull()?.trim().orEmpty()
+                val body = VodClient.fetchImportTextResult(cleanCmsUrl(t)).getOrNull()?.trim().orEmpty()
                 if (body.startsWith("{")) parseMultiRepo(body)?.let { return multiRepoOutcome(stores, it, cleanCmsUrl(t)) }
                 return importCmsUrl(stores, t)
             }
@@ -392,7 +392,7 @@ object ImportStore {
         while (queue.isNotEmpty() && tried.size < 6) {
             val u = queue.removeFirst()
             if (!tried.add(u)) continue
-            val result = VodClient.fetchTextResult(u)
+            val result = VodClient.fetchImportTextResult(u)
             val fetched = result.getOrNull()
             if (fetched == null) {
                 val err = result.exceptionOrNull()

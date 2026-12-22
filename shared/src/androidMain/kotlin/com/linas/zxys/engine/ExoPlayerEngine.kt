@@ -142,7 +142,9 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
         get() = watchdog.switching
         set(v) { watchdog.switching = v }
 
+    private val loudness = AndroidLoudness()
     private val listener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) { loudness.apply(audioSessionId) }
         override fun onRenderedFirstFrame() {
             // 0.4.24：首帧耗时指标（play() 到第一帧上屏），只记第一次
             if (metricsFirstFrameMs < 0 && metricsPlayWall > 0) {
@@ -647,6 +649,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
     }
 
     override fun release() {
+        loudness.release()
         stop()
         video.restoreWindow(host)
         host?.detach()

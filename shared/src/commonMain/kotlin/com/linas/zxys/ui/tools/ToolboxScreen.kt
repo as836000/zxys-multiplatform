@@ -25,7 +25,6 @@ import com.linas.zxys.adb.AdbText
 import com.linas.zxys.adb.AdbDevice
 import com.linas.zxys.adb.InstallText
 import com.linas.zxys.adb.TvAbi
-import com.linas.zxys.adb.DeviceOwnerKind
 import com.linas.zxys.adb.ApkSource
 import com.linas.zxys.adb.TvToolbox
 import com.linas.zxys.platform.FilePicker
@@ -159,7 +158,7 @@ fun ToolboxScreen() {
                 color = if (conn?.isConnected == true) c.accent else c.text2, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold
             )
             if (busy.isNotBlank() || msg.isNotBlank()) Text(
-                listOf(if (busy.isNotBlank() && busy != "安装" && busy != "装壳" && busy != "装桌面" && busy != "恢复桌面" && busy != "上传壁纸" && msg.isBlank()) "正在$busy…" else "", msg).filter { it.isNotBlank() }.joinToString("  "),
+                listOf(if (busy.isNotBlank() && busy != "安装" && busy != "装壳" && busy != "装桌面" && busy != "恢复桌面" && msg.isBlank()) "正在$busy…" else "", msg).filter { it.isNotBlank() }.joinToString("  "),
                 color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp)
             )
             Spacer(Modifier.height(10.dp))
@@ -186,19 +185,9 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
     var fail by remember(d.key) { mutableStateOf("") }
     var localApk by remember { mutableStateOf<ApkSource?>(null) }
     var desktopApk by remember { mutableStateOf<ApkSource?>(null) }
-    // 0.4.29：待上传的壁纸文件 + 已校验出的完整目标路径（图片进 static、mp4 进 dynamic）
-    var wallpaperFile by remember { mutableStateOf<ApkSource?>(null) }
-    var wallpaperTarget by remember { mutableStateOf("") }
-    var desktopLink by remember { mutableStateOf("") }
     var deskStep by remember { mutableStateOf("") }
     var deskFail by remember { mutableStateOf("") }
     var origHome by remember(d.key) { mutableStateOf(TvToolbox.homeOriginal(d.key)) }
-    // 0.4.24：冻结/解冻的两步确认（""=没待确认 / "freeze"=待确认冻结 / "unfreeze"=待确认解冻）；冻哪个包在按钮上写全名
-    var freezeArm by remember(d.key) { mutableStateOf("") }
-    // 0.4.29：设置设备所有者的两步确认 + 魔盒自动更新（系统升级包）的状态回读与两步确认；自动更新必须先回读到包存在才出现冻/解冻按钮
-    var ownerArm by remember(d.key) { mutableStateOf("") }
-    var otaState by remember(d.key) { mutableStateOf("") } // ""=还没读 / missing=不在这台电视上 / enabled=在且未冻 / disabled=在且已冻
-    var otaArm by remember(d.key) { mutableStateOf("") }
     val pickScope = rememberCoroutineScope()
     // 拖进来的文件（桌面）
     DisposableEffect(Unit) {
@@ -210,10 +199,6 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
         }
         onDispose { FilePicker.onDropped = null }
     }
-    var text by remember { mutableStateOf("") }
-    var apps by remember { mutableStateOf<List<String>>(emptyList()) }
-    var armed by remember { mutableStateOf("") }
-
     fun pct(a: Long, b: Long) = if (b > 0) "${(a * 100 / b).coerceIn(0, 100)}%" else InstallText.mb(a)
 
     suspend fun installApk(cn: AdbConnection, apk: ApkSource, label: String = apk.name): String {
@@ -290,7 +275,7 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                 (original?.let { "\n原来的桌面已记下：$it，不会被禁用。" } ?: "") +
                 "\n${res.detail}"
         } else {
-            val why = "桌面已装到电视上，但没能自动设成默认。${res.detail}。下一步：在电视上打开一次这个桌面，按遥控器主页键，弹出选桌面时选它并点「始终」；选择框不弹时，先打开一次这个桌面，再点「冻结原桌面」（会先显示全包名确认）；或者去系统设置里选默认桌面。原来的桌面不会被禁用，随时可点「恢复原桌面」或「解冻原桌面」。"
+            val why = "桌面已装到电视上，但没能自动设成默认。${res.detail}。下一步：在电视上打开一次这个桌面，按遥控器主页键，弹出选桌面时选它并点「始终」；选择框不弹时，先打开一次这个桌面再按主页键选它，或者去系统设置里选默认桌面。原来的桌面不会被禁用，随时可点「恢复原桌面」。"
             deskFail = why
             why
         }
@@ -420,10 +405,6 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
 
     // ---------------- 电视桌面 ----------------
     SectionLabel("电视桌面")
-    Text(
-        "上传壁纸：选一张图片或一个 mp4，工具箱按扩展名和文件头双重校验——图片只推到 /sdcard/ZXYS/wallpapers/static/，mp4 只推到 /sdcard/ZXYS/wallpapers/dynamic/，类型对不上、伪装过的会直接拒绝；推完回读电视上的文件大小核对，目标完整路径和电视原始返回都会显示。",
-        color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp)
-    )
     @OptIn(ExperimentalLayoutApi::class)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ZxButton("下载我们的桌面并设默认", Icons.Outlined.Home, primary = true, onClick = {
@@ -446,156 +427,7 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
                 }
             })
         }
-        // 0.4.29：上传壁纸到电视桌面壁纸目录——先选文件并双路校验，校验过了才显示完整目标路径和确认按钮
-        FilePicker.pickWallpaperFile?.let { pick ->
-            ZxButton("上传壁纸到电视", Icons.Outlined.FolderOpen, primary = false, onClick = {
-                pickScope.launch {
-                    val wf = try { pick() } catch (e: CancellationException) { throw e } catch (e: Throwable) { app.toast(if (e is com.linas.zxys.adb.AdbException) e.message ?: "读不了这个文件" else "读不了这个文件：${e.message ?: ""}"); null }
-                    if (wf == null) return@launch
-                    val route = try { TvToolbox.wallpaperRouteFor(wf) } catch (e: CancellationException) { throw e } catch (e: Throwable) { TvToolbox.WallpaperRoute.Reject("读不了这个文件：${e.message ?: ""}") }
-                    when (route) {
-                        is TvToolbox.WallpaperRoute.Reject -> { wallpaperFile = null; wallpaperTarget = ""; deskFail = route.reason }
-                        is TvToolbox.WallpaperRoute.Ok -> { wallpaperFile = wf; wallpaperTarget = route.remotePath; deskFail = "" }
-                    }
-                }
-            })
-        }
         if (origHome != null) ZxButton("恢复原桌面", Icons.Outlined.Refresh, primary = false, onClick = { restoreDesktop() })
-        // 0.4.24：冻结原桌面（停用不删）——先回读当前默认桌面并记下全包名，才出现冻结/解冻按钮；绝不自动冻、不动咱们桌面
-        ZxButton("读取当前默认桌面", Icons.Outlined.Home, primary = false, onClick = {
-            freezeArm = ""
-            act("读默认桌面") { cn ->
-                val h = (try { cn.homeActivity() } catch (e: CancellationException) { throw e } catch (e: Exception) { null })
-                    ?: (try { cn.preferredHome(alwaysOnly = false) } catch (e: CancellationException) { throw e } catch (e: Exception) { null })
-                if (h == null) {
-                    "读不到当前默认桌面（电视没回话这类信息）。冻结前必须确认全包名：先在电视上打开一次原桌面，或在电脑上查到全名再说，工具箱不会猜包名就冻。"
-                } else {
-                    val pkg = AdbText.packageOfComponent(h)
-                    val ownPkg = TvToolbox.OUR_DESKTOP_COMPONENT.substringBefore('/')
-                    if (pkg != null && pkg != ownPkg) {
-                        TvToolbox.rememberHomeOriginal(d.key, h)
-                        origHome = h
-                        "当前默认桌面：$h\n包名：$pkg\n已记下为原桌面，下面可点「冻结原桌面」试试（两次点击确认）。咱们桌面（$ownPkg）不会被冻。"
-                    } else {
-                        "当前默认桌面：$h\n这已经是咱们自己的桌面了，不用冻结。想换回原来的点「恢复原桌面」。"
-                    }
-                }
-            }
-        })
-        val origPkgFrozen = origHome?.let { AdbText.packageOfComponent(it) }?.takeIf { it != TvToolbox.OUR_DESKTOP_COMPONENT.substringBefore('/') }
-        if (origHome != null && origPkgFrozen != null) {
-            ZxButton(if (freezeArm == "freeze") "确认冻结 $origPkgFrozen" else "冻结原桌面", Icons.Outlined.Block, primary = false, onClick = {
-                if (freezeArm != "freeze") { freezeArm = "freeze"; return@ZxButton }
-                freezeArm = ""
-                act("冻结原桌面") { cn ->
-                    deskStep = "正在冻结原桌面 $origPkgFrozen…"
-                    val raw = cn.setPackageEnabled(origPkgFrozen, false)
-                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(origPkgFrozen)
-                    deskStep = ""
-                    if (disabled) "已冻结原桌面 ✓（$origPkgFrozen）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n现在按遥控器主页键试试，应进咱们桌面；重启后也一样。想恢复点「解冻原桌面」。" else "冻结后回读没看到它在停用列表里，可能被这台系统拒绝，什么都没改。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
-                }
-            })
-            ZxButton(if (freezeArm == "unfreeze") "确认解冻 $origPkgFrozen" else "解冻原桌面", Icons.Outlined.PlayArrow, primary = false, onClick = {
-                if (freezeArm != "unfreeze") { freezeArm = "unfreeze"; return@ZxButton }
-                freezeArm = ""
-                act("解冻原桌面") { cn ->
-                    deskStep = "正在解冻原桌面 $origPkgFrozen…"
-                    val raw = cn.setPackageEnabled(origPkgFrozen, true)
-                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(origPkgFrozen)
-                    deskStep = ""
-                    if (!disabled) "已解冻原桌面 ✓（$origPkgFrozen）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n想设回默认点「恢复原桌面」。" else "解冻后回读它还在停用列表里，可能没解成。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
-                }
-            })
-        }
-        // 0.4.29：设置设备所有者（原助手 homeowner）——先回读、已有所有者拒绝重复设、两步确认、设完再回读才报成功，原始返回原样显示
-        ZxButton("读取设备所有者", Icons.Outlined.AdminPanelSettings, primary = false, onClick = {
-            ownerArm = ""
-            act("读设备所有者") { cn ->
-                val r = cn.deviceOwner()
-                when (r.kind) {
-                    DeviceOwnerKind.HOMEOWNER -> "当前设备所有者已经是 homeowner（${r.component ?: r.pkg ?: TvToolbox.HOMEOWNER_PACKAGE}），不用重复设置，点「设置设备所有者」也会直接拒绝。\n原始返回：${r.raw.ifBlank { "（电视没有回话）" }}"
-                    DeviceOwnerKind.OTHER -> "当前设备所有者是：${r.component ?: r.pkg ?: "（认出了所有者但没读全）"}\n不是这次要设的 homeowner，系统同一时间只允许一个所有者。\n原始返回：${r.raw.ifBlank { "（电视没有回话）" }}"
-                    DeviceOwnerKind.NONE -> "当前没有设备所有者，可以点「设置设备所有者」把它设为 homeowner（会先回读确认再发命令）。\n原始返回：${r.raw.ifBlank { "（电视没有回话）" }}"
-                    DeviceOwnerKind.UNKNOWN -> "读不到当前设备所有者：${r.raw.ifBlank { "（电视没有回话）" }}\n读不到时工具箱不会假装「没有所有者」就去设置。"
-                }
-            }
-        })
-        ZxButton(if (ownerArm == "owner") "确认设置设备所有者" else "设置设备所有者", Icons.Outlined.AdminPanelSettings, primary = false, onClick = {
-            if (ownerArm != "owner") { ownerArm = "owner"; app.toast("再点一次「确认设置设备所有者」才发送；发送前还会回读一次，已有所有者直接拒绝"); return@ZxButton }
-            ownerArm = ""
-            act("设置设备所有者") { cn ->
-                deskStep = "正在回读当前设备所有者…"
-                val res = cn.setDeviceOwnerHomeowner(TvToolbox.HOMEOWNER_COMPONENT) { deskStep = it }
-                deskStep = ""
-                when (res.via) {
-                    "already" -> "设备所有者已经是 homeowner 了，无需重复设置 ✓\n${res.detail}"
-                    "dpm" -> "已设为设备所有者 ✓（${TvToolbox.HOMEOWNER_PACKAGE}，回读已确认）\n${res.detail}\n注：手机工具箱经 ADB 发命令，和电脑 ADB 是同一种连接方式，但这台电视上是否同样生效还要真机验，上面回读结果才是准数。"
-                    "exists" -> "没设置：这台电视已经有设备所有者，拒绝重复设置，什么都没发。\n${res.detail}"
-                    "unread" -> "没设置：读不到当前设备所有者，不确定有没有，为免误设这次停手了，什么都没发。\n${res.detail}"
-                    else -> "没设成（回读没有确认到 homeowner），没有假装成功。\n${res.detail}"
-                }
-            }
-        })
-        // 0.4.29：魔盒自动更新（云OS 系统升级包 com.yunos.osupdate）——先 pm path 回读包在这台电视上存不存在，在了才给冻/解冻（两次确认，只停用不删，绝不自动删冻）
-        ZxButton("读取自动更新状态", Icons.Outlined.SystemUpdateAlt, primary = false, onClick = {
-            otaArm = ""
-            act("读自动更新状态") { cn ->
-                val pkg = TvToolbox.OTA_UPDATE_PACKAGE
-                val path = cn.packagePath(pkg)
-                if (!path.contains("package:")) {
-                    otaState = "missing"
-                    "这台电视上没读到系统升级包 $pkg，什么都没冻结。\n电视原话：${path.ifBlank { "（电视没有回话）" }}\n（工具箱的应用列表只列第三方应用，系统升级包是系统应用、不在那张列表里；若确定这台是云OS魔盒，可在电脑上用 pm list packages 查这一行再告诉我。）"
-                } else {
-                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(pkg)
-                    otaState = if (disabled) "disabled" else "enabled"
-                    if (disabled) "系统升级包 $pkg 在这台电视上，现在是冻结状态（在停用列表里）。想恢复系统自动更新点「解冻自动更新」。" else "系统升级包 $pkg 在这台电视上，现在没被冻结。点「冻结自动更新」可停用它、不再自动升级（只停用不删除，两次点击确认，随时可解冻）。"
-                }
-            }
-        })
-        if (otaState == "enabled") {
-            val otaPkg = TvToolbox.OTA_UPDATE_PACKAGE
-            ZxButton(if (otaArm == "freeze") "确认冻结 $otaPkg" else "冻结自动更新", Icons.Outlined.Block, primary = false, onClick = {
-                if (otaArm != "freeze") { otaArm = "freeze"; return@ZxButton }
-                otaArm = ""
-                act("冻结自动更新") { cn ->
-                    deskStep = "正在冻结系统升级包 $otaPkg…"
-                    val raw = cn.setPackageEnabled(otaPkg, false)
-                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(otaPkg)
-                    deskStep = ""
-                    if (disabled) { otaState = "disabled"; "已冻结系统升级包 ✓（$otaPkg）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n这台电视不再自动升级系统；想恢复点「解冻自动更新」。" } else "冻结后回读没看到它在停用列表里，可能被这台系统拒绝，什么都没改。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
-                }
-            })
-        }
-        if (otaState == "disabled") {
-            val otaPkg = TvToolbox.OTA_UPDATE_PACKAGE
-            ZxButton(if (otaArm == "unfreeze") "确认解冻 $otaPkg" else "解冻自动更新", Icons.Outlined.PlayArrow, primary = false, onClick = {
-                if (otaArm != "unfreeze") { otaArm = "unfreeze"; return@ZxButton }
-                otaArm = ""
-                act("解冻自动更新") { cn ->
-                    deskStep = "正在解冻系统升级包 $otaPkg…"
-                    val raw = cn.setPackageEnabled(otaPkg, true)
-                    val disabled = runCatching { cn.disabledPackages() }.getOrDefault(emptyList()).contains(otaPkg)
-                    deskStep = ""
-                    if (!disabled) { otaState = "enabled"; "已解冻系统升级包 ✓（$otaPkg）\n电视原话：${raw.ifBlank { "（电视没有回话）" }}\n系统自动更新恢复了。" } else "解冻后回读它还在停用列表里，可能没解成。\n电视原话：${raw.ifBlank { "（电视没有回话）" }}"
-                }
-            })
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        GlassField(desktopLink, { desktopLink = it }, "粘贴桌面 APK 直链（.apk 或 .zip）", Modifier.weight(1f))
-        ZxButton("下载并装桌面", Icons.Outlined.SystemUpdateAlt, primary = false, onClick = {
-            val url = desktopLink.trim()
-            if (!url.startsWith("http", true)) { app.toast("先粘贴完整的下载链接"); return@ZxButton }
-            act("装桌面") { cn ->
-                deskStep = "正在下载桌面 APK…"
-                val name = url.substringAfterLast('/').substringBefore('?').ifBlank { "desktop.apk" }
-                val apk = TvToolbox.download(url, name) { s, t ->
-                    deskStep = if (t > 0 && s >= t) "已下载过，直接用缓存" else "正在下载桌面 APK " + pct(s, t)
-                }
-                installDesktopApk(cn, apk)
-            }
-        })
     }
     val da = desktopApk
     if (da != null) {
@@ -609,79 +441,10 @@ private fun ToolboxActions(d: AdbDevice, act: (String, suspend (AdbConnection) -
             ZxButton("取消", primary = false, onClick = { desktopApk = null })
         }
     }
-    // 0.4.29：壁纸已选好并校验通过——显示完整目标路径，点确认才推；推送中进度走 deskStep，失败原样显示
-    val wf = wallpaperFile
-    if (wf != null) {
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("将上传壁纸：${wf.name}（${InstallText.mb(wf.size)}）→ $wallpaperTarget", color = c.text, fontSize = if (tv) 18.sp else 14.sp, modifier = Modifier.weight(1f))
-            ZxButton("确认上传到电视壁纸", Icons.Outlined.FolderOpen, primary = true, onClick = {
-                wallpaperFile = null
-                val target = wallpaperTarget
-                wallpaperTarget = ""
-                act("上传壁纸") { cn ->
-                    deskStep = "正在把壁纸上传到电视…"
-                    try {
-                        val out = TvToolbox.pushWallpaper(cn, wf) { pr ->
-                            deskStep = if (pr.stage == TvToolbox.Stage.Transfer) "正在上传壁纸 ${pct(pr.done, pr.total)}（→ $target）" else "传完了，正在回读核对大小…"
-                        }
-                        out
-                    } finally {
-                        deskStep = ""
-                    }
-                }
-            })
-            ZxButton("取消", primary = false, onClick = { wallpaperFile = null; wallpaperTarget = "" })
-        }
-    }
     if (deskStep.isNotBlank()) Text(deskStep, color = c.accent, fontSize = if (tv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
     if (deskFail.isNotBlank()) Text(deskFail, color = Color(0xFFFF8A80), fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
     if (origHome != null) Text("原来的默认桌面：$origHome", color = c.text3, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 6.dp))
 
-    // ---------------- 发文字 ----------------
-    SectionLabel("发送文字")
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        val act3: () -> Unit = act3@{
-            val t = text
-            if (t.isBlank()) return@act3
-            act("发文字") { cn -> cn.text(t); text = ""; "已发送" }
-        }
-        GlassField(text, { text = it }, "先在电视上点进输入框，再在这里输入（中文需电视输入法支持 adb 输入）", Modifier.weight(1f), onDone = act3)
-        ZxButton("发送", primary = false, onClick = act3)
-    }
-
-    // ---------------- 应用 ----------------
-    SectionLabel("应用")
-    @OptIn(ExperimentalLayoutApi::class)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ZxButton(if (apps.isEmpty()) "读取已装应用" else "刷新（${apps.size}）", Icons.Outlined.Apps, primary = false, onClick = {
-            act("读应用列表") { cn -> apps = cn.listPackages(true); if (apps.isEmpty()) "没有第三方应用" else null }
-        })
-        ZxButton(if (armed == "reboot") "再点一次确认重启" else "重启电视", Icons.Outlined.RestartAlt, primary = false, onClick = {
-            if (armed != "reboot") { armed = "reboot"; return@ZxButton }
-            armed = ""
-            act("重启") { cn -> cn.reboot(); TvToolbox.disconnect(d); "已发送重启，电视重启后重新连接" }
-        })
-    }
-    if (apps.isNotEmpty()) {
-        Spacer(Modifier.height(10.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            apps.forEach { pkg ->
-                Row(
-                    Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(12.dp), GlassLevel.Clear).padding(horizontal = 14.dp, vertical = if (tv) 8.dp else 6.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(pkg + if (pkg == TvToolbox.ZXYS_PACKAGE) "（壳）" else "", color = c.text, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    ZxChip("打开", selected = false, onClick = { act("打开") { cn -> cn.launch(pkg); "已在电视上打开 $pkg" } })
-                    ZxChip(if (armed == pkg) "确认卸载" else "卸载", selected = armed == pkg, onClick = {
-                        if (armed != pkg) { armed = pkg; return@ZxChip }
-                        armed = ""
-                        act("卸载") { cn -> val r = cn.uninstall(pkg); apps = apps - pkg; "卸载 $pkg：$r" }
-                    })
-                }
-            }
-        }
-    }
 }
 
 /** 0.4.8：失败后的下一步（按原因给一句）。 */

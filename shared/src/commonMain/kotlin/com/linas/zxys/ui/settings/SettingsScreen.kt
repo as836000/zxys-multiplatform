@@ -105,6 +105,15 @@ fun SettingsScreen(standalone: Boolean) {
             }
             // 画质增强：高质量缩放+轻锐化（MPV/VLC 内核生效；ExoPlayer/AVPlayer 直出画面无滤镜管线）。
             // 默认关，盒子性能敏感；开了下次起播生效，卡就关掉。
+            // 音量均衡：默认开（采集/直播音量忽大忽小）；VLC/MPV 滤镜 + 安卓 Exo 系统均衡，AVPlayer/桌面原生不生效。
+            SettingRow(
+                "音量均衡",
+                "响的压低、小的拉高，点播直播都管；系统原生内核（AVPlayer）不生效，切备用内核生效",
+                if (app.audioNormalize) "已开" else "已关",
+            ) {
+                app.changeAudioNormalize(!app.audioNormalize)
+                app.toast(if (app.audioNormalize) "音量均衡已开，下次起播生效" else "音量均衡已关")
+            }
             SettingRow(
                 "画质增强（超分/锐化）",
                 "低清片放大更锐：MPV 高质量缩放、VLC 锐化滤镜；系统原生内核不生效。费性能，盒子卡就关",

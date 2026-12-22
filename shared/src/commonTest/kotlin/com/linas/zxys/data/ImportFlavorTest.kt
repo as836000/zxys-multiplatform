@@ -424,4 +424,34 @@ class ImportFlavorTest {
         assertTrue(back.isXmlCms)
         assertEquals(-1, VodSource.fromJson(VodSource("2", "b", "https://y/api.php").toJson()).cmsType)
     }
+
+    @Test
+    fun imageHiddenConfigAndEncryptedConfig() = runTest {
+        // 图片藏配置（饭太硬式）：JPEG 头 + 二进制 + 8字符** + Base64 配置；导入请求不用浏览器 UA
+        PlatformProfile.flavor = Flavor.Apple
+        val cfg = """{"sites":[{"name":"甲","type":1,"api":"https://a.com/api.php/provide/vod/"}]}"""
+        val b64 = Base64.encode(cfg.encodeToByteArray())
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10) +
+            "JFIF\u0000\u0001\u0002binaryjunk".encodeToByteArray() + "nalFoySJ**".encodeToByteArray() + b64.encodeToByteArray()
+        assertEquals(cfg, ConfigText.unwrapBytes(jpeg))
+        var seenUa = ""
+        Http.clientOverride = mock { req ->
+            seenUa = req.headers[io.ktor.http.HttpHeaders.UserAgent] ?: ""
+            if (seenUa.contains("Mozilla")) respond("<!DOCTYPE html><html>导航</html>", HttpStatusCode.OK)
+            else respond(jpeg, HttpStatusCode.OK, headersOf("Content-Type", "image/x-ms-bmp"))
+        }
+        val stores = newStores()
+        val r = ImportStore.importSourceText(stores, "http://fty.example.com/tv")
+        assertIs<ImportOutcome.Ok>(r, r.message)
+        assertEquals(1, stores.loadVodSources().size)
+        assertTrue(seenUa.startsWith("okhttp"), seenUa)
+        // 2423 AES-CBC 加密配置（openssl 生成的向量：key=testkey123 补零，iv=iv12345678900 补零）
+        val enc = "2423746573746b65793132332324c5e38800fbbf094ccd205887235641106be73aceac26b44f96f0caf45e7a6ef9791286104fb1be87250cef1c5234441652031b126c988172f1caa4c3b027107a7aa99227a5048fe7c8306db349cc1750338b63b0ed79434d7c1375abb232179b69763132333435363738393030"
+        val plain = ConfigText.unwrap(enc)
+        assertTrue(plain.contains("\"sites\""), plain)
+        val s2 = newStores()
+        val r2 = ImportStore.importSourceText(s2, enc)
+        assertIs<ImportOutcome.Ok>(r2, r2.message)
+        assertEquals(1, s2.loadVodSources().size)
+    }
 }

@@ -118,6 +118,11 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
     private fun libVlcOptions(): ArrayList<String> = baseOptions().apply {
         // 画质增强（默认关）：VLC sharpen 锐化滤镜。硬解直出时滤镜要过一遍画面，费性能，
         // 只在用户开了开关才加；选项进了共享 LibVLC 的 key，开关变了下次起播建新实例生效。
+        // 音量均衡（默认开）：normvol 动态归一，响压低小拉高；音频滤镜很轻，盒子可开。选项进共享实例 key，开关变下次起播生效。
+        if (com.linas.zxys.data.AudioNormalize.enabled && profile != VlcProfile.MUSIC) {
+            add("--audio-filter=normvol")
+            add("--norm-max-level=0.9")
+        }
         if (com.linas.zxys.data.VideoEnhance.enabled && profile != VlcProfile.MUSIC) {
             add("--video-filter=sharpen")
             add("--sharpen-sigma=0.12")

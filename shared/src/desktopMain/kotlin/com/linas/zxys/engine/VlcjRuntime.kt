@@ -214,6 +214,10 @@ object VlcjRuntime {
         )
         // 软解多线程：0=自动（按逻辑核数）；只在软解档加，硬解档不掺和（硬解的线程归驱动/avcodec-hw）。
         if (hwMode == VlcjHwMode.SOFT) base += "--avcodec-threads=0"
+        // 音量均衡（默认开）：normvol 动态归一，响压低小拉高
+        if (com.linas.zxys.data.AudioNormalize.enabled) {
+            base += listOf("--audio-filter=normvol", "--norm-max-level=0.9")
+        }
         // 画质增强（默认关）：VLC sharpen 锐化滤镜（桌面软解，过滤镜代价可控）
         if (com.linas.zxys.data.VideoEnhance.enabled) {
             base += listOf("--video-filter=sharpen", "--sharpen-sigma=0.12")
@@ -238,7 +242,7 @@ object VlcjRuntime {
     @Synchronized
     fun factory(profile: VlcjProfile, hwMode: VlcjHwMode? = null): MediaPlayerFactory? {
         val mode = hwMode ?: defaultHwMode()
-        val key = profile.name + "+" + mode.name + if (com.linas.zxys.data.VideoEnhance.enabled) "+enh" else ""
+        val key = profile.name + "+" + mode.name + (if (com.linas.zxys.data.VideoEnhance.enabled) "+enh" else "") + (if (com.linas.zxys.data.AudioNormalize.enabled) "+norm" else "")
         factories[key]?.let { return it }
         if (!discover()) return null
         return try {

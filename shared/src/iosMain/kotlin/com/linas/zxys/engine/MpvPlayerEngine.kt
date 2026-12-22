@@ -140,6 +140,8 @@ class MpvPlayerEngine(
     private fun applyEnhance() {
         if (released) return
         try {
+            // 音量均衡（默认开）：dynaudnorm 实时动态归一（loudnorm 延迟大、直播不合适）；关时清掉滤镜链
+            native.putProperty("af", if (com.linas.zxys.data.AudioNormalize.enabled) "dynaudnorm=f=150:g=15" else "")
             if (com.linas.zxys.data.VideoEnhance.enabled) {
                 native.putProperty("scale", "ewa_lanczossharp")
                 native.putProperty("cscale", "ewa_lanczossharp")

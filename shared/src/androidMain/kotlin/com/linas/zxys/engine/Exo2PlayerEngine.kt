@@ -124,7 +124,9 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
         get() = watchdog.switching
         set(v) { watchdog.switching = v }
 
+    private val loudness = AndroidLoudness()
     private val listener = object : Player.EventListener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) { loudness.apply(audioSessionId) }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             activity = SystemClock.elapsedRealtime()
             if (isPlaying && (started || current?.audioOnly == true)) {
@@ -513,6 +515,7 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
     }
 
     override fun release() {
+        loudness.release()
         stop()
         host?.detach()
         host = null

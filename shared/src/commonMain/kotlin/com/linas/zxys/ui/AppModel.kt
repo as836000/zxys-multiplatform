@@ -107,13 +107,22 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     /** 画质增强（高质量缩放+锐化，默认关；引擎起播时读 VideoEnhance.enabled）。 */
     var videoEnhance by mutableStateOf(prefsObj().optBoolean("videoEnhance", false))
         private set
+    /** 音量均衡（响压低小拉高，默认开；引擎起播时读 AudioNormalize.enabled）。 */
+    var audioNormalize by mutableStateOf(prefsObj().optBoolean("audioNormalize", true))
+        private set
     init {
         com.linas.zxys.platform.NativePlayers.preferred = playerKernel
         com.linas.zxys.data.VideoEnhance.enabled = videoEnhance
+        com.linas.zxys.data.AudioNormalize.enabled = audioNormalize
     }
     fun changeVideoEnhance(on: Boolean) {
         videoEnhance = on
         com.linas.zxys.data.VideoEnhance.enabled = on
+        savePrefs()
+    }
+    fun changeAudioNormalize(on: Boolean) {
+        audioNormalize = on
+        com.linas.zxys.data.AudioNormalize.enabled = on
         savePrefs()
     }
     fun changePlayerKernel(k: com.linas.zxys.platform.PlayerKernel) {
@@ -131,6 +140,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             put("kernel", playerKernel.id)
             put("kernelV", 2)
             put("videoEnhance", videoEnhance)
+            put("audioNormalize", audioNormalize)
         })
     }
 

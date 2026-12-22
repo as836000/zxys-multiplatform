@@ -602,6 +602,46 @@ object VodClient {
 
     suspend fun fetchTextResult(url: String): Result<String> = Http.getTextResult(url, 30_000)
 
+    /**
+     * 导入专用拉取：不用浏览器 UA（饭太硬这类源认 UA，浏览器 UA 只给导航网页，okhttp UA 才给图片藏的配置，
+     * 和 OK 一样）。先按字节拉、认图片藏配置/加密配置，认不出再按 charset 解文本；
+     * 回的是网页（HTML）时才退浏览器 UA 再拉一次（有些采集站只认浏览器 UA），哪边不是网页用哪边。
+     */
+    suspend fun fetchImportTextResult(url: String): Result<String> {
+        suspend fun once(ua: String): Result<String> = try {
+            val r = Http.rawGet(url, 30_000, Http.MAX_TEXT_BYTES, mapOf(io.ktor.http.HttpHeaders.UserAgent to ua))
+            if (r.code !in 200..299) Result.failure(FetchException(FetchError.Http, "服务器回了 HTTP ${r.code}"))
+            else {
+                val bytes = maybeGunzip(r.bytes)
+                val text = ConfigText.unwrapBytes(bytes)
+                    ?: Http.charsetOf(r.contentType)?.let { decodeWithCharset(bytes, it) }
+                    ?: decodeText(bytes)
+                if (text.isBlank()) Result.failure(FetchException(FetchError.Empty, "服务器回了空内容（HTTP ${r.code}）")) else Result.success(text)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e::class.simpleName in setOf("HttpRequestTimeoutException", "ConnectTimeoutException", "SocketTimeoutException", "TimeoutCancellationException"))
+                Result.failure(FetchException(FetchError.Network, "连接超时")) else throw e
+        } catch (e: FetchException) {
+            Result.failure(e)
+        } catch (e: Throwable) {
+            Result.failure(Http.mapNetworkError(e))
+        }
+        fun isHtml(t: String): Boolean {
+            val s = t.trimStart().lowercase()
+            return s.startsWith("<!doctype") || s.startsWith("<html")
+        }
+        val first = once("okhttp/4.12.0")
+        val body = first.getOrNull()
+        if (body != null && !isHtml(body)) return first
+        val second = once(Http.UA)
+        val body2 = second.getOrNull()
+        return when {
+            body2 != null && !isHtml(body2) -> second
+            body != null -> first
+            else -> second
+        }
+    }
+
     suspend fun fetchText(url: String): String? = Http.getTextResult(url, 30_000).getOrNull()
 
     suspend fun fetchBytesResult(url: String, ua: String = "", maxBytes: Int = Http.DEFAULT_MAX_BYTES): Result<ByteArray> =
