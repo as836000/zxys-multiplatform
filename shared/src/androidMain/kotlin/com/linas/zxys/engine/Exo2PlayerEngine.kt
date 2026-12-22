@@ -254,7 +254,7 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
         started = false
         try {
             prepare(r.copy(startMs = pos, externalSubtitles = list), r.url)
-            player?.playWhenReady = !wasPaused
+            player?.setPlayWhenReady(!wasPaused)
         } catch (e: Throwable) { failStart(e) }
     }
 
@@ -276,7 +276,7 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
             if (pp !== p) return@launch
             if (live) pp.seekToDefaultPosition()
             pp.retry()
-            pp.playWhenReady = !userPausedFlag
+            pp.setPlayWhenReady(!userPausedFlag)
             activity = SystemClock.elapsedRealtime()
         }
         return true
@@ -387,8 +387,8 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
             MergingMediaSource(*parts.toTypedArray())
         }
         if (req.startMs > 0) p.setMediaSource(source, req.startMs) else p.setMediaSource(source)
-        p.playbackParameters = PlaybackParameters(req.speed.coerceIn(0.25f, 4f))
-        p.playWhenReady = true
+        p.setPlaybackParameters(PlaybackParameters(req.speed.coerceIn(0.25f, 4f)))
+        p.setPlayWhenReady(true)
         p.prepare()
         playWall = SystemClock.elapsedRealtime()
         activity = playWall
@@ -498,7 +498,7 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
         val t = (p.currentPosition + deltaMs).coerceAtLeast(0L)
         p.seekTo(if (d > 0) t.coerceAtMost(d - 1000).coerceAtLeast(0L) else t)
     }
-    override fun setSpeed(speed: Float) { player?.playbackParameters = PlaybackParameters(speed.coerceIn(0.25f, 4f)) }
+    override fun setSpeed(speed: Float) { player?.setPlaybackParameters(PlaybackParameters(speed.coerceIn(0.25f, 4f))) }
 
     override fun stop() {
         pending = null
