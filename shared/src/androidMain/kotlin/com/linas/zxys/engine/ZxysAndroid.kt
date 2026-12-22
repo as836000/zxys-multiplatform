@@ -68,15 +68,23 @@ object ZxysAndroid {
         // 0.4.15：天猫魔盒 YunOS 系统框架带旧 Guava 盖住 APK 里的 → Media3 一建播放器就 NoSuchMethodError 闪退。
         // 启动时探一次：用不了就不注册系统原生内核（只用 libVLC），预载/段落缓存（Media3 SimpleCache）也不接。
         val exoProblem = Media3Probe.problem()
-        if (exoProblem == null) {
+        if (exoProblem == null && android.os.Build.VERSION.SDK_INT >= 23) {
             com.linas.zxys.platform.NativePlayers.factory = { live -> ExoPlayerEngine(live) }
             // 0.4.11：下集预载 / 段落磁盘缓存
             com.linas.zxys.data.MediaPrefetch.impl = { r -> AndroidPrefetch.prefetch(r) }
             com.linas.zxys.data.MediaPrefetch.clear = { MediaCache.clear() }
             com.linas.zxys.data.MediaPrefetch.usedBytes = { MediaCache.usedBytes() }
         } else {
-            com.linas.zxys.platform.NativePlayers.disable(exoProblem)
-            try { com.linas.zxys.data.CrashLog.trail("系统原生内核停用：$exoProblem") } catch (_: Throwable) { }
+            // 盒子专用内核 ExoPlayer2 2.13.3（只调旧 Guava 就有的方法，见 Exo2PlayerEngine 头注释）：
+            // 替代原来「固定 libVLC」，默认先播它、播不了自动换 libVLC，设置里也能手动切回。
+            // 起播守护放宽到点播 25 秒 / 直播 15 秒（盒子起播慢，10 秒会误切，今早换源事故同款教训）。
+            com.linas.zxys.platform.NativePlayers.factory = { live -> Exo2PlayerEngine(live) }
+            com.linas.zxys.platform.NativePlayers.nativeName = "ExoPlayer2（盒子）"
+            com.linas.zxys.platform.NativePlayers.defaultKernel = com.linas.zxys.platform.PlayerKernel.Native
+            com.linas.zxys.platform.NativePlayers.boxLegacyKernel = true
+            com.linas.zxys.platform.NativePlayers.vodTimeoutMs = 25_000L
+            com.linas.zxys.platform.NativePlayers.liveTimeoutMs = 15_000L
+            try { com.linas.zxys.data.CrashLog.trail("盒子内核 ExoPlayer2 上岗（Media3 不可用：" + (exoProblem ?: "SDK<23") + "）") } catch (_: Throwable) { }
         }
         // 0.4.16：spider parse=1 / CMS 解析页网页嗅探（fix16 WebSniffScreen：不挂界面的 WebView）
         com.linas.zxys.platform.WebSniff.host = { url, onUrl, onError -> com.linas.zxys.platform.AndroidWebSniffer(url, onUrl, onError) }

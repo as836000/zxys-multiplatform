@@ -93,9 +93,14 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         private set
 
     /** 0.4.9：默认播放内核（系统原生 / 备用）。 */
-    var playerKernel by mutableStateOf(prefsObj().optString("kernel", "").let { k ->
-        // 没选过 = 平台默认（0.4.15 起安卓 6.0 以下 libVLC，0.4.28 起安卓全版本 + Windows 默认备用）；选过以存档为准，不静默覆盖；系统原生用不了时 PlayerEngines 本来就只给备用
-        if (k.isBlank()) com.linas.zxys.platform.NativePlayers.defaultKernel
+    var playerKernel by mutableStateOf(prefsObj().let { prefs ->
+        val k = prefs.optString("kernel", "")
+        // 没选过 = 平台默认（0.4.15 起安卓 6.0 以下 libVLC，0.4.28 起安卓全版本 + Windows 默认备用）；选过以存档为准，不静默覆盖
+        // 盒子 ExoPlayer2 上岗迁移：老盒子以前没得选、存档里的「备用」是被 savePrefs 顺手写下的，不是真选择，
+        // kernelV<2 时默认改 ExoPlayer2；之后用户在设置里改的（savePrefs 写 kernelV=2）照存档走，libVLC 仍可切回。
+        if (com.linas.zxys.platform.NativePlayers.boxLegacyKernel && prefs.optInt("kernelV", 0) < 2)
+            com.linas.zxys.platform.PlayerKernel.Native
+        else if (k.isBlank()) com.linas.zxys.platform.NativePlayers.defaultKernel
         else com.linas.zxys.platform.PlayerKernel.of(k)
     })
         private set
@@ -124,6 +129,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             put("focusOutline", focusOutline)
             put("backdrop", backdropLevel)
             put("kernel", playerKernel.id)
+            put("kernelV", 2)
             put("videoEnhance", videoEnhance)
         })
     }

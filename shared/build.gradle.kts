@@ -89,6 +89,9 @@ kotlin {
                 implementation(libs.media3.exoplayer.hls)
                 implementation(libs.media3.exoplayer.dash)
                 implementation(libs.media3.datasource.okhttp)
+                // 盒子专用内核 ExoPlayer2 2.13.3（Media3 撞旧 Guava 的老盒子才启用，见 Exo2PlayerEngine）
+                implementation(libs.exoplayer2.core)
+                implementation(libs.exoplayer2.hls)
                 // 安全存储（SecretStore → SecureStore actual）
                 implementation(libs.androidx.security.crypto)
                 // jar 爬虫的宿主依赖：jar 自身不带、宿主必须提供（旧版 12.9 依赖表原样）

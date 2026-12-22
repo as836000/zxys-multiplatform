@@ -16,6 +16,15 @@ import org.videolan.libvlc.util.VLCVideoLayout
 @Composable
 actual fun PlatformPlayerSurface(engine: PlayerEngine, modifier: Modifier) {
     // 0.4.9：系统原生内核（ExoPlayer）用自己的 SurfaceView 画面
+    if (engine is com.linas.zxys.engine.Exo2PlayerEngine) {
+        AndroidView(
+            factory = { ctx -> com.linas.zxys.engine.Exo2VideoLayout(ctx) },
+            modifier = modifier,
+            onRelease = { engine.attachSurface(null) },
+            update = { engine.attachSurface(it) }
+        )
+        return
+    }
     if (engine is com.linas.zxys.engine.ExoPlayerEngine) {
         AndroidView(
             factory = { ctx -> com.linas.zxys.engine.ExoVideoLayout(ctx) },

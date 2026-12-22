@@ -56,6 +56,8 @@ object NativePlayers {
     /** 默认内核多久还没出画面就自动换另一个内核（点播 / 直播）。直播比播放页 5 秒换线早一点。 */
     var vodTimeoutMs = 10_000L
     var liveTimeoutMs = 4_500L
+    /** 盒子专用 ExoPlayer2 内核在岗（安卓老盒子 Media3 撞旧 Guava 时平台置 true）：旧存档里的「备用」不是真选择，AppModel 迁移默认到它。 */
+    var boxLegacyKernel = false
     var nativeName = "系统播放器"
     var backupName = "VLC"
 }
