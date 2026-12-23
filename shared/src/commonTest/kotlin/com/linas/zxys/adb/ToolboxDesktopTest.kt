@@ -313,17 +313,20 @@ class ToolboxDesktopTest {
 
     @Test
     fun openGlCrashDowngradePredicate() {
-        // 截图那种：会话标记还在，渲染 OPENGL 是最后一步
-        assertTrue(CrashLog.openGlCrashDowngrade(true, "12-18 12:07:32 渲染 OPENGL"))
-        // 后面还有播放足迹也认（崩溃可能发生在开播后）
-        assertTrue(CrashLog.openGlCrashDowngrade(true, "12-18 12:07:32 渲染 OPENGL\n12-18 12:07:40 播放中"))
+        val start = 1_700_000_000_000L
+        // 启动后几秒渲染 OPENGL 就没正常退出：降级一次
+        assertTrue(CrashLog.openGlCrashDowngrade(true, "12-23 14:59:36 渲染 OPENGL @${start + 5_000}", start))
+        // 用了很久才异常退出（强杀/更新覆盖）不降级，别误锁软件渲染（心跳存活时刻离启动 1 小时）
+        assertFalse(CrashLog.openGlCrashDowngrade(true, "12-23 14:59:36 渲染 OPENGL @${start + 5_000}", start, start + 3_600_000))
+        // 没有 @epoch 的旧足迹不降级
+        assertFalse(CrashLog.openGlCrashDowngrade(true, "12-18 12:07:32 渲染 OPENGL", start))
         // 正常退出过（会话标记已删）不降级
-        assertFalse(CrashLog.openGlCrashDowngrade(false, "12-18 12:07:32 渲染 OPENGL"))
+        assertFalse(CrashLog.openGlCrashDowngrade(false, "12-23 14:59:36 渲染 OPENGL @${start + 5_000}", start))
         // 实际是 Direct3D / 软件渲染的不降级
-        assertFalse(CrashLog.openGlCrashDowngrade(true, "12-18 12:07:32 渲染 DIRECT3D"))
-        assertFalse(CrashLog.openGlCrashDowngrade(true, "12-18 12:07:32 渲染 SOFTWARE"))
+        assertFalse(CrashLog.openGlCrashDowngrade(true, "12-23 14:59:36 渲染 DIRECT3D @${start + 5_000}", start))
+        assertFalse(CrashLog.openGlCrashDowngrade(true, "12-23 14:59:36 渲染 SOFTWARE_FAST @${start + 5_000}", start))
         // 没有足迹不降级
-        assertFalse(CrashLog.openGlCrashDowngrade(true, "（无）"))
+        assertFalse(CrashLog.openGlCrashDowngrade(true, "（无）", start))
     }
 
     // 0.4.29：壁纸分类路由（扩展名+文件头双路校验，图片进 static、mp4 进 dynamic、伪装/其它拒绝）

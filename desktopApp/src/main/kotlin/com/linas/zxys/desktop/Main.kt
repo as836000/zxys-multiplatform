@@ -69,16 +69,12 @@ internal fun chooseRenderApi(): String {
     if (env.isNotEmpty() || prop.isNotEmpty()) return "user:" + prop.ifEmpty { env }
     val os = System.getProperty("os.name").orEmpty().lowercase()
     if (os.contains("win")) {
-        // OpenGL 原生闪退降级：上次实际落到 OpenGL 且在前台被干掉（截图「渲染 OPENGL」后无堆栈原生退出），
-        // 这次直接软件渲染并落盘标记，避免每次启动重复 Direct3D → OpenGL → 闪退的死循环。
-        // 用户在「上次闪退日志」点「清除记录」会清掉标记，之后恢复硬件默认；显式设了环境变量/属性的走上面分支，不受这里影响。
+        // OpenGL 原生闪退降级（一次性）：只认上次启动 2 分钟内死在 OpenGL 渲染，命中这次走软件渲染，
+        // 不落盘锁——下次启动自动重试硬件，正常退出也清标记。旧版落盘锁 3 天会循环误判（2026-12-23 实测拖动卡），
+        // 存量标记启动时直接作废。显式设了环境变量/属性的走上面分支，不受这里影响。
         try {
-            if (com.linas.zxys.data.CrashLog.renderSoftwareForced) {
-                System.setProperty("skiko.renderApi", "SOFTWARE")
-                return "downgraded:SOFTWARE"
-            }
+            com.linas.zxys.data.CrashLog.clearRenderSoftwareMark()
             if (com.linas.zxys.data.CrashLog.lastCrashWasOpenGlRender()) {
-                com.linas.zxys.data.CrashLog.renderSoftwareForced = true
                 System.setProperty("skiko.renderApi", "SOFTWARE")
                 return "crash-openGL-fallback:SOFTWARE"
             }
@@ -167,7 +163,12 @@ private fun zxysMain() = application {
             val actual = runCatching { window.renderApi.toString() }.getOrDefault("?")
             applyActualRenderApi(actual)
             smoke("RENDER_API_ACTUAL $actual")
-            com.linas.zxys.data.CrashLog.trail("渲染 $actual")
+            com.linas.zxys.data.CrashLog.trail("渲染 $actual @${com.linas.zxys.data.nowMs()}")
+            // 会话心跳：证明进程活了多久，异常退出时渲染降级判定靠它区分「刚启动就崩」和「用了很久被强杀」
+            while (true) {
+                kotlinx.coroutines.delay(30_000)
+                runCatching { com.linas.zxys.data.CrashLog.sessionHeartbeat() }
+            }
         }
         // 0.4.2：鼠标侧键「后退」（Windows XButton1 / Mac 第 4 键 = AWT button 4）= 返回
         DisposableEffect(Unit) {

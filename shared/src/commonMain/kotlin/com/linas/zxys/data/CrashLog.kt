@@ -137,10 +137,15 @@ object CrashLog {
 
     private fun trailText(): String = readText(trailFile())?.takeIf { it.isNotBlank() } ?: "（无）"
 
-    /** 有界面进前台（安卓：第一个 Activity onStart）。 */
-    fun sessionForeground() = writeText(sessionFile(), "1")
-    /** 全部界面退后台（安卓：最后一个 Activity onStop）——正常离开。 */
-    fun sessionBackground() = delete(sessionFile())
+    /** 有界面进前台（安卓：第一个 Activity onStart）。内容记「启动时刻|最近存活时刻」，供渲染降级判定「是不是刚启动就崩」。 */
+    fun sessionForeground() { val t = nowMs(); writeText(sessionFile(), "$t|$t") }
+    /** 桌面心跳：只更新存活时刻。用了很久才异常退出的，存活时刻离启动很远，渲染降级判定不会误判。 */
+    fun sessionHeartbeat() {
+        val start = readText(sessionFile())?.substringBefore('|')?.toLongOrNull() ?: return
+        writeText(sessionFile(), "$start|${nowMs()}")
+    }
+    /** 全部界面退后台（安卓：最后一个 Activity onStop）——正常离开。正常退出顺带清掉软件渲染降级标记。 */
+    fun sessionBackground() { delete(sessionFile()); delete(renderSoftFile()) }
 
     /**
      * 0.2.6：原生崩溃没有 Java 堆栈，靠平台补一段系统日志（安卓：本进程能读到的 logcat，
@@ -235,39 +240,38 @@ object CrashLog {
     }
 
     // ---- Windows OpenGL 渲染原生崩溃降级（桌面 chooseRenderApi 用）----
-    // 现象：默认 Direct3D 起不来时 Skiko 退到 OpenGL，上次实际渲染记为 OPENGL 后在前台原生崩溃（无 Java 堆栈）。
-    // 每次启动都重复 DIRECT3D→OPENGL→闪退。命中时桌面端直接改软件渲染并落盘标记，不再循环；用户在崩溃弹窗/设置点「清除记录」会清掉标记，可重新试硬件渲染。
-
-    /** 纯判断（可测）：会话标记还在（上次前台没正常退出）且最后一条渲染足迹是 OPENGL。 */
-    fun openGlCrashDowngrade(sessionAlive: Boolean, trail: String): Boolean {
-        if (!sessionAlive) return false
-        val lastRender = trail.lines().map { it.trim() }.filter { it.contains("渲染") }.lastOrNull() ?: return false
-        return lastRender.contains("OPENGL", ignoreCase = true)
-    }
-
-    /** 上次是不是死在 OpenGL 渲染上（会话标记 + 足迹都在本进程启动选择渲染方式时还没被清理）。 */
-    fun lastCrashWasOpenGlRender(): Boolean =
-        openGlCrashDowngrade(sessionAlive = readText(sessionFile()) != null, trail = trailText())
+    // 现象：默认 Direct3D 起不来时 Skiko 退到 OpenGL，刚启动就在 OpenGL 上原生崩溃（无 Java 堆栈）。
+    // 命中时桌面端那一次启动改软件渲染（一次性、不落盘锁），下次启动自动重试硬件；判定收紧见下。
 
     /**
-     * 已降级软件渲染的落盘标记（清记录时随 clear() 一并删除）。
-     * 标记带版本号+时间戳，3 天过期、升版失效：一次误判（强杀/双开/更新覆盖都算「没正常退出」）
-     * 不能把播放永久锁进软件渲染（CPU 整窗重画，画面几 fps 跳，Lin 2026-12-18 实测「播放器修坏了」）。
-     * 旧格式标记（内容 "1"，无版本时间）一律作废，升级后自动恢复硬件渲染重试。
+     * 纯判断（可测）：只认「启动后短时间内死在 OpenGL 渲染」。
+     * 会话标记还在（上次没正常退出）+ 最后一条渲染足迹是 OPENGL + 渲染时刻（足迹里 @epoch 毫秒）
+     * 在会话启动后 [windowMs] 内 + 心跳存活时刻离启动也不超过 [windowMs]（真的是刚启动就死的）。
+     * 用了很久才异常退出（强杀/更新覆盖/双开都算）不降级——
+     * 2026-12-23 Lin 实测：旧判定把这种误判锁进软件渲染 3 天，版本号没升「升版失效」不触发，循环误判拖动卡。
+     * 没有 @epoch 的旧足迹一律不降级。
      */
-    var renderSoftwareForced: Boolean
-        get() {
-            val raw = readText(renderSoftFile())?.trim() ?: return false
-            val parts = raw.split('|')
-            val ver = parts.getOrNull(0).orEmpty()
-            val at = parts.getOrNull(1)?.toLongOrNull() ?: 0L
-            val valid = ver == com.linas.zxys.platform.AppInfo.VERSION_NAME &&
-                at > 0 && nowMs() - at in 0 until 3L * 24 * 3600 * 1000
-            if (!valid) delete(renderSoftFile())
-            return valid
-        }
-        set(v) {
-            if (v) writeText(renderSoftFile(), com.linas.zxys.platform.AppInfo.VERSION_NAME + "|" + nowMs())
-            else delete(renderSoftFile())
-        }
+    fun openGlCrashDowngrade(sessionAlive: Boolean, trail: String, sessionStartMs: Long = 0L, lastAliveMs: Long = 0L, windowMs: Long = 120_000L): Boolean {
+        if (!sessionAlive || sessionStartMs <= 0L) return false
+        if (lastAliveMs - sessionStartMs > windowMs) return false
+        val lastRender = trail.lines().map { it.trim() }.filter { it.contains("渲染") }.lastOrNull() ?: return false
+        if (!lastRender.contains("OPENGL", ignoreCase = true)) return false
+        val at = lastRender.substringAfterLast('@', "").trim().toLongOrNull() ?: return false
+        return at - sessionStartMs in 0..windowMs
+    }
+
+    /** 上次是不是刚启动就死在 OpenGL 渲染上（会话标记 + 足迹都在本进程启动选择渲染方式时还没被清理）。 */
+    fun lastCrashWasOpenGlRender(): Boolean {
+        val parts = readText(sessionFile())?.trim()?.split('|') ?: return false
+        val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+        val alive = parts.getOrNull(1)?.toLongOrNull() ?: start
+        return openGlCrashDowngrade(sessionAlive = start > 0L, trail = trailText(), sessionStartMs = start, lastAliveMs = alive)
+    }
+
+    /**
+     * 旧版软件渲染降级标记一律作废：降级只用一次（命中的那次启动走软件渲染，不再落盘锁），
+     * 下次启动自动重试硬件；正常退出也清（见 sessionBackground）。启动选渲染方式前调一次清掉存量标记，
+     * 升级后立刻恢复硬件渲染，不用等过期、不用点「清除记录」。
+     */
+    fun clearRenderSoftwareMark() = delete(renderSoftFile())
 }
