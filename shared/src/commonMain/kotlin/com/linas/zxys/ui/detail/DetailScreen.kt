@@ -43,7 +43,6 @@ import com.linas.zxys.data.VodClient
 import com.linas.zxys.data.VodDetail
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.data.WatchProgress
-import com.linas.zxys.data.sniffIfPage
 import com.linas.zxys.data.stripSourceDomainPrefix
 import com.linas.zxys.data.ParseResolver
 import com.linas.zxys.data.PlayerConfig
@@ -213,24 +212,24 @@ fun DetailScreen(route: Route.Detail) {
                         .onFailure { e ->
                             if (e is NeedsSniffingException && e.pageUrl.isNotBlank()) {
                                 // Task 20：parse=1 的线路——安卓开 WebView 嗅探直链，嗅到了回填起播（fix16）；
-                                // 其他平台（旧版没有 WebView 嗅探）照旧静态抓页面，抓不到也进播放器走同一条兜底链（12.45）
+                                // 其他平台走静态解析队列（type 0 解析线路逐条试），抓不到也进播放器走同一条兜底链（12.45）
                                 if (webSniff) {
                                     startSniff(d, line, ep, pos, e.pageUrl)
                                     return@launch
                                 }
-                                url = sniffIfPage(e.pageUrl)
+                                url = ParseResolver.resolvePage(app.stores, line.name, e.pageUrl)
                             } else {
                                 app.toast(if (e is NeedsSniffingException) "该线路需要嗅探解析，暂不支持直连播放" else "这集解析失败，换一集试试")
                                 return@launch
                             }
                         }
                 } else if (url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
-                    // 12.46：CMS 解析页先嗅探再播（安卓 WebView 嗅探，15 秒超时同 sniffTimeoutMs）；嗅探空结果照样进播放器，播不了走兜底链
+                    // 12.46：CMS 解析页/平台线先解析再播（安卓 WebView 嗅探队列；其他平台静态解析队列）；空结果照样进播放器，播不了走兜底链
                     if (webSniff) {
                         startSniff(d, line, ep, pos, ep.url)
                         return@launch
                     }
-                    url = sniffIfPage(url)
+                    url = ParseResolver.resolvePage(app.stores, line.name, url)
                 }
                 launchPlayer(d, line, ep, url, headers, pos)
             } catch (e: CancellationException) {

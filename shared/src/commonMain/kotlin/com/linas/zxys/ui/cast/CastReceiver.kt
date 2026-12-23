@@ -17,7 +17,7 @@ import com.linas.zxys.data.MediaUrls
 import com.linas.zxys.data.MergedChannel
 import com.linas.zxys.data.NeedsSniffingException
 import com.linas.zxys.data.VodSource
-import com.linas.zxys.data.sniffIfPage
+import com.linas.zxys.data.ParseResolver
 import com.linas.zxys.net.localIpv4s
 import com.linas.zxys.platform.AppInfo
 import com.linas.zxys.platform.DeviceControls
@@ -251,7 +251,7 @@ object CastReceiver {
                 headers = ok.second
             } else {
                 val e = r.exceptionOrNull()
-                if (e is NeedsSniffingException && e.pageUrl.isNotBlank()) eps[idx] = Episode(ep.name, sniffIfPage(e.pageUrl))
+                if (e is NeedsSniffingException && e.pageUrl.isNotBlank()) eps[idx] = Episode(ep.name, ParseResolver.resolvePage(a.stores, flag, e.pageUrl))
                 else { a.toast("这集解析失败：" + (e?.message ?: "")); return null }
             }
         }

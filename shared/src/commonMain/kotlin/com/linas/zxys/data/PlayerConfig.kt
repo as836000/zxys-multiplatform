@@ -55,8 +55,9 @@ object PlayerConfig {
     const val parseApiMaxTries = 3
     /** type 0 网页解析嗅探队列最多试几条（原页面兜底不算）。 */
     const val parseWebMaxTries = 5
-    /** 嗅探队列里每条等多久没拦到直链就换下一条（单条队列仍用 sniffTimeoutMs）。起播优化：12s→6s，会员链接少等一半。 */
-    const val sniffQueueTimeoutMs = 6000L
+    /** 嗅探/静态解析队列里每条等多久没拿到直链就换下一条（单条 WebView 队列仍用 sniffTimeoutMs）。
+     *  2026-12-23 放宽 6s→12s：解析站 JS 取流（iframe + api 请求）常超 6 秒，太紧会误杀活线。 */
+    const val sniffQueueTimeoutMs = 12000L
 
     /** 0.4.30：起播失败先试同源其他线路，同源试完自动换下一个源（用户 2026-12-21 要求；fix16 曾只同源）。 */
     const val autoSwitchOtherSource = true

@@ -136,6 +136,28 @@ object Http {
         }
     }
 
+    /** 表单 POST（解析站 api.php 这类 x-www-form-urlencoded 接口用），返回原始响应不抛状态码。 */
+    suspend fun rawPostForm(
+        url: String,
+        formBody: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 30_000
+    ): RawResponse {
+        return current().preparePost(url) {
+            timeout {
+                connectTimeoutMillis = timeoutMs
+                socketTimeoutMillis = timeoutMs
+                requestTimeoutMillis = timeoutMs * 2
+            }
+            header(HttpHeaders.UserAgent, UA)
+            headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
+            setBody(TextContent(formBody, ContentType.Application.FormUrlEncoded))
+        }.execute { resp ->
+            val bytes = resp.bodyAsChannel().readRemaining(1024 * 1024L + 1).readByteArray()
+            RawResponse(resp.status.value, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString())
+        }
+    }
+
     /** 带错误分类的文本 GET（VodClient.getTextResult）。 */
     suspend fun getTextResult(url: String, timeoutMs: Long = 30_000, ua: String = ""): Result<String> = try {
         val r = rawGet(url, timeoutMs, MAX_TEXT_BYTES, if (ua.isNotBlank()) mapOf(HttpHeaders.UserAgent to ua) else emptyMap())

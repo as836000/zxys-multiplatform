@@ -23,7 +23,7 @@ import com.linas.zxys.data.SearchFilter
 import com.linas.zxys.data.VodClient
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.data.nowMs
-import com.linas.zxys.data.sniffIfPage
+import com.linas.zxys.data.ParseResolver
 import com.linas.zxys.platform.AppLifecycle
 import com.linas.zxys.platform.PlayRequest
 import com.linas.zxys.platform.PlayerEngine
@@ -282,11 +282,15 @@ class PlayerController(
                         replaceSlot(idx, Episode(ep.name, u))
                     } ?: run {
                         val e = r?.exceptionOrNull()
-                        if (e is com.linas.zxys.data.NeedsSniffingException && e.pageUrl.isNotBlank()) url = sniffIfPage(e.pageUrl)
+                        if (e is com.linas.zxys.data.NeedsSniffingException && e.pageUrl.isNotBlank()) {
+                            // 换集/下一集与详情页首点同一条解析队列（静态版，四端一致）
+                            url = ParseResolver.resolvePage(stores, currentLineName, e.pageUrl)
+                            if (MediaUrls.isPlayableMediaUrl(url)) { resolvedIdx += idx; replaceSlot(idx, Episode(ep.name, url)) }
+                        }
                     }
                 } else if (!src.isEngineKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
-                    // 12.46：CMS 解析页先抓直链（抓不到原样交给播放器，失败走兜底链）
-                    url = sniffIfPage(url)
+                    // 12.46：CMS 解析页/平台线先过解析队列抓直链（抓不到原样交给播放器，失败走兜底链）
+                    url = ParseResolver.resolvePage(stores, currentLineName, url)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -555,8 +559,8 @@ class PlayerController(
                     val raw = resolveLineEpisodeUrl(target.url, cand.lineName)
                     if (gen != generation || idx != curIdx) return
                     if (!allowAfterFirstFrame && firstFrameMs != 0L) return
-                    // fix16：解析出的是播放页就先抓页面里的直链
-                    val url = sniffIfPage(raw)
+                    // fix16：解析出的是播放页/平台线就先过解析队列抓直链
+                    val url = ParseResolver.resolvePage(stores, cand.lineName, raw)
                     if (url.isNotBlank() && MediaUrls.isPlayableMediaUrl(url)) {
                         val key = playUrlKey(url)
                         if (key == null || key !in triedPlayUrls) {
@@ -1069,12 +1073,23 @@ class PlayerController(
         var url = ep.url
         if (src.isEngineKind && idx !in resolvedIdx && !MediaUrls.isLocalProxyUrl(url) && !(url.startsWith("http") && MediaUrls.looksLikeMediaUrl(url))) {
             val r = withTimeoutOrNull(PlayerConfig.resolveTimeoutMs) { app.repo.resolvePlay(src, currentLineName, url) }
-            val (u, h) = r?.getOrNull() ?: return null
-            if (h.isNotEmpty() && h != headers) return null // 下集要另一套头：不预载，起播时照常解析
-            url = u
-            if (idx !in switchedIndices) { replaceSlot(idx, Episode(ep.name, u)); resolvedIdx += idx }
+            val ok = r?.getOrNull()
+            if (ok == null) {
+                // 下集是平台线（parse=1）：预载也走同一条静态解析队列，解析到直链换进列表
+                val e = r?.exceptionOrNull()
+                if (e !is com.linas.zxys.data.NeedsSniffingException || e.pageUrl.isBlank()) return null
+                val u = ParseResolver.resolvePage(stores, currentLineName, e.pageUrl)
+                if (!MediaUrls.isPlayableMediaUrl(u)) return null
+                url = u
+                if (idx !in switchedIndices) { replaceSlot(idx, Episode(ep.name, u)); resolvedIdx += idx }
+            } else {
+                val (u, h) = ok
+                if (h.isNotEmpty() && h != headers) return null // 下集要另一套头：不预载，起播时照常解析
+                url = u
+                if (idx !in switchedIndices) { replaceSlot(idx, Episode(ep.name, u)); resolvedIdx += idx }
+            }
         } else if (!src.isEngineKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
-            val u = sniffIfPage(url)
+            val u = ParseResolver.resolvePage(stores, currentLineName, url)
             if (u == url || !MediaUrls.isPlayableMediaUrl(u)) return null
             url = u
             if (idx !in switchedIndices) replaceSlot(idx, Episode(ep.name, u))

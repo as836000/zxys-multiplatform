@@ -105,8 +105,22 @@ class VodRepository(
             for (line in d.lines) {
                 val ep = SearchFilter.findSameEpisode(line.episodes, epName, fallbackIndex) ?: continue
                 if (engine != null) {
-                    val resolved = engine.resolvePlay(source, line.name, ep.url).getOrNull() ?: continue
-                    out.add(AltSourceEp(line.name, Episode(ep.name, resolved.first)))
+                    val r = engine.resolvePlay(source, line.name, ep.url)
+                    val resolved = r.getOrNull()
+                    if (resolved != null) {
+                        out.add(AltSourceEp(line.name, Episode(ep.name, resolved.first)))
+                    } else {
+                        // 备选源这集是平台线（parse=1）：过静态解析队列，拿到直链才算可用候选
+                        val e = r.exceptionOrNull()
+                        if (e is NeedsSniffingException && e.pageUrl.isNotBlank()) {
+                            val u = ParseResolver.resolvePage(stores, line.name, e.pageUrl)
+                            if (MediaUrls.isPlayableMediaUrl(u)) out.add(AltSourceEp(line.name, Episode(ep.name, u)))
+                        }
+                    }
+                } else if (ep.url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(ep.url)) {
+                    // CMS 平台线同理：解析出直链才进候选，解析不到不塞页面链接给播放器
+                    val u = ParseResolver.resolvePage(stores, line.name, ep.url)
+                    if (MediaUrls.isPlayableMediaUrl(u)) out.add(AltSourceEp(line.name, Episode(ep.name, u)))
                 } else out.add(AltSourceEp(line.name, ep))
             }
             out
