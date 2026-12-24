@@ -98,7 +98,7 @@ object PlatformDirect {
         val durationSec = base.optLong("durationSec", 0L)
 
         // 3) dash 取流：bid 600 请求、未登录上限 720p 时回包自动降到 500 档。
-        // 实测（2026-12-24）：600/500 档内嵌 m3u8 只有 265ts（H.265），老盒子/转译机硬解不了会无首帧甚至原生崩；
+        // 实测（2026-12-24）：600/500 档内嵌 m3u8 只有 265ts（H.265），无硬解的转译机解不了会无首帧甚至原生崩；魔盒支持 265 硬解，拿 265 档。
         // bid 300 回的是 ts（H.264）。无 HEVC 硬解时先要 300 档 H.264，拿不到再试 600 且只收非 265 档。
         suspend fun dash(bid: String): JsonObject? {
             val u = "https://cache.video.iqiyi.com" +
@@ -162,8 +162,8 @@ object PlatformDirect {
             // 分片必须是绝对地址，相对分片写进本地列表会全 404。
             if (cand.startsWith("#EXTM3U") && cand.lineSequence().any { it.isNotBlank() && !it.startsWith("#") && !it.startsWith("http") }) continue
             val bid = v.optString("bid").toIntOrNull() ?: 0
-            // 同等条件下优先非 HEVC 档（bid 加权压过 265 档）
-            val score = bid + if (hevc) 0 else 10000
+            // 支持 HEVC 硬解（魔盒等）就按 bid 拿最高档、265 不降 264；不支持时 265 档上面已滤掉。
+            val score = bid + if (hevc) 1 else 0
             if (score > bestBid) {
                 bestBid = score
                 best = cand

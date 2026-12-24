@@ -63,8 +63,13 @@ object ZxysAndroid {
                     if (android.os.Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
                     else {
                         val n = info.name.lowercase()
-                        // 老系统没有 isHardwareAccelerated：软件解码器名（google/android/ffmpeg）不算硬解
-                        !n.contains("google") && !n.contains("android") && !n.contains("ffmpeg") && !n.contains("sw")
+                        // 老系统没有 isHardwareAccelerated：只认明确的软件解码器名。
+                        // 别用 contains("sw")：魔盒 Amlogic 硬解叫 OMX.amlogic.hevc.decoder.awesome，
+                        // awesome 里有 sw 子串，会被误判成软件解码、直取被迫降 H.264（Lin 2026-12-24 纠正魔盒支持 265）。
+                        val sw = n.startsWith("omx.google.") || n.startsWith("c2.android.") ||
+                            n.startsWith("omx.android.") || n.contains(".sw.") || n.endsWith(".sw") ||
+                            n.contains("ffmpeg") || n.contains("soft")
+                        !sw
                     }
             }
         } catch (_: Throwable) { false }

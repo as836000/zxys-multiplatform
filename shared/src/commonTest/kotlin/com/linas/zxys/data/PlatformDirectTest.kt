@@ -67,8 +67,9 @@ class PlatformDirectTest {
             "{\"bid\":\"500\",\"ff\":\"265ts\",\"m3u8\":\"" + h265.replace("\n", "\\n") + "\"}",
             "{\"bid\":\"300\",\"ff\":\"ts\",\"m3u8\":\"" + h264.replace("\n", "\\n") + "\"}"
         )
-        // 混合时优先 H.264 档，哪怕 bid 低
-        assertEquals(h264.trim(), PlatformDirect.pickIqiyiStream(mixed, 10, allowHevc = true)?.trim())
+        // 支持 HEVC 硬解（魔盒）混合时拿高 bid 的 265 档，不降 264；不支持才拿 264
+        assertEquals(h265.trim(), PlatformDirect.pickIqiyiStream(mixed, 10, allowHevc = true)?.trim())
+        assertEquals(h264.trim(), PlatformDirect.pickIqiyiStream(mixed, 10, allowHevc = false)?.trim())
     }
 
     @Test
