@@ -58,6 +58,9 @@ object PlayerConfig {
     /** 嗅探/静态解析队列里每条等多久没拿到直链就换下一条（单条 WebView 队列仍用 sniffTimeoutMs）。
      *  2026-12-23 放宽 6s→12s：解析站 JS 取流（iframe + api 请求）常超 6 秒，太紧会误杀活线。 */
     const val sniffQueueTimeoutMs = 12000L
+    /** 平台线直取（爱奇艺 dash / 优酷 ups）单请求超时与整段上限：直取失败要尽快落回 789 解析后备，别拖起播。 */
+    const val directReqTimeoutMs = 6000L
+    const val directTotalTimeoutMs = 10000L
 
     /** 0.4.30：起播失败先试同源其他线路，同源试完自动换下一个源（用户 2026-12-21 要求；fix16 曾只同源）。 */
     const val autoSwitchOtherSource = true

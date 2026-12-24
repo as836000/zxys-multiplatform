@@ -79,7 +79,11 @@ object Http {
 
     private fun current(): HttpClient = clientOverride ?: client
 
-    data class RawResponse(val code: Int, val bytes: ByteArray, val contentType: String?, val finalUrl: String)
+    // 响应头小写键表（优酷直取要读 mmstat 的 etag 作 utid）。
+    private fun headerMap(resp: io.ktor.client.statement.HttpResponse): Map<String, String> =
+        resp.headers.entries().associate { (k, v) -> k.lowercase() to (v.firstOrNull() ?: "") }
+
+    data class RawResponse(val code: Int, val bytes: ByteArray, val contentType: String?, val finalUrl: String, val headers: Map<String, String> = emptyMap())
 
     /**
      * 底层 GET：不抛网络异常以外的东西；超过 maxBytes 抛 FetchException(Parse, "文件过大…")。
@@ -110,7 +114,7 @@ object Http {
                 }
                 arr
             } else ByteArray(0)
-            RawResponse(code, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString())
+            RawResponse(code, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString(), headerMap(resp))
         }
     }
 
@@ -132,7 +136,7 @@ object Http {
             setBody(TextContent(jsonBody, ContentType.Application.Json))
         }.execute { resp ->
             val bytes = resp.bodyAsChannel().readRemaining(MAX_TEXT_BYTES.toLong() + 1).readByteArray()
-            RawResponse(resp.status.value, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString())
+            RawResponse(resp.status.value, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString(), headerMap(resp))
         }
     }
 
@@ -154,7 +158,7 @@ object Http {
             setBody(TextContent(formBody, ContentType.Application.FormUrlEncoded))
         }.execute { resp ->
             val bytes = resp.bodyAsChannel().readRemaining(1024 * 1024L + 1).readByteArray()
-            RawResponse(resp.status.value, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString())
+            RawResponse(resp.status.value, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString(), headerMap(resp))
         }
     }
 

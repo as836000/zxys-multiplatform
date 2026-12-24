@@ -238,7 +238,7 @@ object ParseResolver {
 
     /**
      * 页面链接 → 直链，四端同一条路（详情页首点非安卓、播放页换集/下一集/预载、投屏接收、换源备选都走这里）：
-     * type 1 接口轮询 → type 0 静态解析队列逐条试 → 原页面静态抓直链兜底。
+     * 平台直取（爱奇艺/优酷）→ type 1 接口轮询 → type 0 静态解析队列逐条试 → 原页面静态抓直链兜底。
      * 全失败回剥了尾巴的原页面地址，调用方照旧进播放器兜底链。
      * 已是媒体直链 / 非 http 地址原样返回（与 sniffIfPage 同款语义）。
      */
@@ -246,6 +246,8 @@ object ParseResolver {
         val pageUrl = stripZxysTail(pageUrl0)
         if (pageUrl.isBlank() || !pageUrl.startsWith("http")) return pageUrl0
         if (MediaUrls.isPlayableMediaUrl(pageUrl)) return pageUrl
+        // 平台线直取优先（爱奇艺 dash / 优酷 ups，免费与 UGC 不用解析）；失败再走下面的解析队列，789 退后备。
+        PlatformDirect.resolve(pageUrl)?.let { return it }
         try {
             tryType1(stores, lineFlag, pageUrl)?.let { (u, _) ->
                 if (u.startsWith("http")) return u
