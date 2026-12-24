@@ -56,6 +56,13 @@ object ZxysAndroid {
         TlsTrust.init(app)
         // jar 引擎只存 context，首次调用时才下载/加载。
         JarEngine.init(app)
+        // HEVC 硬解探针：老盒子/转译机没有时平台直取只拿 H.264 档（H.265 软解会卡/崩）
+        com.linas.zxys.data.DisplayCaps.hevcHw = try {
+            android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                !info.isEncoder && info.supportedTypes.any { it.equals("video/hevc", true) } &&
+                    (android.os.Build.VERSION.SDK_INT < 29 || info.isHardwareAccelerated)
+            }
+        } catch (_: Throwable) { false }
         // 2b：直播用 LIVE 档 VLC；扫码推送导入的局域网小服务。
         com.linas.zxys.platform.PlayerEngines.factory = { live -> VlcPlayerEngine(if (live) VlcProfile.LIVE else VlcProfile.VOD) }
         // 内核顺序 0.4.28 起：默认先播备用 libVLC，系统原生 ExoPlayer 退兜底（播不了自动换，播放页可手动切）；见下方 defaultKernel

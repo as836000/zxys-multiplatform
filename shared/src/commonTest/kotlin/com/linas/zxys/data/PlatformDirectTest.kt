@@ -53,6 +53,25 @@ class PlatformDirectTest {
     }
 
     @Test
+    fun iqiyiHevcRejectedWithoutHw() {
+        val h265 = "#EXTM3U\n#EXTINF:10,\nhttp://x/1.265ts\n"
+        val h264 = "#EXTM3U\n#EXTINF:10,\nhttp://x/1.ts\n"
+        fun dashOf(vararg vids: String) = json(
+            "{\"data\":{\"st\":101,\"program\":{\"video\":[" + vids.joinToString(",") + "]}}}"
+        )
+        val only265 = dashOf("{\"bid\":\"500\",\"ff\":\"265ts\",\"m3u8\":\"" + h265.replace("\n", "\\n") + "\"}")
+        // 无 HEVC 硬解：只剩 265 档判失败落解析，不喂老盒子软解崩
+        assertNull(PlatformDirect.pickIqiyiStream(only265, 10, allowHevc = false))
+        assertEquals(h265.trim(), PlatformDirect.pickIqiyiStream(only265, 10, allowHevc = true)?.trim())
+        val mixed = dashOf(
+            "{\"bid\":\"500\",\"ff\":\"265ts\",\"m3u8\":\"" + h265.replace("\n", "\\n") + "\"}",
+            "{\"bid\":\"300\",\"ff\":\"ts\",\"m3u8\":\"" + h264.replace("\n", "\\n") + "\"}"
+        )
+        // 混合时优先 H.264 档，哪怕 bid 低
+        assertEquals(h264.trim(), PlatformDirect.pickIqiyiStream(mixed, 10, allowHevc = true)?.trim())
+    }
+
+    @Test
     fun youkuVidAndPick() {
         assertEquals(
             "XNTgzMTg1NDg0NA==",

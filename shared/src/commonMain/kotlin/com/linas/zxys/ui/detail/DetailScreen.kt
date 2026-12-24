@@ -215,9 +215,15 @@ fun DetailScreen(route: Route.Detail) {
                                 // Task 20：parse=1 的线路——安卓开 WebView 嗅探直链，嗅到了回填起播（fix16）；
                                 // 其他平台走静态解析队列（type 0 解析线路逐条试），抓不到也进播放器走同一条兜底链（12.45）
                                 if (webSniff) {
-                                    // 平台线直取优先（爱奇艺/优酷），命中直接起播；未命中才进 WebView 嗅探队列（789 后备）
+                                    // 平台线直取优先，命中直接起播；未命中先静态解析（789，不开 WebView），
+                                    // 还不行才进 WebView 嗅探队列（只嗅解析页，不加载平台原页面防闪退）
                                     PlatformDirect.resolve(e.pageUrl)?.let { direct ->
-                                        launchPlayer(d, line, ep, direct, emptyMap(), pos)
+                                        launchPlayer(d, line, ep, direct, PlatformDirect.headersFor(e.pageUrl), pos)
+                                        return@launch
+                                    }
+                                    val statik = ParseResolver.resolvePage(app.stores, line.name, e.pageUrl, skipDirect = true)
+                                    if (MediaUrls.isPlayableMediaUrl(statik)) {
+                                        launchPlayer(d, line, ep, statik, PlatformDirect.headersFor(e.pageUrl), pos)
                                         return@launch
                                     }
                                     startSniff(d, line, ep, pos, e.pageUrl)
@@ -233,7 +239,12 @@ fun DetailScreen(route: Route.Detail) {
                     // 12.46：CMS 解析页/平台线先解析再播（安卓 WebView 嗅探队列；其他平台静态解析队列）；空结果照样进播放器，播不了走兜底链
                     if (webSniff) {
                         PlatformDirect.resolve(ep.url)?.let { direct ->
-                            launchPlayer(d, line, ep, direct, emptyMap(), pos)
+                            launchPlayer(d, line, ep, direct, PlatformDirect.headersFor(ep.url), pos)
+                            return@launch
+                        }
+                        val statik = ParseResolver.resolvePage(app.stores, line.name, ep.url, skipDirect = true)
+                        if (MediaUrls.isPlayableMediaUrl(statik)) {
+                            launchPlayer(d, line, ep, statik, PlatformDirect.headersFor(ep.url), pos)
                             return@launch
                         }
                         startSniff(d, line, ep, pos, ep.url)

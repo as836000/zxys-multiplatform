@@ -67,6 +67,13 @@ fun AndroidWebSniffer(pageUrl: String, onUrl: (String) -> Unit, onError: (String
                         SniffBlackBox.log("页面开始加载")
                     }
 
+                    // 渲染进程崩了别带崩整个 App（老 WebView 加载重页面常见），报嗅探失败走兜底
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                        SniffBlackBox.log("WebView渲染进程没了，已拦")
+                        if (!reported.getAndSet(true)) mainHandler.post { errCb("内置浏览器崩了，嗅探失败") }
+                        return true
+                    }
+
                     override fun onPageFinished(view: WebView, url: String) {
                         super.onPageFinished(view, url)
                         SniffBlackBox.log("页面加载完成")

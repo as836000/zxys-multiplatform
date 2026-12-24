@@ -221,7 +221,9 @@ object ParseResolver {
         val queue = type0.take(PlayerConfig.parseWebMaxTries)
             .map { it.name.ifBlank { "解析" } to it.url + pageUrl }
             .toMutableList()
-        queue += "原页面" to pageUrl
+        // 平台原页面（爱奇艺/优酷等）又重又带播放器 JS，老 WebView 加载它正是闪退点；
+        // 平台线只嗅解析页，原页面不进队列（直取/静态解析已覆盖）。非平台解析页照旧垫底。
+        if (flagOfPage(pageUrl).isEmpty()) queue += "原页面" to pageUrl
         return queue
     }
 
@@ -242,12 +244,12 @@ object ParseResolver {
      * 全失败回剥了尾巴的原页面地址，调用方照旧进播放器兜底链。
      * 已是媒体直链 / 非 http 地址原样返回（与 sniffIfPage 同款语义）。
      */
-    suspend fun resolvePage(stores: Stores, lineFlag: String, pageUrl0: String): String {
+    suspend fun resolvePage(stores: Stores, lineFlag: String, pageUrl0: String, skipDirect: Boolean = false): String {
         val pageUrl = stripZxysTail(pageUrl0)
         if (pageUrl.isBlank() || !pageUrl.startsWith("http")) return pageUrl0
         if (MediaUrls.isPlayableMediaUrl(pageUrl)) return pageUrl
         // 平台线直取优先（爱奇艺 dash / 优酷 ups，免费与 UGC 不用解析）；失败再走下面的解析队列，789 退后备。
-        PlatformDirect.resolve(pageUrl)?.let { return it }
+        if (!skipDirect) PlatformDirect.resolve(pageUrl)?.let { return it }
         try {
             tryType1(stores, lineFlag, pageUrl)?.let { (u, _) ->
                 if (u.startsWith("http")) return u

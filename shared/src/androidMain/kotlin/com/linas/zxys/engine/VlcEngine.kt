@@ -251,7 +251,13 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
                     v.removeOnAttachStateChangeListener(this)
                     if (pendingAttach?.second !== this) return
                     pendingAttach = null
-                    mainHandler.post { play(layout, url, ua, referer, startMs, speed, headers) }
+                    mainHandler.post {
+                        try { play(layout, url, ua, referer, startMs, speed, headers) }
+                        catch (t: Throwable) {
+                            CrashLog.trail("libVLC 起播异常已拦：" + t.javaClass.simpleName)
+                            onError?.invoke("libVLC 起播异常")
+                        }
+                    }
                 }
                 override fun onViewDetachedFromWindow(v: View) {}
             }

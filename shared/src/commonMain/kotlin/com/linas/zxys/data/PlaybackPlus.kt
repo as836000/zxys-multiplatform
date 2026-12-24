@@ -36,6 +36,8 @@ object DisplayCaps {
     var maxPixels: Long = 0L
     /** 本次运行里 HDR 播放掉帧太多 → 之后优先 SDR 档（丝滑优先）。 */
     var hdrBlockedByDrops: Boolean = false
+    /** 硬件 HEVC 解码可用（安卓启动时按 MediaCodecList 写；老盒子/转译机无硬解时平台直取只拿 H.264 档，免软解崩/卡）。 */
+    var hevcHw: Boolean = true
 
     val preferHdr: Boolean get() = hdr && !hdrBlockedByDrops
     val hdrPixelCap: Long get() = maxOf(CAP_1080P, maxPixels.coerceAtMost(CAP_4K))

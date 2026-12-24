@@ -25,6 +25,17 @@ object PlatformDirect {
     private const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+    /** 直取流起播要带的头（分片 CDN 认 UA/Referer，空头会被 403）。 */
+    fun headersFor(pageUrl: String): Map<String, String> {
+        val host = ImportStore.hostOf(pageUrl).lowercase()
+        val ref = when {
+            host.contains("iqiyi") || host.contains("pps.tv") -> "https://www.iqiyi.com/"
+            host.contains("youku") || host.contains("tudou") -> "https://v.youku.com/"
+            else -> return emptyMap()
+        }
+        return mapOf("User-Agent" to BROWSER_UA, "Referer" to ref)
+    }
+
     /** 平台页面链接 → 直链（爱奇艺回本地 m3u8 文件地址，优酷回 m3u8_url）；不是这两家或直取失败回 null。 */
     suspend fun resolve(pageUrl0: String): String? {
         val pageUrl = ParseResolver.stripZxysTail(pageUrl0)
@@ -86,11 +97,20 @@ object PlatformDirect {
         val vid = base.optString("vid").trim()
         val durationSec = base.optLong("durationSec", 0L)
 
-        // 3) dash 取流：bid 600 请求、未登录上限 720p 时回包自动降到 500 档
-        val dashUrl = "https://cache.video.iqiyi.com" +
-            buildDashPath(tvid, vid, bid = "600", tm = nowMs().toString(), kUid = Bytes.token(16))
-        val dash = getJson(dashUrl, "https://www.iqiyi.com/") ?: return null
-        val picked = pickIqiyiStream(dash, durationSec) ?: return null
+        // 3) dash 取流：bid 600 请求、未登录上限 720p 时回包自动降到 500 档。
+        // 实测（2026-12-24）：600/500 档内嵌 m3u8 只有 265ts（H.265），老盒子/转译机硬解不了会无首帧甚至原生崩；
+        // bid 300 回的是 ts（H.264）。无 HEVC 硬解时先要 300 档 H.264，拿不到再试 600 且只收非 265 档。
+        suspend fun dash(bid: String): JsonObject? {
+            val u = "https://cache.video.iqiyi.com" +
+                buildDashPath(tvid, vid, bid = bid, tm = nowMs().toString(), kUid = Bytes.token(16))
+            return getJson(u, "https://www.iqiyi.com/")
+        }
+        val picked = if (!DisplayCaps.hevcHw) {
+            dash("300")?.let { pickIqiyiStream(it, durationSec, allowHevc = false) }
+                ?: dash("600")?.let { pickIqiyiStream(it, durationSec, allowHevc = false) }
+        } else {
+            dash("600")?.let { pickIqiyiStream(it, durationSec, allowHevc = true) }
+        } ?: return null
         if (picked.startsWith("http")) return picked
         return writeLocalPlaylist(pageUrl, picked)
     }
@@ -122,7 +142,7 @@ object PlatformDirect {
      * dash 回包挑流：program.video 里带内嵌 m3u8 文本（或 m3u8Url）的那档。
      * 试看守卫：全长已知且较长时，列表总时长不到全长六成判失败（VIP 试看），落解析后备。
      */
-    internal fun pickIqiyiStream(dash: JsonObject, durationSec: Long): String? {
+    internal fun pickIqiyiStream(dash: JsonObject, durationSec: Long, allowHevc: Boolean = true): String? {
         val program = dash.optJSONObject("data")?.optJSONObject("program") ?: return null
         val videos = program.optJSONArray("video") ?: return null
         var best: String? = null
@@ -136,9 +156,16 @@ object PlatformDirect {
                 m3u8Url.startsWith("http") -> m3u8Url
                 else -> continue
             }
+            // ff=265ts / 分片 .265ts 是 H.265；无硬解设备收了只会无首帧/崩，宁可判失败落解析。
+            val hevc = v.optString("ff").contains("265") || cand.contains(".265ts")
+            if (hevc && !allowHevc) continue
+            // 分片必须是绝对地址，相对分片写进本地列表会全 404。
+            if (cand.startsWith("#EXTM3U") && cand.lineSequence().any { it.isNotBlank() && !it.startsWith("#") && !it.startsWith("http") }) continue
             val bid = v.optString("bid").toIntOrNull() ?: 0
-            if (bid > bestBid) {
-                bestBid = bid
+            // 同等条件下优先非 HEVC 档（bid 加权压过 265 档）
+            val score = bid + if (hevc) 0 else 10000
+            if (score > bestBid) {
+                bestBid = score
                 best = cand
             }
         }
@@ -231,8 +258,13 @@ object PlatformDirect {
             val url = s.optString("m3u8_url").trim()
             if (!url.startsWith("http")) continue
             val width = s.optInt("width", 0)
-            if (width > bestWidth) {
-                bestWidth = width
+            val codec = (s.optString("codec") + s.optString("stream_type")).lowercase()
+            val hevc = codec.contains("265") || codec.contains("hevc") || url.contains(".265")
+            if (hevc && !DisplayCaps.hevcHw) continue
+            // 无硬解设备别拉最高档软解：宽度封顶 1280 计分，超了不加分
+            val score = if (DisplayCaps.hevcHw) width else minOf(width, 1280)
+            if (score > bestWidth) {
+                bestWidth = score
                 best = url
             }
         }

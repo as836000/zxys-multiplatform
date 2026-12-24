@@ -24,6 +24,8 @@ import com.linas.zxys.data.VodClient
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.data.nowMs
 import com.linas.zxys.data.ParseResolver
+import com.linas.zxys.data.PlatformDirect
+import com.linas.zxys.data.SniffBlackBox
 import com.linas.zxys.platform.AppLifecycle
 import com.linas.zxys.platform.PlayRequest
 import com.linas.zxys.platform.PlayerEngine
@@ -297,7 +299,18 @@ class PlayerController(
             } catch (_: Throwable) {
             }
             if (gen != generation) return@launch
+            // 直取/解析全空只剩平台 HTML 页面：别喂引擎（Exo 报错翻 libVLC 是闪退链），直接进兜底换线/换源
+            if (url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
+                SniffBlackBox.log("只剩页面地址不喂引擎，进兜底链")
+                tryAltSource()
+                return@launch
+            }
             if (url.isBlank() || url == lastPlayUrl) return@launch
+            // 平台直取流（本地 iqiyi 列表 / 优酷 m3u8）分片要 UA+Referer，空头会被 CDN 403
+            if (headers.isEmpty()) {
+                val ph = PlatformDirect.headersFor(ep.url).ifEmpty { PlatformDirect.headersFor(url) }
+                if (ph.isNotEmpty() && (url.startsWith("file:") || url.contains("iqiyi") || url.contains("youku"))) headers = ph
+            }
             lastPlayUrl = url
             currentUrl = url
             lastStartPos = pos

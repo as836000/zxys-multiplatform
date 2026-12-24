@@ -139,9 +139,10 @@ class VlcPlayerEngine(profile: VlcProfile = VlcProfile.VOD) : PlayerEngine, Watc
             val playUrl = if (request.vod && request.adFilter) AdFilter.prepare(request.url, ua, ref) else request.url
             try {
                 vlc.play(l, playUrl, ua.ifBlank { com.linas.zxys.data.PlatformProfile.userAgent }, ref, request.startMs, request.speed, request.headers)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Error（链接失败等）也要拦，转译机上裸抛就是闪退
                 _state.value = PlayState.Error
-                _events.tryEmit(PlayerEvent.Error("起播失败：" + (e.message ?: "")))
+                _events.tryEmit(PlayerEvent.Error("起播失败：" + (e.message ?: e.javaClass.simpleName)))
             }
         }
     }
