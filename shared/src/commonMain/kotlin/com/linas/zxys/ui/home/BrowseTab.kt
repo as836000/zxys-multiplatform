@@ -63,8 +63,8 @@ fun BrowseTab() {
                 )
             }
         }
-        // 分类 + 年份行（Lin 2026-12-22：年份单独一行放分类下面第一行；采集站年份 type_id=10000+年份，
-        // 分类行里不再重复出现年份，点年份筛该年，点「全部年份」回全部）
+        // 分类 + 年份行（Lin 2026-12-22 年份单独一行；2026-12-24 改双状态叠加：
+        // 点分类不清年份、点「全部年份」只清年份，如电影+2026 只出 2026 电影）
         val yearTypes = vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) >= 10000 }
         val catTypes = vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }
         if (catTypes.isNotEmpty()) ZxLazyRow(
@@ -78,8 +78,11 @@ fun BrowseTab() {
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
             modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp)
         ) {
-            item { ZxChip("全部年份", yearTypes.none { it.first == vod.type }, { vod.selectType("") }) }
-            itemsIndexed(yearTypes) { _, (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }) }
+            item { ZxChip("全部年份", vod.year == "", { vod.selectYear("") }) }
+            itemsIndexed(yearTypes) { _, (id, name) ->
+                val y = com.linas.zxys.ui.VodModel.yearOfTypeId(id)
+                ZxChip(name, vod.year == y && y.isNotEmpty(), { vod.selectYear(y) })
+            }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {

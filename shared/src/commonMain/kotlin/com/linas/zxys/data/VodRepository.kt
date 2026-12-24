@@ -33,13 +33,16 @@ class VodRepository(
     }
 
     /** Task 8：引擎源空分类时取第一个分类的列表当推荐页。 */
-    suspend fun browse(src: VodSource, type: String, page: Int): Result<List<VodItem>> {
+    suspend fun browse(src: VodSource, type: String, page: Int, year: String = ""): Result<List<VodItem>> {
         val engine = engineFor(src)
         return if (engine != null) {
             var t = type
             if (t.isEmpty()) t = engine.home(src).getOrNull()?.firstOrNull()?.first ?: ""
-            engine.browse(src, t, page).map { (items, _) -> items.map { it.copy(sourceId = src.id) } }
-        } else VodClient.browse(src.api, src.name, type, page, src.id, src.isXmlCms)
+            // 爬虫源没有 year 参数，本地按年份筛（年份行本就只在采集站这类 CMS 源出现）
+            engine.browse(src, t, page).map { (items, _) ->
+                items.filter { year.isBlank() || it.year.contains(year) }.map { it.copy(sourceId = src.id) }
+            }
+        } else VodClient.browse(src.api, src.name, type, page, src.id, src.isXmlCms, year)
     }
 
     suspend fun detail(src: VodSource, vodId: String): Result<VodDetail> {

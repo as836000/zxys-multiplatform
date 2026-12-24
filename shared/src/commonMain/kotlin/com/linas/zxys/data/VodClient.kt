@@ -277,18 +277,23 @@ object VodClient {
             if (page > pagecount) emptyList() else videos.map { it.toItem(sourceName, sourceId) }
         }
 
-    suspend fun browse(api: String, sourceName: String, typeId: String = "", page: Int = 1, sourceId: String = "", xml: Boolean = isXML(api)): Result<List<VodItem>> {
+    /** 分类+年份叠加参数（Lin 2026-12-24：采集站认 t=分类 & year=年份，只出该分类该年的）。 */
+    internal fun browseParams(typeId: String, page: Int, year: String = ""): LinkedHashMap<String, String> {
+        val p = linkedMapOf("ac" to "videolist")
+        if (typeId.isNotEmpty()) p["t"] = urlEncode(typeId)
+        if (year.isNotBlank()) p["year"] = urlEncode(year)
+        p["pg"] = page.toString()
+        return p
+    }
+
+    suspend fun browse(api: String, sourceName: String, typeId: String = "", page: Int = 1, sourceId: String = "", xml: Boolean = isXML(api), year: String = ""): Result<List<VodItem>> {
         if (xml) {
             // XML 站没有分类列表，不按关键词过滤，直接取一页。
-            val p = linkedMapOf("ac" to "videolist")
-            if (typeId.isNotEmpty() && !PlatformProfile.isAndroid) p["t"] = urlEncode(typeId)
-            p["pg"] = page.toString()
+            val p = browseParams(if (PlatformProfile.isAndroid) "" else typeId, page, year)
             return Http.getTextResult(buildApiUrl(api, p), PlatformProfile.cmsTimeoutMs)
                 .fold(onSuccess = { parseXmlBrowse(it, sourceName, page, sourceId).withAbsPics(api) }, onFailure = { Result.failure(it) })
         }
-        val params = linkedMapOf("ac" to "videolist")
-        if (typeId.isNotEmpty()) params["t"] = urlEncode(typeId)
-        params["pg"] = page.toString()
+        val params = browseParams(typeId, page, year)
         return Http.getTextResult(buildApiUrl(api, params), PlatformProfile.cmsTimeoutMs).fold(
             onSuccess = { parseList(it, sourceName, sourceId).withAbsPics(api) },
             onFailure = { Result.failure(it) }

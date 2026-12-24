@@ -586,6 +586,9 @@ class VodModel(private val app: AppModel) {
         private set
     var type by mutableStateOf("")
         private set
+    // Lin 2026-12-24：分类与年份双状态独立选中、查询叠加（点年份不再把分类顶掉）
+    var year by mutableStateOf("")
+        private set
     val items = mutableStateListOf<VodItem>()
     var loading by mutableStateOf(false)
         private set
@@ -618,7 +621,11 @@ class VodModel(private val app: AppModel) {
             started = true
             val src = current ?: return
             val (lastId, lastType) = app.stores.loadLastVod()
-            type = if (lastId == src.id) lastType else ""
+            // 旧版把年份 type_id(10000+年份) 存在 type 里，恢复时拆回年份状态
+            val restored = if (lastId == src.id) lastType else ""
+            val restoredYear = yearOfTypeId(restored)
+            type = if (restoredYear.isEmpty()) restored else ""
+            year = restoredYear
             loadTypes(src)
             browse(1)
         }
@@ -647,6 +654,7 @@ class VodModel(private val app: AppModel) {
         }
         current = src
         type = ""
+        year = ""
         app.stores.saveLastVod(src.id, "")
         types = emptyList()
         loadTypes(src)
@@ -674,9 +682,25 @@ class VodModel(private val app: AppModel) {
     }
 
     fun selectType(t: String) {
+        val y = yearOfTypeId(t)
+        if (y.isNotEmpty()) { selectYear(y); return }
         type = t
         current?.let { app.stores.saveLastVod(it.id, t) }
         browse(1)
+    }
+
+    /** 年份独立选中：点「全部年份」只清年份，点分类不清年份。 */
+    fun selectYear(y: String) {
+        year = y
+        browse(1)
+    }
+
+    companion object {
+        /** 采集站年份 type_id=10000+年份 → 年份串；非年份 id 回空。 */
+        fun yearOfTypeId(id: String): String {
+            val n = id.toIntOrNull() ?: return ""
+            return if (n >= 10000) (n - 10000).toString() else ""
+        }
     }
 
     private fun loadTypes(src: VodSource) {
@@ -701,7 +725,7 @@ class VodModel(private val app: AppModel) {
         job = app.scope.launch {
             loading = true
             if (p == 1) { error = ""; endReached = false }
-            val r = try { app.repo.browse(src, type, p) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
+            val r = try { app.repo.browse(src, type, p, year) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
             loading = false
             try { r.onSuccess { list ->
                 if (p == 1) items.clear()
