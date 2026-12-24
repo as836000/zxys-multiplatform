@@ -60,7 +60,12 @@ object ZxysAndroid {
         com.linas.zxys.data.DisplayCaps.hevcHw = try {
             android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
                 !info.isEncoder && info.supportedTypes.any { it.equals("video/hevc", true) } &&
-                    (android.os.Build.VERSION.SDK_INT < 29 || info.isHardwareAccelerated)
+                    if (android.os.Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
+                    else {
+                        val n = info.name.lowercase()
+                        // 老系统没有 isHardwareAccelerated：软件解码器名（google/android/ffmpeg）不算硬解
+                        !n.contains("google") && !n.contains("android") && !n.contains("ffmpeg") && !n.contains("sw")
+                    }
             }
         } catch (_: Throwable) { false }
         // 2b：直播用 LIVE 档 VLC；扫码推送导入的局域网小服务。

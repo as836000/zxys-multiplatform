@@ -101,6 +101,9 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         // kernelV<2 时默认改 ExoPlayer2；之后用户在设置里改的（savePrefs 写 kernelV=2）照存档走，libVLC 仍可切回。
         if (com.linas.zxys.platform.NativePlayers.boxLegacyKernel && prefs.optInt("kernelV", 0) < 2)
             com.linas.zxys.platform.PlayerKernel.Native
+        else if (com.linas.zxys.platform.NativePlayers.translatedKernel && prefs.optInt("kernelV", 0) < 3)
+            // 转译机旧存档多半是默认写下的「备用」，迁移到系统 Exo 防 houdini 闪退；之后手动改的照存档
+            com.linas.zxys.platform.PlayerKernel.Native
         else if (k.isBlank()) com.linas.zxys.platform.NativePlayers.defaultKernel
         else com.linas.zxys.platform.PlayerKernel.of(k)
     })
@@ -142,7 +145,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             put("focusOutline", focusOutline)
             put("backdrop", backdropLevel)
             put("kernel", playerKernel.id)
-            put("kernelV", 2)
+            put("kernelV", 3)
             put("videoEnhance", videoEnhance)
             put("audioNormalize", audioNormalize)
             put("adFilter", adFilterOn)

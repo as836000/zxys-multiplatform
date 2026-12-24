@@ -58,6 +58,10 @@ object NativePlayers {
     var liveTimeoutMs = 4_500L
     /** 盒子专用 ExoPlayer2 内核在岗（安卓老盒子 Media3 撞旧 Guava 时平台置 true）：旧存档里的「备用」不是真选择，AppModel 迁移默认到它。 */
     var boxLegacyKernel = false
+    /** ARM 转译机（蓝叠 houdini）：备用 libVLC 是 ARM 原生库跑转译，自动翻过去正是原生闪退点；只许手动切，不自动翻。 */
+    var noBackupAutoSwitch = false
+    /** 转译机标记（AppModel 迁移默认内核到系统 Exo 用）。 */
+    var translatedKernel = false
     var nativeName = "系统播放器"
     var backupName = "VLC"
 }
@@ -146,6 +150,8 @@ class SwitchingPlayerEngine(
         // 目标内核本页已经失败过（已记为 failed）就不再翻回去硬试（等用户手动切）；双双失败时停在本内核由兜底链处理。
         if (to == PlayerKernel.Native && nativeFailed) return
         if (to == PlayerKernel.Backup && backupFailed) return
+        // 转译机不自动翻 ARM libVLC（houdini 原生崩）；停在 Exo 让兜底链换线/换源，手动切仍可
+        if (to == PlayerKernel.Backup && NativePlayers.noBackupAutoSwitch) return
         autoFlipped = true
         val reason = if (from == PlayerKernel.Native) "系统播放器播不了（$why）" else "备用播放器播不了（$why）"
         if (from == PlayerKernel.Native) nativeFailed = true else backupFailed = true
@@ -273,7 +279,7 @@ class SwitchingPlayerEngine(
             return
         }
         // 本页系统原生失败过 / 地址系统播放器不认 → 直接备用（不白等超时）
-        if (_kernel.value == PlayerKernel.Native && (nativeFailed || !NativePlayers.canPlay(request.url))) {
+        if (_kernel.value == PlayerKernel.Native && !NativePlayers.noBackupAutoSwitch && (nativeFailed || !NativePlayers.canPlay(request.url))) {
             watchJob?.cancel()
             val old = inner
             runCatching { old.stop() }; runCatching { old.release() }

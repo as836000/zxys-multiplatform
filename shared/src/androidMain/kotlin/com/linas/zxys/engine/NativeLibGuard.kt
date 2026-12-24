@@ -49,6 +49,12 @@ object NativeLibGuard {
         if (nativeBridge) {
             com.linas.zxys.platform.NativePlayers.vodTimeoutMs = 25_000L
             com.linas.zxys.platform.NativePlayers.liveTimeoutMs = 15_000L
+            // 蓝叠实测闪退链：Exo 无首帧自动翻 ARM libVLC，houdini 里原生崩。
+            // 转译机默认系统 Exo（纯 Java+系统解码不经转译），且不自动翻备用；手动切保留。
+            com.linas.zxys.platform.NativePlayers.defaultKernel = com.linas.zxys.platform.PlayerKernel.Native
+            com.linas.zxys.platform.NativePlayers.noBackupAutoSwitch = true
+            com.linas.zxys.platform.NativePlayers.translatedKernel = true
+            com.linas.zxys.data.DisplayCaps.hevcHw = false
         }
         CrashLog.onJarNativePolicyChanged = { refresh() }
         CrashLog.onUnblockAll = { clearLearned() }
