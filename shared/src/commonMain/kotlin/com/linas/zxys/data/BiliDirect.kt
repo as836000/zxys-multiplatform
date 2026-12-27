@@ -141,9 +141,10 @@ object BiliDirect {
     }
 
     // ---------- 详情：分P即集数，集链接是 B站页面（取流走 PlatformDirect）----------
+    // view 必须 WBI 签名：未签名 /x/web-interface/view 现在回 412 风控页（2026-12-27 实测），wbi/view 正常。
 
     suspend fun detail(bvid: String): Result<VodDetail> = try {
-        val root = getJson("https://api.bilibili.com/x/web-interface/view?bvid=" + urlEncode(bvid))
+        val root = signedGet("https://api.bilibili.com/x/web-interface/wbi/view", mapOf("bvid" to bvid))
         val data = root?.optJSONObject("data")
         if (root == null || root.optInt("code", -1) != 0 || data == null) {
             Result.failure(FetchException(FetchError.Parse, "B站详情没拿到"))
@@ -200,7 +201,7 @@ object BiliDirect {
     suspend fun resolve(pageUrl: String): String? {
         val bvid = bvidOf(pageUrl) ?: return null
         // 先 view 拿对应分P的 cid（多P专辑每集 cid 不同）
-        val view = getJson("https://api.bilibili.com/x/web-interface/view?bvid=" + urlEncode(bvid))
+        val view = signedGet("https://api.bilibili.com/x/web-interface/wbi/view", mapOf("bvid" to bvid))
             ?.optJSONObject("data") ?: return null
         val page = pageOf(pageUrl)
         var cid = view.optLong("cid", 0L)
