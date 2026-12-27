@@ -667,16 +667,16 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
  * 明确不会好的（403/404/410、解析错）照默认策略不重试。
  */
 @OptIn(UnstableApi::class)
-internal class RetryPolicy(private val live: Boolean) : DefaultLoadErrorHandlingPolicy(if (live) 12 else 8) {
+internal class RetryPolicy(private val live: Boolean) : DefaultLoadErrorHandlingPolicy(if (live) 3 else 8) { // 直播重试降3次，外层换线决策别叠着耗
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         val base = super.getRetryDelayMsFor(loadErrorInfo)
         if (base == C.TIME_UNSET) return base
         val e = loadErrorInfo.exception
         if (e is HttpDataSource.InvalidResponseCodeException && e.responseCode in setOf(403, 404, 410)) return C.TIME_UNSET
-        return minOf(700L * loadErrorInfo.errorCount, 4_000L)
+        return minOf(700L * loadErrorInfo.errorCount, if (live) 1_000L else 4_000L)
     }
 
-    override fun getMinimumLoadableRetryCount(dataType: Int): Int = if (live) 12 else 8
+    override fun getMinimumLoadableRetryCount(dataType: Int): Int = if (live) 3 else 8
 }
 
 private const val MAX_RECONNECT = 4

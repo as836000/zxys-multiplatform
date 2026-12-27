@@ -1048,7 +1048,11 @@ class PlayerController(
         val startStalled = noFrame && liveWatchStart > 0 && now - liveWatchStart >= PlayerConfig.liveStartTimeoutMs
         val midStalled = !noFrame && engine.isBuffering && now - lastAdvanceMs >= PlayerConfig.midStallMs
         val deadZone = !noFrame && !engPlaying && !engine.isBuffering && now - lastPosChangeMs >= PlayerConfig.bufferTimeoutMs
-        if ((startStalled || midStalled || deadZone) && now - lastStallFireMs >= PlayerConfig.bufferTimeoutMs) {
+        // 2026-12-27 直播无限转圈漏洞：VLC先报Playing（当了首帧）但进度/帧数从没动过，
+        // midStalled要buffering、deadZone要!playing都不成立。6秒不动就换线。
+        val fakePlaying = !noFrame && now - firstFrameMs >= 6_000L &&
+            now - lastPosChangeMs >= 6_000L && now - lastFrameMoveMs >= 6_000L
+        if ((startStalled || midStalled || deadZone || fakePlaying) && now - lastStallFireMs >= PlayerConfig.bufferTimeoutMs) {
             lastStallFireMs = now
             autoLiveFallback()
             liveWatchStart = now

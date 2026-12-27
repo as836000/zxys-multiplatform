@@ -88,17 +88,23 @@ object AndroidPrefetch {
         if (r.headSeconds <= 0) return
         // 3) 开头几片进缓存（不带 BYTERANGE 的整片；带的跳过，免得键对不上）
         if (text.contains("#EXT-X-BYTERANGE")) return
-        var acc = 0.0
+        // 直播（无ENDLIST）起播在列表尾部live edge，预载尾部最后几片；点播预载开头
+        val segs = mutableListOf<Pair<String, Double>>()
         var dur = 0.0
         for (raw in text.lines()) {
-            if (stop()) return
             val l = raw.trim()
             if (l.startsWith("#EXTINF:")) { dur = l.substringAfter(':').substringBefore(',').toDoubleOrNull() ?: 0.0; continue }
             if (l.isEmpty() || l.startsWith("#")) continue
             val seg = try { UrlUtil.resolve(base, l) } catch (_: Exception) { l }
-            if (!seg.startsWith("http")) continue
+            if (seg.startsWith("http")) segs.add(seg to dur)
+        }
+        val liveList = !text.contains("#EXT-X-ENDLIST")
+        var acc = 0.0
+        val pick = if (liveList) segs.asReversed() else segs
+        for ((seg, d) in pick) {
+            if (stop()) return
             MediaCache.cacheBlocking(http, hdr, seg, 0, androidx.media3.common.C.LENGTH_UNSET.toLong(), stop)
-            acc += dur
+            acc += d
             if (acc >= r.headSeconds) break
         }
     }

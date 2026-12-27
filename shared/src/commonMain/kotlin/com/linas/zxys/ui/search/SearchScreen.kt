@@ -70,6 +70,9 @@ fun SearchScreen(route: Route.Search) {
     val keypad = layout.isTvDevice
     val c = ZxTheme.colors
     val scope = rememberCoroutineScope()
+    val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
+    fun hideKeyboard() { if (!keypad) { kb?.hide(); focusMgr.clearFocus() } }
 
     var query by remember { mutableStateOf(route.prefill) }
     var searched by remember { mutableStateOf(false) }
@@ -94,6 +97,7 @@ fun SearchScreen(route: Route.Search) {
     fun doSearch(term: String) {
         val t = term.trim()
         if (t.isBlank()) return
+        hideKeyboard()
         query = t
         hint = ""
         app.stores.recordSearchHistory(t)
@@ -197,7 +201,7 @@ fun SearchScreen(route: Route.Search) {
             SearchField(query, editable = !keypad, tv = tv, modifier = Modifier.weight(1f), autoFocus = !keypad && route.prefill.isBlank(),
                 onChange = { query = it; if (searched) { stopSearch(); searched = false } },
                 onSubmit = { submit() },
-                onClickWhenKeypad = { query = ""; searched = false; stopSearch() })
+                onClickWhenKeypad = { query = ""; searched = false; stopSearch() }, onHideKeyboard = { hideKeyboard() })
             if (!keypad) {
                 Spacer(Modifier.width(if (tv) 20.dp else 10.dp))
                 ZxButton("搜索", Icons.Outlined.Search, primary = true, onClick = { submit() })
@@ -262,7 +266,7 @@ private fun FlowChips(items: List<String>, onPick: (String) -> Unit) {
 @Composable
 private fun SearchField(
     value: String, editable: Boolean, tv: Boolean, modifier: Modifier, autoFocus: Boolean,
-    onChange: (String) -> Unit, onSubmit: () -> Unit, onClickWhenKeypad: () -> Unit,
+    onChange: (String) -> Unit, onSubmit: () -> Unit, onClickWhenKeypad: () -> Unit, onHideKeyboard: () -> Unit = {},
 ) {
     val c = ZxTheme.colors
     val shape = RoundedCornerShape(50)
@@ -293,6 +297,9 @@ private fun SearchField(
                 }
             )
             if (autoFocus) LaunchedEffect(Unit) { delay(150); runCatching { fr.requestFocus() } }
+            if (focused) Text("收起", color = c.accent, fontSize = if (tv) 16.sp else 13.sp,
+                modifier = Modifier.zxFocusable(RoundedCornerShape(50), { onHideKeyboard() }, glow = false)
+                    .heightIn(min = 40.dp).wrapContentHeight().padding(horizontal = 10.dp))
         } else {
             Text(
                 value.ifBlank { "用下面的字母格子输片名首字母" }, color = if (value.isBlank()) c.text3 else c.text,
