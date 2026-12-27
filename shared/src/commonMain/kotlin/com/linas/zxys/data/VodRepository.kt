@@ -46,6 +46,7 @@ class VodRepository(
     }
 
     suspend fun detail(src: VodSource, vodId: String): Result<VodDetail> {
+        if (src.id == BiliDirect.SOURCE.id) return BiliDirect.detail(vodId)
         val engine = engineFor(src)
         return engine?.detail(src, vodId) ?: VodClient.detail(src.api, vodId, src.isXmlCms)
     }
@@ -68,11 +69,20 @@ class VodRepository(
     suspend fun searchAll(
         wd: String,
         targets: List<VodSource>,
+        includeBili: Boolean = true,
         onUpdate: (results: List<AggResult>, errors: List<String>) -> Unit
     ) = coroutineScope {
         val all = mutableListOf<VodItem>()
         val errs = mutableListOf<String>()
         val deferreds = targets.map { src -> src to async { searchOne(src, wd) } }
+        // B站设备端直连（家里网络搜，采集站机房出口被风控采不到）：聚合搜索时并行带上，失败静默不报错行。
+        if (includeBili) launch {
+            val bili = try { BiliDirect.search(wd) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            if (bili.isNotEmpty()) {
+                all += bili
+                onUpdate(SearchFilter.aggregate(all.toList()), errs.toList())
+            }
+        }
         deferreds.map { (src, d) ->
             launch {
                 val res = withTimeoutOrNull(PlayerConfig.searchTimeoutMs) { d.await() }

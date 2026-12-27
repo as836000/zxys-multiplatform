@@ -191,11 +191,7 @@ object VodClient {
      * - Windows（旧 WPF SortLines）：直链线路排前、网页线路排后；
      * - 安卓：不动（fix16）。
      */
-    fun arrangeLines(all: List<PlayLine>): List<PlayLine> = when (PlatformProfile.flavor) {
-        Flavor.Android -> all
-        Flavor.Apple -> all.filter { l -> l.episodes.any { it.url.contains(".m3u8") || it.url.contains(".mp4") } }.ifEmpty { all }
-        Flavor.Windows -> all.sortedBy { l -> if (l.episodes.any { isDirectPlayable(it.url) }) 0 else 1 }
-    }
+    fun arrangeLines(all: List<PlayLine>): List<PlayLine> = all // 2026-12-27：采集站排序最快优先，四端原样不打乱（平台线直拿已通，苹果不再滤、Windows 不再重排）
 
     private fun defaultEpName(count: Int, total: Int): String =
         if (total <= 1) "正片" else "第${count + 1}集"

@@ -1010,6 +1010,7 @@ class PlayerController(
         durationMs = if (isVod) com.linas.zxys.data.ProgressMath.duration(engine.durationMs, 0L) else engine.durationMs
         bufferedMs = engine.bufferedMs
         if (isVod && !userPaused && firstFrameMs != 0L) maybePreloadNext()
+        if (!isVod && !userPaused && firstFrameMs != 0L) maybePreloadAdjacentLive()
         val engPlaying = engine.isPlaying
         if (engPlaying && !userPaused) playing = true
         if (pos != lastPosMs) {
@@ -1034,7 +1035,7 @@ class PlayerController(
         if (isVod || userPaused) return
         // ---- 直播：起播 5 秒没首帧 / 播中缓冲 3 秒不动 / 死区 5 秒不动 → 换线换台 ----
         val noFrame = firstFrameMs == 0L
-        val startStalled = noFrame && liveWatchStart > 0 && now - liveWatchStart >= PlayerConfig.bufferTimeoutMs
+        val startStalled = noFrame && liveWatchStart > 0 && now - liveWatchStart >= PlayerConfig.liveStartTimeoutMs
         val midStalled = !noFrame && engine.isBuffering && now - lastAdvanceMs >= PlayerConfig.midStallMs
         val deadZone = !noFrame && !engPlaying && !engine.isBuffering && now - lastPosChangeMs >= PlayerConfig.bufferTimeoutMs
         if ((startStalled || midStalled || deadZone) && now - lastStallFireMs >= PlayerConfig.bufferTimeoutMs) {
@@ -1055,6 +1056,30 @@ class PlayerController(
      * 换进列表（换集时不再现解析），再交给平台预取：拉列表 + 去广告预处理（下集起播省掉最多 6 秒）+ 开头分片进磁盘缓存。
      * 只发一次；不在播放线程；平台层在缓冲不够时不预取（丝滑优先）。
      */
+    private var preloadedLiveFor = -1
+
+    /** 2026-12-27 提速换台：直播出首帧后预加载相邻台（下一台分片进缓存、上一台拉列表暖连接），换台少等一截。 */
+    private fun maybePreloadAdjacentLive() {
+        if (channels.size < 2 || preloadedLiveFor == curCh) return
+        preloadedLiveFor = curCh
+        val n = channels.size
+        val next = channels[(curCh + 1) % n].lines.firstOrNull()
+        val prev = channels[(curCh - 1 + n) % n].lines.firstOrNull()
+        if (next != null && next.url.startsWith("http")) {
+            com.linas.zxys.data.MediaPrefetch.prefetch(
+                com.linas.zxys.data.PrefetchRequest(url = next.url, ua = next.ua, referer = next.referer, adFilter = false, headSeconds = 6)
+            )
+        }
+        if (prev != null && prev.url.startsWith("http") && prev.url != next?.url) {
+            scope.launch {
+                try {
+                    com.linas.zxys.data.Http.rawGet(prev.url, 4000, 256 * 1024,
+                        buildMap { if (prev.ua.isNotBlank()) put("User-Agent", prev.ua); if (prev.referer.isNotBlank()) put("Referer", prev.referer) })
+                } catch (e: CancellationException) { throw e } catch (_: Throwable) { }
+            }
+        }
+    }
+
     private fun maybePreloadNext() {
         val next = com.linas.zxys.data.NextEpisode.nextIndex(playList.size, curIdx)
         if (next < 0) return

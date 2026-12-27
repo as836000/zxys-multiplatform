@@ -347,7 +347,7 @@ class ExoPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget 
             .setBufferDurationsMs(
                 if (live) 8_000 else if (lowRam) 20_000 else 30_000,
                 if (live) 30_000 else if (lowRam) 60_000 else 120_000,
-                1_500,
+                if (live) 800 else 1_000, // 2026-12-27 提速：起播缓冲调小，首帧更快（卡后攒够再续不变）
                 if (live) 3_000 else 4_000
             )
             .build()

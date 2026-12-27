@@ -117,7 +117,7 @@ fun SearchScreen(route: Route.Search) {
         searching = true
         job = scope.launch {
             try {
-                app.repo.searchAll(t, targets) { r, e ->
+                app.repo.searchAll(t, targets, includeBili = app.stores.loadAggSearch()) { r, e ->
                     results = r
                     errors = e
                 }

@@ -192,6 +192,7 @@ object SearchFilter {
 
     /** fix10：按源 id 优先、api（唯一时）、名字兜底找条目所属的源。来源 VodScreens.kt findSourceFor。 */
     fun findSourceFor(item: VodItem, sources: List<VodSource>): VodSource? {
+        if (item.sourceId == BiliDirect.SOURCE.id) return BiliDirect.SOURCE
         val tag = item.sourceId.ifBlank { null }
         if (tag != null) {
             sources.firstOrNull { it.id == tag }?.let { return it }

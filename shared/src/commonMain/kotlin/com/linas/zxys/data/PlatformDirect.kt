@@ -31,6 +31,7 @@ object PlatformDirect {
         val ref = when {
             host.contains("iqiyi") || host.contains("pps.tv") -> "https://www.iqiyi.com/"
             host.contains("youku") || host.contains("tudou") -> "https://v.youku.com/"
+            host.contains("bilibili") -> return BiliDirect.headers()
             else -> return emptyMap()
         }
         return mapOf("User-Agent" to BROWSER_UA, "Referer" to ref)
@@ -44,11 +45,16 @@ object PlatformDirect {
         val kind = when {
             host.contains("iqiyi.com") || host.contains("pps.tv") -> "爱奇艺"
             host.contains("youku.com") || host.contains("tudou.com") -> "优酷"
+            host.contains("bilibili.com") -> "B站"
             else -> return null
         }
         return try {
             val hit = withTimeoutOrNull(PlayerConfig.directTotalTimeoutMs) {
-                if (kind == "爱奇艺") iqiyi(pageUrl) else youku(pageUrl)
+                when (kind) {
+                    "爱奇艺" -> iqiyi(pageUrl)
+                    "优酷" -> youku(pageUrl)
+                    else -> BiliDirect.resolve(pageUrl)
+                }
             }
             SniffBlackBox.log(
                 if (hit.isNullOrBlank()) "平台直取未命中 $kind，落解析后备"

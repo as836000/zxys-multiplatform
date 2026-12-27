@@ -7,6 +7,9 @@ package com.linas.zxys.data
 object PlayerConfig {
     /** 死流判定：起播后这么久还在缓冲就当播不了（直播用；点播看 vodStart*）。 */
     const val bufferTimeoutMs = 5000L
+    /** 直播首帧判定（2026-12-27 提速换台）：起播这么久没首帧就换线/换台，死台更快跳过。
+     *  点播 25 秒首帧判定（vodSwitchStartTimeoutMs）不动，别误杀魔盒慢起播。 */
+    const val liveStartTimeoutMs = 4000L
     /** 播中卡死判定：出过首帧后，缓冲且这么久进度不动。 */
     const val midStallMs = 3000L
 
