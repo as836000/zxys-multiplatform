@@ -16,9 +16,9 @@ import kotlinx.serialization.json.JsonObject
  * 回包 program.video 里带内嵌 m3u8 文本，写成本地缓存文件喂播放器（与去广告 adfree 同路）。
  * VIP 片 dash 回 st 502 无流、试看列表时长远小于全长时判失败，落回解析后备，不播试看冒充正片。
  *
- * 优酷（yt-dlp 同款）：log.mmstat.com/eg.js 的 etag 作 utid，ccode=0564 调
+ * 优酷（yt-dlp 同款）：log.mmstat.com/eg.js 的 etag 作 utid，ccode=0563 调
  * ups.youku.com/ups/get.json，data.stream 里挑最高档 m3u8_url。
- * 机房出口会被优酷标 -6004「客户端无权播放」，家里宽带出口才验得准；失败一律落回解析。
+ * 2026-12-27 实测旧 ccode=0564 回 -6004「客户端无权播放」、0563 正常出流；失败一律落回解析。
  */
 object PlatformDirect {
 
@@ -69,9 +69,10 @@ object PlatformDirect {
         }
     }
 
-    private suspend fun getJson(url: String, referer: String): JsonObject? {
+    private suspend fun getJson(url: String, referer: String, extra: Map<String, String> = emptyMap()): JsonObject? {
         val headers = mutableMapOf("User-Agent" to BROWSER_UA)
         if (referer.isNotBlank()) headers["Referer"] = referer
+        headers.putAll(extra)
         val r = Http.rawGet(url, PlayerConfig.directReqTimeoutMs, 4 * 1024 * 1024, headers)
         if (r.code !in 200..299) return null
         return parseJsonOrNull(r.bytes.decodeToString().trim()) as? JsonObject
@@ -239,14 +240,24 @@ object PlatformDirect {
                 ?.groupValues?.get(1)?.trim().orEmpty()
         }
         if (cna.isBlank()) return null
-        // 2) ups 取流：ccode=0564 是 yt-dlp 现行值（旧值回 -6001 参数错误）
-        val clientTs = (nowMs() / 1000.0 / 1000.0).toString()
-        val params = listOf(
-            "vid" to vid, "ccode" to "0564", "client_ip" to "192.168.1.1",
-            "utid" to cna, "client_ts" to clientTs
-        ).joinToString("&") { (k, v) -> k + "=" + urlEncode(v) }
-        val ups = getJson("https://ups.youku.com/ups/get.json?$params", pageUrl) ?: return null
-        return pickYoukuStream(ups)
+        // 2) ups 取流：2026-12-27 实测 ccode=0564（yt-dlp 旧值）回 -6004「客户端无权播放」，
+        // ccode=0563 正常出流（《藏海传》01 全长 2725 秒、最高 1280 档、m3u8 分片可拉）。
+        // 先 0563、失败再试 0564 兜底；cookie 按 yt-dlp 同款带 __ysuid + cna + xreferrer。
+        val ysuid = (nowMs() / 1000).toString() + Bytes.token(3).filter { it.isLetter() }.padEnd(3, 'a').take(3)
+        val cookie = "__ysuid=$ysuid; cna=$cna; xreferrer=http://www.youku.com"
+        for (ccode in listOf("0563", "0564")) {
+            val clientTs = (nowMs() / 1000.0 / 1000.0).toString()
+            val params = listOf(
+                "vid" to vid, "ccode" to ccode, "client_ip" to "192.168.1.1",
+                "utid" to cna, "client_ts" to clientTs
+            ).joinToString("&") { (k, v) -> k + "=" + urlEncode(v) }
+            val ups = getJson(
+                "https://ups.youku.com/ups/get.json?$params", pageUrl,
+                mapOf("Cookie" to cookie)
+            ) ?: continue
+            pickYoukuStream(ups)?.let { return it }
+        }
+        return null
     }
 
     /** ups 回包挑流：data.error 有值判失败（-6004 出口被标记等）；stream 里挑宽度最大档的 m3u8_url。 */
