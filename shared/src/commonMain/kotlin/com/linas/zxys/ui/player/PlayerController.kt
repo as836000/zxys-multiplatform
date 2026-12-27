@@ -306,11 +306,10 @@ class PlayerController(
                 return@launch
             }
             if (url.isBlank() || url == lastPlayUrl) return@launch
-            // 平台直取流（本地 iqiyi 列表 / 优酷 m3u8）分片要 UA+Referer，空头会被 CDN 403
-            if (headers.isEmpty()) {
-                val ph = PlatformDirect.headersFor(ep.url).ifEmpty { PlatformDirect.headersFor(url) }
-                if (ph.isNotEmpty() && (url.startsWith("file:") || url.contains("iqiyi") || url.contains("youku"))) headers = ph
-            }
+            // 平台直取流（本地 iqiyi 列表 / 优酷 m3u8 / B站 bilivideo mp4）要 UA+Referer，空头会被 CDN 403
+            // （2026-12-27 Lin 实测 B站拉到播不了：这里原来只认 iqiyi/youku，B站头被漏掉一直转圈）
+            val ph = PlatformDirect.headersFor(ep.url).ifEmpty { PlatformDirect.headersFor(url) }
+            if (ph.isNotEmpty() && (headers.isEmpty() || url.contains("bilivideo"))) headers = ph
             lastPlayUrl = url
             currentUrl = url
             lastStartPos = pos
@@ -579,6 +578,7 @@ class PlayerController(
                         if (key == null || key !in triedPlayUrls) {
                             if (key != null) triedPlayUrls.add(key)
                             sessionAltFails++
+                            headers = PlatformDirect.headersFor(raw).ifEmpty { PlatformDirect.headersFor(url) }
                             currentLineName = cand.lineName
                             // 手动/自动换线后，列表跟着换成这条线路（下一集按新线路走）
                             val lineEps = lines.firstOrNull { it.name == cand.lineName }?.episodes
@@ -1030,6 +1030,16 @@ class PlayerController(
         buffering = !userPaused && ((firstFrameMs == 0L && currentUrl.isNotBlank()) ||
             (!flowing && (engine.isBuffering || engine.looksStalled())))
         if (!engine.isBuffering || userPaused) lastAdvanceMs = now
+        // 2026-12-27 Lin 实测起播一直转圈（时长已出、进度 00:00 不动）：引擎报了 Playing 就被当首帧、
+        // 起播计时被取消，但进度从没走过。没真正播起来（!startedOk）且首帧后 20 秒进度还停在起播点
+        // 附近，就进兜底换线，别无限转圈。魔盒慢起播有 20 秒余量，不误杀。
+        if (isVod && !userPaused && !vodSwitching && !vodDead && firstFrameMs != 0L &&
+            !PlaybackGuard.startedOk && now - firstFrameMs >= 20_000L &&
+            pos <= lastStartPos + 1_000L && currentUrl.isNotBlank()
+        ) {
+            firstFrameMs = now // 防 tick 每 500ms 重复触发；换线后 playAt 会重置
+            scope.launch { tryAltSource(allowAfterFirstFrame = true) }
+        }
         // 12.45：连续播满 30 秒算健康，整场换源失败计数清零
         if (playing && firstFrameMs != 0L && now - firstFrameMs >= 30_000L && sessionAltFails > 0) sessionAltFails = 0
         if (isVod || userPaused) return

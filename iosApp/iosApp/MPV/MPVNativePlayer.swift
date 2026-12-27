@@ -65,9 +65,10 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
             c.setOption("keep-open", "no")
             c.setOption("cache", "yes")
             // 点播 300 秒缓存（网一抖就不卡）；直播 60 秒，怕离直播点太远
-            c.setOption("cache-secs", live ? "60" : "300")
+            c.setOption("cache-secs", live ? "10" : "300")
             c.setOption("demuxer-max-bytes", "524288000")
-            c.setOption("demuxer-readahead-secs", live ? "20" : "60")
+            c.setOption("demuxer-readahead-secs", live ? "5" : "60")
+            if live { c.setOption("cache-pause-initial", "no"); c.setOption("cache-pause-wait", "1") }
             // 去广告后播的是本地 m3u8（分片还在网上）：放行 http 等协议
             c.setOption("demuxer-lavf-o", "protocol_whitelist=[file,http,https,tcp,tls,crypto,data,httpproxy]")
             c.setOption("network-timeout", "30")

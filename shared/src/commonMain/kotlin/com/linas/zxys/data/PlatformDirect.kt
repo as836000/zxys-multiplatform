@@ -31,7 +31,8 @@ object PlatformDirect {
         val ref = when {
             host.contains("iqiyi") || host.contains("pps.tv") -> "https://www.iqiyi.com/"
             host.contains("youku") || host.contains("tudou") -> "https://v.youku.com/"
-            host.contains("bilibili") -> return BiliDirect.headers()
+            // B站页面 bilibili.com、直链 CDN bilivideo.com 都认（2026-12-27 实测：不带 Referer 回 403、带了 206）
+            host.contains("bilibili") || host.contains("bilivideo") -> return BiliDirect.headers()
             else -> return emptyMap()
         }
         return mapOf("User-Agent" to BROWSER_UA, "Referer" to ref)

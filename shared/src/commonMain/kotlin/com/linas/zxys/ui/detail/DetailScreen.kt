@@ -230,6 +230,7 @@ fun DetailScreen(route: Route.Detail) {
                                     return@launch
                                 }
                                 url = ParseResolver.resolvePage(app.stores, line.name, e.pageUrl)
+                                headers = PlatformDirect.headersFor(e.pageUrl).ifEmpty { PlatformDirect.headersFor(url) }
                             } else {
                                 app.toast(if (e is NeedsSniffingException) "该线路需要嗅探解析，暂不支持直连播放" else "这集解析失败，换一集试试")
                                 return@launch
@@ -251,6 +252,7 @@ fun DetailScreen(route: Route.Detail) {
                         return@launch
                     }
                     url = ParseResolver.resolvePage(app.stores, line.name, url)
+                    headers = PlatformDirect.headersFor(ep.url).ifEmpty { PlatformDirect.headersFor(url) }
                 }
                 launchPlayer(d, line, ep, url, headers, pos)
             } catch (e: CancellationException) {

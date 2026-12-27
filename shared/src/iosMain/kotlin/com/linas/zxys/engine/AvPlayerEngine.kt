@@ -191,7 +191,7 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         itm.preferredPeakBitRate = 0.0
         item = itm
         val p = player ?: AVPlayer().also { np -> player = np; host.playerLayer.player = np }
-        p.automaticallyWaitsToMinimizeStalling = true
+        p.automaticallyWaitsToMinimizeStalling = !live // 直播不等攒缓冲，先出画（2026-12-27）
         p.replaceCurrentItemWithPlayerItem(itm)
         val nc = NSNotificationCenter.defaultCenter
         val q = NSOperationQueue.mainQueue
