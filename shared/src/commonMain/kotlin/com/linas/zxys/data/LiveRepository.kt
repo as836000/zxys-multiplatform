@@ -23,11 +23,26 @@ class LiveRepository(val stores: Stores = Stores()) {
         val error: String
     )
 
-    suspend fun loadAll(): LoadResult = coroutineScope {
+    suspend fun loadAll(onPartial: ((List<LiveChannel>) -> Unit)? = null): LoadResult = coroutineScope {
         val subs = stores.loadLiveSubs()
         val custom = stores.loadLiveCustom()
-        val results = subs.map { sub -> sub to async { kotlinx.coroutines.withTimeoutOrNull(PlatformProfile.liveFetchTimeoutMs + 5_000) { Http.fetchBytesResult(sub.url, sub.ua, maxBytes = LIVE_SUB_MAX_BYTES, timeoutMs = PlatformProfile.liveFetchTimeoutMs) } ?: Result.failure(FetchException(FetchError.Network, "连接超时")) } }
-            .map { (sub, d) -> sub to d.await() }
+        // 2026-12-29：谁先拉到先显示，不等最慢/死掉的那条（以前 await 全部，iOS 一条死订阅转 120 秒）
+        val done = kotlinx.coroutines.channels.Channel<Pair<LiveSubscription, Result<ByteArray>>>(subs.size.coerceAtLeast(1))
+        subs.forEach { sub -> async {
+            val r = kotlinx.coroutines.withTimeoutOrNull(PlatformProfile.liveFetchTimeoutMs + 5_000) { Http.fetchBytesResult(sub.url, sub.ua, maxBytes = LIVE_SUB_MAX_BYTES, timeoutMs = PlatformProfile.liveFetchTimeoutMs) } ?: Result.failure(FetchException(FetchError.Network, "连接超时"))
+            done.send(sub to r)
+        } }
+        val results = mutableListOf<Pair<LiveSubscription, Result<ByteArray>>>()
+        val partial = mutableListOf<LiveChannel>().apply { addAll(custom) }
+        repeat(subs.size) {
+            val (sub, r) = done.receive(); results.add(sub to r)
+            if (onPartial != null) {
+                r.getOrNull()?.let { bytes ->
+                    val parsed = withContext(Dispatchers.Default) { PlaylistParser.parse(decodeText(bytes), sub.name) }
+                    if (parsed.isNotEmpty()) { partial += parsed; onPartial(PlaylistParser.dedupe(partial)) }
+                }
+            }
+        }
         val failed = mutableListOf<Pair<String, String>>()
         val emptyFetched = mutableListOf<String>()
         val all = mutableListOf<LiveChannel>()

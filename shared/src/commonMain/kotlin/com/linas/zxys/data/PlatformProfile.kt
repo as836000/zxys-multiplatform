@@ -28,13 +28,8 @@ object PlatformProfile {
             Flavor.Windows -> WINDOWS_UA
         }
 
-    /** 直播订阅拉取超时：旧 iOS liveListFetch 120 秒（上万行慢站）；旧 WPF 60 秒；安卓 fix16 30 秒。 */
-    val liveFetchTimeoutMs: Long
-        get() = when (flavor) {
-            Flavor.Android -> 30_000
-            Flavor.Apple -> 120_000
-            Flavor.Windows -> 60_000
-        }
+    /** 直播订阅拉取超时：2026-12-29 改全端 30 秒封顶（旧 iOS 120 秒，一条死订阅拖住整页转圈）；先到先显示见 LiveRepository。 */
+    val liveFetchTimeoutMs: Long get() = 30_000
 
     /** 采集接口单次请求超时：旧 iOS / WPF 都是 15 秒；安卓 30 秒。 */
     val cmsTimeoutMs: Long

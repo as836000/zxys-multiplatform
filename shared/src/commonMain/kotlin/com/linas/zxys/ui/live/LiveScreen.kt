@@ -75,7 +75,14 @@ class LiveState(private val app: AppModel) {
             loading = true
             error = ""
             // 0.2.1：Throwable 全接（大订阅 OOM 之类的 Error 以前直接打崩进程）
-            val r = try { repo.loadAll() } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+            val r = try { repo.loadAll { chans ->
+                if (all.isEmpty() && chans.isNotEmpty()) {
+                    all = chans
+                    sourceNames = repo.sourceNames(chans).distinct()
+                    source = repo.initialSource(chans)
+                    group = groups.keys.firstOrNull() ?: ""
+                }
+            } } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                 LiveRepository.LoadResult(emptyList(), emptyList(), "加载失败：" + (e.message ?: e::class.simpleName ?: ""))
             }
             try {
