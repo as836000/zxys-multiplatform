@@ -98,4 +98,18 @@ class PlatformDirectTest {
             )
         )
     }
+
+    @Test
+    fun sanitizePlaylistStripsTimestampTags() {
+        val raw = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-DISCONTINUITY-SEQUENCE:2\n" +
+            "#EXT-X-PROGRAM-DATE-TIME:2026-12-29T08:42:06.000+08:00\n#EXTINF:10.0,\nhttps://cdn/a.265ts\n" +
+            "#EXTINF:0,\nhttps://cdn/b.265ts\n"
+        val out = PlatformDirect.sanitizePlaylist(raw)
+        assertTrue(!out.contains("PROGRAM-DATE-TIME"))
+        assertTrue(!out.contains("DISCONTINUITY-SEQUENCE"))
+        assertTrue(out.contains("#EXT-X-TARGETDURATION:10"))
+        assertTrue(out.contains("#EXTINF:10.0,"))
+        assertTrue(out.trimEnd().endsWith("#EXT-X-ENDLIST"))
+        assertTrue(out.contains("https://cdn/a.265ts"))
+    }
 }

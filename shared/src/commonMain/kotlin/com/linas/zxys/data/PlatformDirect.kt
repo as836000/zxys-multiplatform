@@ -188,6 +188,44 @@ object PlatformDirect {
     internal fun playlistSeconds(text: String): Double =
         Regex("#EXTINF:([0-9.]+)").findAll(text).sumOf { it.groupValues[1].toDoubleOrNull() ?: 0.0 }
 
+    /**
+     * 本地列表清洗（2026-12-29 魔盒 libVLC 兜底崩：adaptive FakeESOut 时间戳连续性断言
+     * "ts >= VLC_TICK_INVALID" SIGABRT）：剥掉会让 adaptive demux 时间戳对不齐的标签——
+     * PROGRAM-DATE-TIME（墙钟时间戳）、DISCONTINUITY-SEQUENCE；EXTINF 时长非正/缺失的补 10 秒；
+     * 头缺 TARGETDURATION/ENDLIST 的补齐。分片地址与顺序不动。
+     */
+    internal fun sanitizePlaylist(text: String): String {
+        val out = StringBuilder()
+        var hasTarget = false
+        var maxInf = 0.0
+        val body = StringBuilder()
+        for (raw in text.lines()) {
+            val l = raw.trim()
+            if (l.isEmpty()) continue
+            when {
+                l.startsWith("#EXT-X-PROGRAM-DATE-TIME") -> continue
+                l.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE") -> continue
+                l.startsWith("#EXT-X-TARGETDURATION") -> { hasTarget = true; body.append(l).append('\n') }
+                l == "#EXT-X-ENDLIST" -> continue // 尾统一补
+                l.startsWith("#EXTINF:") -> {
+                    val dur = l.substringAfter(':').substringBefore(',').trim().toDoubleOrNull()
+                    val fixed = if (dur == null || dur <= 0.0) 10.0 else dur
+                    if (fixed > maxInf) maxInf = fixed
+                    body.append("#EXTINF:").append(fixed).append(",\n")
+                }
+                else -> body.append(l).append('\n')
+            }
+        }
+        out.append("#EXTM3U\n")
+        // body 里若已有 #EXTM3U 去掉重复头
+        var bodyText = body.toString()
+        if (bodyText.startsWith("#EXTM3U\n")) bodyText = bodyText.removePrefix("#EXTM3U\n")
+        if (!hasTarget) out.append("#EXT-X-TARGETDURATION:").append(maxOf(10, kotlin.math.ceil(maxInf).toInt())).append('\n')
+        out.append(bodyText)
+        out.append("#EXT-X-ENDLIST\n")
+        return out.toString()
+    }
+
     /** 内嵌 m3u8 文本写缓存文件（分片是绝对地址）；同 AdFilter.writeLocal，6 小时前的旧文件顺手清。 */
     private fun writeLocalPlaylist(pageUrl: String, text: String): String? = try {
         val fs = platformFileSystem()
@@ -204,7 +242,7 @@ object PlatformDirect {
         } catch (_: Exception) {
         }
         val path = dir / name
-        fs.write(path) { writeUtf8(text) }
+        fs.write(path) { writeUtf8(sanitizePlaylist(text)) }
         val p = path.toString()
         if (p.startsWith("/")) "file://$p" else "file:///$p"
     } catch (_: Exception) {

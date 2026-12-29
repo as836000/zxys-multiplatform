@@ -26,9 +26,9 @@ import com.google.android.exoplayer2.text.Cue
 import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector
 import com.google.android.exoplayer2.trackselection.TrackSelectionArray
+import com.google.android.exoplayer2.upstream.BandwidthMeter
 import com.google.android.exoplayer2.upstream.DataSource
 import com.google.android.exoplayer2.upstream.DataSpec
-import com.google.android.exoplayer2.upstream.DefaultBandwidthMeter
 import com.google.android.exoplayer2.upstream.DefaultDataSourceFactory
 import com.google.android.exoplayer2.upstream.DefaultLoadErrorHandlingPolicy
 import com.google.android.exoplayer2.upstream.HttpDataSource
@@ -101,6 +101,7 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
     private var startMs = 0L
     private var scale = VideoScale.Fit
     private var selectorRef: DefaultTrackSelector? = null
+    private var meterRef: BoxBandwidthMeter? = null
     private val _tracks = MutableStateFlow<List<TrackInfo>>(emptyList())
     override val trackList: StateFlow<List<TrackInfo>> = _tracks
     override val supportsTrackSelection: Boolean = true
@@ -292,24 +293,6 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
         return false
     }
 
-    /** 本地 m3u8 文本是否 H.265：分片 .265ts 或 CODECS 带 hvc1/hev1。读不到按不是处理（照常起播）。 */
-    private fun localPlaylistIsHevc(url: String): Boolean = try {
-        val path = Uri.parse(url).path ?: return false
-        val text = java.io.File(path).bufferedReader().use { r ->
-            val sb = StringBuilder()
-            val buf = CharArray(8192)
-            while (sb.length < 256 * 1024) {
-                val n = r.read(buf)
-                if (n < 0) break
-                sb.append(buf, 0, n)
-            }
-            sb.toString()
-        }.lowercase()
-        text.contains(".265ts") || text.contains("hvc1") || text.contains("hev1")
-    } catch (_: Throwable) {
-        false
-    }
-
     private fun ensurePlayer(): SimpleExoPlayer {
         player?.let { return it }
         val lowRam = try {
@@ -339,8 +322,12 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
             )
         }
         selectorRef = selector
-        val meter = DefaultBandwidthMeter.Builder(ctx)
-            .setInitialBitrateEstimate(AbrPolicy.INITIAL_BITRATE_ESTIMATE_BPS).build()
+        // 2026-12-29 魔盒实测：ExoPlayer2 自带 DefaultBandwidthMeter.Builder 在魔盒旧 Guava 上
+        // VerifyError（ImmutableList.of 五参 / ImmutableListMultimap 是漏网方法），盒子内核每次
+        // 起播先死、翻 libVLC 又撞时间戳断言崩。用自写测速器（见文件尾 BoxBandwidthMeter），
+        // 绝不碰 DefaultBandwidthMeter；Builder.build() 没设 meter 时也会自己建默认的，必须显式传。
+        val meter = BoxBandwidthMeter(AbrPolicy.INITIAL_BITRATE_ESTIMATE_BPS)
+        meterRef = meter
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
@@ -366,22 +353,20 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
 
     private fun dataSourceFactory(req: PlayRequest): DataSource.Factory {
         val (headers, ua) = AndroidPrefetch.normalize(req.headers, req.ua, req.referer)
-        val http = Exo2OkHttpDataSourceFactory(headers, ua)
-        return DefaultDataSourceFactory(ctx, http)
+        // 自写测速器靠数据源字节回调估带宽（自适应选档用），http 与本地文件两路都挂上
+        val listener = meterRef?.transferListener
+        val http = Exo2OkHttpDataSourceFactory(headers, ua, listener)
+        return if (listener != null) DefaultDataSourceFactory(ctx, listener, http)
+        else DefaultDataSourceFactory(ctx, http)
     }
 
     private fun prepare(req: PlayRequest, url: String, forceHls: Boolean = false) {
         try { com.linas.zxys.data.CrashLog.trail("ExoPlayer2 起播（" + (if (live) "直播" else "点播") + "）· " + ZxysAndroid.memLine()) } catch (_: Throwable) { }
         val p = ensurePlayer()
         val low = url.substringBefore('?').lowercase()
-        // 2026-12-29 魔盒潮剧闪退兜底：本地列表（爱奇艺直取 / 去广告重组）里是 H.265 分片时
-        // 不喂 ExoPlayer2+Amlogic 解码器（刚进播放页原生崩），报错让双内核自动翻 libVLC。
-        if (low.startsWith("file:") && low.endsWith(".m3u8") && localPlaylistIsHevc(url)) {
-            try { com.linas.zxys.data.CrashLog.trail("ExoPlayer2 遇 H.265 本地列表，翻 libVLC 不硬播") } catch (_: Throwable) { }
-            _state.value = PlayState.Error
-            _events.tryEmit(PlayerEvent.Error("ExoPlayer2 盒子内核不硬播 H.265，换 libVLC"))
-            return
-        }
+        // 2026-12-29 魔盒潮剧闪退真根因不在编码（Lin 实测 265/264 都能用）：是上面测速器
+        // VerifyError 让盒子内核根本没起播、翻 libVLC 后时间戳断言崩。H.265 本地列表照常喂
+        // 盒子内核硬解，不再翻 libVLC。
         if (low.endsWith(".mpd")) {
             _state.value = PlayState.Error
             _events.tryEmit(PlayerEvent.Error("ExoPlayer2 盒子内核不支持 DASH，换 libVLC"))
@@ -579,9 +564,10 @@ internal class Exo2RetryPolicy(private val live: Boolean) : DefaultLoadErrorHand
  */
 internal class Exo2OkHttpDataSourceFactory(
     private val headers: Map<String, String>,
-    private val ua: String?
+    private val ua: String?,
+    private val transferListener: TransferListener? = null
 ) : DataSource.Factory {
-    override fun createDataSource(): DataSource = Exo2OkHttpDataSource(headers, ua)
+    override fun createDataSource(): DataSource = Exo2OkHttpDataSource(headers, ua, transferListener)
 
     companion object {
         val client: OkHttpClient by lazy {
@@ -601,14 +587,17 @@ internal class Exo2OkHttpDataSourceFactory(
 
 internal class Exo2OkHttpDataSource(
     private val headers: Map<String, String>,
-    private val ua: String?
+    private val ua: String?,
+    private val transferListener: TransferListener? = null
 ) : DataSource {
     private var response: Response? = null
     private var stream: InputStream? = null
     private var openedUri: Uri? = null
     private var remaining: Long = C.LENGTH_UNSET.toLong()
+    private var extraListener: TransferListener? = null
+    private var openSpec: DataSpec? = null
 
-    override fun addTransferListener(transferListener: TransferListener) {}
+    override fun addTransferListener(transferListener: TransferListener) { extraListener = transferListener }
 
     override fun open(dataSpec: DataSpec): Long {
         val rb = Request.Builder().url(dataSpec.uri.toString())
@@ -636,6 +625,9 @@ internal class Exo2OkHttpDataSource(
             contentLength >= 0 -> contentLength
             else -> C.LENGTH_UNSET.toLong()
         }
+        openSpec = dataSpec
+        try { transferListener?.onTransferStart(this, dataSpec, true) } catch (_: Throwable) { }
+        try { extraListener?.onTransferStart(this, dataSpec, true) } catch (_: Throwable) { }
         return remaining
     }
 
@@ -644,7 +636,14 @@ internal class Exo2OkHttpDataSource(
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         val toRead = if (remaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), remaining).toInt()
         val read = stream?.read(buffer, offset, toRead) ?: C.RESULT_END_OF_INPUT
-        if (read > 0 && remaining != C.LENGTH_UNSET.toLong()) remaining -= read
+        if (read > 0) {
+            if (remaining != C.LENGTH_UNSET.toLong()) remaining -= read
+            val spec = openSpec
+            if (spec != null) {
+                try { transferListener?.onBytesTransferred(this, spec, true, read) } catch (_: Throwable) { }
+                try { extraListener?.onBytesTransferred(this, spec, true, read) } catch (_: Throwable) { }
+            }
+        }
         return read
     }
 
@@ -653,12 +652,69 @@ internal class Exo2OkHttpDataSource(
     override fun close() = closeQuietly()
 
     private fun closeQuietly() {
+        val spec = openSpec
+        if (spec != null) {
+            try { transferListener?.onTransferEnd(this, spec, true) } catch (_: Throwable) { }
+            try { extraListener?.onTransferEnd(this, spec, true) } catch (_: Throwable) { }
+            openSpec = null
+        }
         try { stream?.close() } catch (_: Throwable) { }
         try { response?.close() } catch (_: Throwable) { }
         stream = null
         response = null
         openedUri = null
         remaining = C.LENGTH_UNSET.toLong()
+    }
+}
+
+/**
+ * 自写带宽测速器（替 ExoPlayer2 自带 DefaultBandwidthMeter，魔盒旧 Guava 上 VerifyError，见 ensurePlayer）。
+ * 只用 java 基础类，零 Guava。估法：数据源字节回调累计，满 200ms 或 64KB 出一个样本，
+ * 样本速率与旧估计按 0.35 权重滑动平均；没样本时回初始估计（同 AbrPolicy 口径）。
+ */
+internal class BoxBandwidthMeter(initialBps: Long) : BandwidthMeter {
+    @Volatile private var estimate: Long = initialBps.coerceAtLeast(100_000L)
+    private var windowBytes = 0L
+    private var windowStartMs = 0L
+    private val listeners = ArrayList<Pair<android.os.Handler, BandwidthMeter.EventListener>>()
+
+    override fun getBitrateEstimate(): Long = estimate
+
+    override fun addEventListener(handler: android.os.Handler, eventListener: BandwidthMeter.EventListener) {
+        synchronized(listeners) { listeners.add(handler to eventListener) }
+    }
+
+    override fun removeEventListener(eventListener: BandwidthMeter.EventListener) {
+        synchronized(listeners) { listeners.removeAll { it.second === eventListener } }
+    }
+
+    override fun getTransferListener(): TransferListener = listener
+
+    private val listener = object : TransferListener {
+        override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+            if (!isNetwork || bytesTransferred <= 0) return
+            val now = SystemClock.elapsedRealtime()
+            synchronized(this@BoxBandwidthMeter) {
+                if (windowStartMs == 0L) windowStartMs = now
+                windowBytes += bytesTransferred
+                val elapsed = now - windowStartMs
+                if (elapsed >= 200 && windowBytes >= 16_384) {
+                    val sampleBps = windowBytes * 8_000 / elapsed
+                    val sampleBytes = windowBytes
+                    estimate = (estimate * 65 + sampleBps * 35) / 100
+                    windowBytes = 0
+                    windowStartMs = now
+                    val est = estimate
+                    val snapshot = synchronized(listeners) { listeners.toList() }
+                    for ((h, l) in snapshot) {
+                        try { h.post { try { l.onBandwidthSample(elapsed.toInt(), sampleBytes, est) } catch (_: Throwable) { } } } catch (_: Throwable) { }
+                    }
+                }
+            }
+        }
     }
 }
 

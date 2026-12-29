@@ -375,6 +375,14 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
         val effReferer = referer.ifBlank { headerValue(headers, "Referer") }
         val media = Media(lib, Uri.parse(embedBasicAuth(url, headers)))
         // fix15：撤掉 fix14 的 :adaptive-logic=highest（网速跟不上也硬拉最高码率 → 卡），回 VLC 默认自适应。
+        // 2026-12-29 魔盒兜底崩：本地列表（爱奇艺直取 iqiyi_*.m3u8 / 去广告 adfree_*.m3u8）分片
+        // 时间戳不连续时 adaptive FakeESOut 断言 SIGABRT。关时钟同步/抖动让它按分片顺序走，
+        // 列表侧已在 PlatformDirect.sanitizePlaylist 清洗，这里再兜一层。
+        val lowUrl = url.lowercase()
+        if (lowUrl.startsWith("file:") && lowUrl.contains(".m3u8")) {
+            media.addOption(":clock-synchro=0")
+            media.addOption(":clock-jitter=0")
+        }
         if (effUa.isNotBlank()) media.addOption(":http-user-agent=$effUa")
         if (effReferer.isNotBlank()) media.addOption(":http-referrer=$effReferer")
         return media
