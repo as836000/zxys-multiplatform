@@ -46,6 +46,10 @@ object LocalProxyServer {
     @Volatile
     var handler: ((MutableMap<String, String>) -> Array<Any?>?)? = null
 
+    /** 0.4.34 资源库（SMB / FTP）流：`/proxy/…?do=lib&t=令牌`，参数 (query, Range 头, 是否 HEAD) → {code, mime, body, headers}。 */
+    @Volatile
+    var libHandler: ((Map<String, String>, String?, Boolean) -> Array<Any?>)? = null
+
     private var server: ServerSocket? = null
 
     /** fix13：jar 的 proxy() 调用最多等这么久（卡在 JNI/上游里时给 VLC 回 504，别让它无限等）。 */
@@ -186,6 +190,24 @@ object LocalProxyServer {
             // FongMi spider 的端口探测：直接回 ok，不经过爬虫（爬虫可能正在 init，别死锁）。
             if (req.params["do"] == "ck") {
                 ProxyHttp.writeSimple(out, 200, "text/plain; charset=utf-8", "ok", isHead)
+                return
+            }
+            // 0.4.34 资源库：不经过 jar（不受 25 秒 handler 超时限制，回的是带 Range 的大文件流）
+            if (req.params["do"] == "lib") {
+                val lh = libHandler
+                val lrs = try {
+                    lh?.invoke(req.params, req.headers["range"], isHead)
+                } catch (e: Throwable) {
+                    jvmLog(TAG, "资源库流打开失败：${e.javaClass.simpleName}")
+                    ProxyHttp.writeSimple(out, 502, "text/plain; charset=utf-8", "library error", isHead)
+                    return
+                }
+                if (lrs == null) { ProxyHttp.writeSimple(out, 404, "text/plain", "not found", isHead); return }
+                val lw = ProxyHttp.Watch()
+                val lt = watchdog.scheduleWithFixedDelay({
+                    if (lw.isStuck(UPSTREAM_IDLE_MS)) { lw.abort(); closeQuietly(socket) }
+                }, 5, 5, TimeUnit.SECONDS)
+                try { ProxyHttp.writeResult(out, lrs, isHead, null, lw) } finally { lt.cancel(false) }
                 return
             }
             val h = handler

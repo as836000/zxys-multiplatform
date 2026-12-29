@@ -1,6 +1,5 @@
 package com.linas.zxys.ui
 
-import com.linas.zxys.platform.AppInfo
 import com.linas.zxys.ui.kit.FocusFollowRow
 import com.linas.zxys.ui.kit.FocusFollowSpec
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -124,11 +123,5 @@ class Release0433Test {
         advanceTimeBy(1000); runCurrent()
         assertEquals(1, n)
         assertFalse(row.flush())
-    }
-
-    @Test
-    fun versionIs0433() {
-        assertEquals("0.4.33", AppInfo.VERSION_NAME)
-        assertEquals(46, AppInfo.VERSION_CODE)
     }
 }

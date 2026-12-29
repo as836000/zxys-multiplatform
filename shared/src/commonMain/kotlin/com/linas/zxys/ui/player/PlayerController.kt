@@ -290,7 +290,7 @@ class PlayerController(
                             if (MediaUrls.isPlayableMediaUrl(url)) { resolvedIdx += idx; replaceSlot(idx, Episode(ep.name, url)) }
                         }
                     }
-                } else if (!src.isEngineKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
+                } else if (!src.isEngineKind && !src.isLibraryKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
                     // 12.46：CMS 解析页/平台线先过解析队列抓直链（抓不到原样交给播放器，失败走兜底链）
                     url = ParseResolver.resolvePage(stores, currentLineName, url)
                 }
@@ -300,7 +300,8 @@ class PlayerController(
             }
             if (gen != generation) return@launch
             // 直取/解析全空只剩平台 HTML 页面：别喂引擎（Exo 报错翻 libVLC 是闪退链），直接进兜底换线/换源
-            if (url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
+            // 0.4.34：资源库文件（Emby stream.xxx?…、WebDAV 任意后缀）本身就是直链，照常喂引擎
+            if (!src.isLibraryKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
                 SniffBlackBox.log("只剩页面地址不喂引擎，进兜底链")
                 tryAltSource()
                 return@launch
@@ -602,6 +603,12 @@ class PlayerController(
             if (switched) return
         }
         showHint(null)
+        // 0.4.34：资源库文件没有「别的源」，不按片名去搜影视源
+        if (vodArgs?.src?.isLibraryKind == true) {
+            vodDead = true
+            showHint("这个文件播不了：检查服务器是否在线，或换个内核试试", 6000)
+            return
+        }
         // 0.4.30：同源线路试完自动换下一个源（用户 2026-12-21 要求）
         if (!PlayerConfig.autoSwitchOtherSource) {
             vodDead = true
@@ -1140,7 +1147,7 @@ class PlayerController(
                 url = u
                 if (idx !in switchedIndices) { replaceSlot(idx, Episode(ep.name, u)); resolvedIdx += idx }
             }
-        } else if (!src.isEngineKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
+        } else if (!src.isEngineKind && !src.isLibraryKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
             val u = ParseResolver.resolvePage(stores, currentLineName, url)
             if (u == url || !MediaUrls.isPlayableMediaUrl(u)) return null
             url = u

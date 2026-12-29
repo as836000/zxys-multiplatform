@@ -11,6 +11,9 @@ import kotlinx.serialization.json.put
  */
 
 /** 点播源：接口源（api.php）/ 网站源（website）/ py 爬虫（spider）/ jar 爬虫（jar）。 */
+/** 0.4.34 资源库播放用的虚拟源 kind（不进 vod_sources.json）。 */
+const val LIBRARY_KIND = "library"
+
 data class VodSource(
     val id: String,
     val name: String,
@@ -32,6 +35,9 @@ data class VodSource(
 
     /** jar/py 引擎源（只有安卓本地能跑；其他端灰显「仅安卓可用」）。 */
     val isEngineKind: Boolean get() = kind == "spider" || kind == "jar"
+
+    /** 0.4.34：资源库（WebDAV/SMB/FTP/Emby/Jellyfin）里的文件：地址已是直链，不走解析 / 嗅探 / 换源。 */
+    val isLibraryKind: Boolean get() = kind == LIBRARY_KIND
 
     fun toJson(): JsonObject = buildJsonObject {
         put("id", id); put("name", name); put("api", api)

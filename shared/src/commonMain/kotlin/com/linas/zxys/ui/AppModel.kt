@@ -58,6 +58,8 @@ sealed interface Route {
     data object Sources : Route
     /** 4期：电视工具箱（ADB）。 */
     data object Toolbox : Route
+    /** 0.4.34 资源库目录：[loc] WebDAV/SMB/FTP 是相对路径，Emby/Jellyfin 是条目 Id（空 = 根 / 媒体库列表）。 */
+    data class LibBrowse(val serverId: String, val loc: String, val title: String) : Route
 }
 
 /**
@@ -79,7 +81,8 @@ class RouteKeyTracker {
     }
 }
 
-enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Fav("收藏"), Mine("我的") }
+/** 0.4.34：导航入口里「收藏」换成「资源库」；Fav 保留（收藏页代码与数据不删，只是不再作为导航入口）。 */
+enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Fav("收藏"), Library("资源库"), Mine("我的") }
 
 /** 同步首次确认弹窗：某台手机第一次直推过来，电视上点允许才收并记住它。 */
 class SyncConfirmPrompt(val deviceName: String, val answer: CompletableDeferred<Boolean>)
@@ -91,6 +94,8 @@ data class ContinueEntry(val p: WatchProgress, val pic: String, val src: VodSour
 class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaster) {
     val stores = Stores()
     val repo = VodRepository(stores)
+    /** 0.4.34 资源库（WebDAV/SMB/FTP/Emby/Jellyfin）本地配置。 */
+    val libStore = com.linas.zxys.data.library.LibraryStore(stores)
 
     val stack = mutableStateListOf<Route>(Route.Main)
     var tab by mutableStateOf(HomeTab.Home)
@@ -586,7 +591,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
 
     fun continueEntries(): List<ContinueEntry> = try {
         stores.loadProgress()
-            .filter { it.key.startsWith("vod:") && it.sourceApi.isNotBlank() }
+            // 0.4.34：资源库文件的断点只给资源库自己续播用，首页「继续观看」不列（它进不了详情页）
+            .filter { it.key.startsWith("vod:") && it.sourceApi.isNotBlank() && !it.sourceApi.startsWith("lib:") }
             .sortedByDescending { it.updatedAt }
             .distinctBy { it.sourceApi + "|" + it.vodId }
             .take(12)

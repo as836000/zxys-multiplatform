@@ -184,6 +184,7 @@ fun AppRoot(app: AppModel) {
                             Route.Settings -> SettingsScreen(standalone = true)
                             Route.Sources -> SettingsScreen(standalone = true)
                             Route.Toolbox -> com.linas.zxys.ui.tools.ToolboxScreen()
+                            is Route.LibBrowse -> key(top) { com.linas.zxys.ui.library.LibBrowseScreen(top) }
                         }
                         }
                         }

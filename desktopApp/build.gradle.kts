@@ -42,10 +42,10 @@ compose.desktop {
             appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
             // jlink 精简 JRE（Compose 默认已带 java.base / java.desktop / java.logging / jdk.crypto.ec）：
             // GBK 解码要 jdk.charsets，HTTPS 的 EC 证书要 jdk.crypto.ec。0.4.3 起 Windows 也用它（不再带完整 JRE）。
-            modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec")
+            modules("java.naming", "java.management", "jdk.unsupported", "jdk.charsets", "jdk.crypto.ec", "java.security.jgss")
             // 0.4.8：显示名改「壳」，但 packageName 决定 exe 文件名 / 安装目录 / .app 包名，保持 ASCII（Windows 中文路径问题）
             packageName = "ZXYS"
-            packageVersion = "1.4.33" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.33）
+            packageVersion = "1.4.34" // dmg/msi 要求 MAJOR>0 的三段版本号（对应应用版本 0.4.34）
             description = "壳 影视播放器"
             vendor = "linas"
             macOS {
@@ -142,7 +142,7 @@ tasks.register<Jar>("winUberJar") {
     destinationDirectory.set(layout.buildDirectory.dir("win"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     isZip64 = true
-    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.33") }
+    manifest { attributes("Main-Class" to "com.linas.zxys.desktop.MainKt", "Implementation-Version" to "0.4.34") }
     val svcDir = layout.buildDirectory.dir("win-services")
     // 只要 Windows 的 skiko 原生库（宿主 linux/mac 的那份排除掉）
     fun keep(f: File) = !(f.name.startsWith("skiko-awt-runtime-") && !f.name.contains("windows"))

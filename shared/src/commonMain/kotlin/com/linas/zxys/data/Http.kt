@@ -7,6 +7,7 @@ import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
+import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.content.TextContent
@@ -159,6 +160,36 @@ object Http {
         }.execute { resp ->
             val bytes = resp.bodyAsChannel().readRemaining(1024 * 1024L + 1).readByteArray()
             RawResponse(resp.status.value, bytes, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString(), headerMap(resp))
+        }
+    }
+
+    /**
+     * 0.4.34 资源库：任意方法（WebDAV PROPFIND、Emby 登录 POST 等），状态码不抛。[body] 为 null 不带请求体。
+     * 不打日志（请求头里可能有 Authorization）。
+     */
+    suspend fun rawRequest(
+        method: String,
+        url: String,
+        body: String? = null,
+        contentType: ContentType = ContentType.Application.Json,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 20_000,
+        maxBytes: Int = MAX_TEXT_BYTES,
+    ): RawResponse {
+        return current().prepareRequest(url) {
+            this.method = io.ktor.http.HttpMethod(method)
+            timeout {
+                connectTimeoutMillis = timeoutMs
+                socketTimeoutMillis = timeoutMs
+                requestTimeoutMillis = timeoutMs * 2
+            }
+            if (headers.keys.none { it.equals(HttpHeaders.UserAgent, true) }) header(HttpHeaders.UserAgent, UA)
+            headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
+            if (body != null) setBody(TextContent(body, contentType))
+        }.execute { resp ->
+            val arr = resp.bodyAsChannel().readRemaining(maxBytes.toLong() + 1).readByteArray()
+            if (arr.size > maxBytes) throw FetchException(FetchError.Parse, "响应过大（超过 ${maxBytes / 1024 / 1024}MB）")
+            RawResponse(resp.status.value, arr, resp.headers[HttpHeaders.ContentType], resp.call.request.url.toString(), headerMap(resp))
         }
     }
 

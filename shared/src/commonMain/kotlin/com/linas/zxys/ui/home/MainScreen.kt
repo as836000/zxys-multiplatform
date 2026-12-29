@@ -28,7 +28,7 @@ import com.linas.zxys.ui.kit.*
 import com.linas.zxys.ui.live.LiveScreen
 import com.linas.zxys.ui.settings.SettingsScreen
 
-/** 主框架：TV/大屏顶部导航（Logo + 首页/影视/直播/收藏 + 搜索/投屏/设置）；手机底部玻璃导航。 */
+/** 主框架：TV/大屏顶部导航（首页/影视/直播/资源库 + 搜索/投屏/设置）；手机底部玻璃导航。0.4.34：「收藏」入口换成「资源库」。 */
 @Composable
 fun MainScreen() {
     val app = LocalApp.current
@@ -58,7 +58,7 @@ fun Logo(big: Boolean) {
 private fun TvShell() {
     val app = LocalApp.current
     val c = ZxTheme.colors
-    val tabs = listOf(HomeTab.Home, HomeTab.Vod, HomeTab.Live, HomeTab.Fav)
+    val tabs = listOf(HomeTab.Home, HomeTab.Vod, HomeTab.Live, HomeTab.Library)
     // 0.4.33（用户 2026-12-29：光标从「首页」移到「影视」页面不跟过来，要再按 OK）：遥控左右停在哪个标签约 280ms 就切到哪页，
     // 焦点留在标签上（页面不抢焦点），按「下」才进内容；按 OK 照旧也能切。从别处进导航时落在当前选中的标签上。
     val navFollow = rememberFocusFollowRow()
@@ -70,6 +70,7 @@ private fun TvShell() {
             HomeTab.Vod -> BrowseTab()
             HomeTab.Live -> LiveScreen()
             HomeTab.Fav -> FavoritesTab()
+            HomeTab.Library -> com.linas.zxys.ui.library.LibraryTab()
             HomeTab.Mine -> SettingsScreen(standalone = false)
         }
         // 顶部导航（浮在首页大图上）：胶囊居中，搜索/投屏/设置靠右；左上角「壳」和图标已去掉
@@ -132,6 +133,7 @@ private fun PhoneShell() {
                 HomeTab.Vod -> BrowseTab()
                 HomeTab.Live -> LiveScreen()
                 HomeTab.Fav -> FavoritesTab()
+                HomeTab.Library -> com.linas.zxys.ui.library.LibraryTab()
                 HomeTab.Mine -> SettingsScreen(standalone = false)
             }
         }
@@ -147,7 +149,7 @@ private fun PhoneBottomBar(modifier: Modifier) {
         HomeTab.Home to Icons.Outlined.Home,
         HomeTab.Vod to Icons.Outlined.Movie,
         HomeTab.Live to Icons.Outlined.LiveTv,
-        HomeTab.Fav to Icons.Outlined.FavoriteBorder,
+        HomeTab.Library to Icons.Outlined.Storage,
         HomeTab.Mine to Icons.Outlined.Person,
     )
     Row(

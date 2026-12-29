@@ -116,6 +116,9 @@ kotlin {
                 implementation(libs.vlcj)
                 // 4期：投屏发现 mDNS _zxys._tcp
                 implementation(libs.jmdns)
+                // 0.4.34 资源库 SMB（安卓早已带 smbj 给 jar 爬虫用；桌面补上）
+                implementation(libs.smbj)
+                implementation(libs.slf4j.api)
             }
         }
         iosMain.dependencies {
