@@ -6,7 +6,6 @@ import com.linas.zxys.data.library.LibKind
 import com.linas.zxys.data.library.LibNative
 import com.linas.zxys.data.library.LibServer
 import com.linas.zxys.data.library.Library
-import com.linas.zxys.platform.AppInfo
 import com.linas.zxys.ui.library.sizeLabel
 import com.linas.zxys.ui.library.validate
 import kotlin.test.Test
@@ -16,12 +15,6 @@ import kotlin.test.assertTrue
 
 /** 0.4.34：导航「收藏」入口换「资源库」；资源库第一步（WebDAV/SMB/FTP/Emby/Jellyfin）。 */
 class Release0434Test {
-    @Test
-    fun versionIs0434() {
-        assertEquals("0.4.34", AppInfo.VERSION_NAME)
-        assertEquals(47, AppInfo.VERSION_CODE)
-    }
-
     @Test
     fun libraryTabExistsAndFavoritesKept() {
         assertEquals("资源库", HomeTab.Library.label)

@@ -92,20 +92,44 @@ object ZxysAndroid {
             com.linas.zxys.data.MediaPrefetch.clear = { MediaCache.clear() }
             com.linas.zxys.data.MediaPrefetch.usedBytes = { MediaCache.usedBytes() }
         } else {
-            // 盒子专用内核 ExoPlayer2 2.13.3（只调旧 Guava 就有的方法，见 Exo2PlayerEngine 头注释）：
+            // 0.4.35：先逐个反射核对盒子内核起播路径上躲不开的 Guava 调用（Exo2GuavaProbe，清单由单测对 jar 重扫保证不漏）。
+            // 魔盒系统自带的是裁剪过的旧 Guava（连 ImmutableList.of 五参都没有），缺一项就别启用盒子内核——
+            // 在播放线程上撞 VerifyError/NoSuchMethodError 会直接打崩进程，主线程起播失败也白耽误。
+            val guava = try { Exo2GuavaProbe.check(ZxysAndroid::class.java.classLoader) } catch (_: Throwable) { null }
+            val coreMissing = guava?.coreMissing.orEmpty()
+            if (coreMissing.isNotEmpty()) {
+                val reason = "盒子内核 ExoPlayer2 自检未过（本机系统旧 Guava 缺 ${coreMissing.size} 项），本机固定用 libVLC"
+                com.linas.zxys.platform.NativePlayers.disable(reason)
+                try {
+                    com.linas.zxys.data.CrashLog.trail(reason + "：" + coreMissing.take(6).joinToString("；") { it.substringAfterLast('/') })
+                } catch (_: Throwable) { }
+            } else {
+            if (guava != null) {
+                Exo2GuavaProbe.mergeOk = guava.mergeMissing.isEmpty()
+                if (guava.mergeMissing.isNotEmpty() || guava.rareMissing.isNotEmpty()) {
+                    try {
+                        com.linas.zxys.data.CrashLog.trail("盒子内核 Guava 自检：外挂字幕缺 ${guava.mergeMissing.size} 项、少见格式缺 ${guava.rareMissing.size} 项：" +
+                            (guava.mergeMissing + guava.rareMissing).take(6).joinToString("；") { it.substringAfterLast('/') })
+                    } catch (_: Throwable) { }
+                }
+            } else {
+                try { com.linas.zxys.data.CrashLog.trail("盒子内核 Guava 自检本身出错，照旧启用 ExoPlayer2（起播失败会自动换 libVLC）") } catch (_: Throwable) { }
+            }
+            // 盒子专用内核 ExoPlayer2 2.13.3（起播路径不碰缺 Guava 的类，见 Exo2PlayerEngine 头注释）：
             // 替代原来「固定 libVLC」，默认先播它、播不了自动换 libVLC，设置里也能手动切回。
             // 起播守护放宽到点播 25 秒 / 直播 15 秒（盒子起播慢，10 秒会误切，今早换源事故同款教训）。
             com.linas.zxys.platform.NativePlayers.factory = { live -> Exo2PlayerEngine(live) }
             com.linas.zxys.platform.NativePlayers.nativeName = "ExoPlayer2（盒子）"
             com.linas.zxys.platform.NativePlayers.defaultKernel = com.linas.zxys.platform.PlayerKernel.Native
             com.linas.zxys.platform.NativePlayers.boxLegacyKernel = true
-            // 2026-12-29 魔盒潮剧闪退真根因：ExoPlayer2 自带 DefaultBandwidthMeter 在魔盒旧 Guava 上
-            // VerifyError，盒子内核没起播就翻 libVLC，libVLC 又撞时间戳断言崩。已换自写测速器
-            // （Exo2PlayerEngine.BoxBandwidthMeter）。编码无罪（Lin 实测 265/264 都能用），
-            // HEVC 硬解探针照常，平台直取拿最高档。
+            // 2026-12-29 魔盒潮剧闪退：ExoPlayer2 DefaultBandwidthMeter 在魔盒旧 Guava 上 VerifyError，盒子内核没起播
+            // 就翻 libVLC，libVLC 又撞时间戳断言崩。0.4.34 只换了 setBandwidthMeter（2 参 Builder 构造时已调
+            // DefaultBandwidthMeter.getSingletonInstance，没生效）；0.4.35 改 7 参全参构造 + 固定选轨 + 自写数据源。
+            // 编码无罪（Lin 实测 265/264 都能用），HEVC 硬解探针照常，平台直取拿最高档。
             com.linas.zxys.platform.NativePlayers.vodTimeoutMs = 25_000L
             com.linas.zxys.platform.NativePlayers.liveTimeoutMs = 15_000L
             try { com.linas.zxys.data.CrashLog.trail("盒子内核 ExoPlayer2 上岗（Media3 不可用：" + (exoProblem ?: "SDK<23") + "）") } catch (_: Throwable) { }
+            }
         }
         // 0.4.16：spider parse=1 / CMS 解析页网页嗅探（fix16 WebSniffScreen：不挂界面的 WebView）
         com.linas.zxys.platform.WebSniff.host = { url, onUrl, onError -> com.linas.zxys.platform.AndroidWebSniffer(url, onUrl, onError) }

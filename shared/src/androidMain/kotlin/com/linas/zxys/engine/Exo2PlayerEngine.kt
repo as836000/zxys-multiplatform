@@ -13,7 +13,15 @@ import com.google.android.exoplayer2.ExoPlaybackException
 import com.google.android.exoplayer2.MediaItem
 import com.google.android.exoplayer2.PlaybackParameters
 import com.google.android.exoplayer2.Player
+import com.google.android.exoplayer2.RendererCapabilities
+import com.google.android.exoplayer2.RendererConfiguration
 import com.google.android.exoplayer2.SimpleExoPlayer
+import com.google.android.exoplayer2.Timeline
+import com.google.android.exoplayer2.analytics.AnalyticsCollector
+import com.google.android.exoplayer2.drm.DrmSessionManager
+import com.google.android.exoplayer2.drm.DrmSessionManagerProvider
+import com.google.android.exoplayer2.source.MediaSourceFactory
+import com.google.android.exoplayer2.source.TrackGroup
 import com.google.android.exoplayer2.audio.AudioAttributes
 import com.google.android.exoplayer2.extractor.DefaultExtractorsFactory
 import com.google.android.exoplayer2.source.MediaSource
@@ -23,18 +31,22 @@ import com.google.android.exoplayer2.source.SingleSampleMediaSource
 import com.google.android.exoplayer2.source.TrackGroupArray
 import com.google.android.exoplayer2.source.hls.HlsMediaSource
 import com.google.android.exoplayer2.text.Cue
-import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection
-import com.google.android.exoplayer2.trackselection.DefaultTrackSelector
+import com.google.android.exoplayer2.trackselection.ExoTrackSelection
+import com.google.android.exoplayer2.trackselection.FixedTrackSelection
+import com.google.android.exoplayer2.trackselection.MappingTrackSelector
 import com.google.android.exoplayer2.trackselection.TrackSelectionArray
 import com.google.android.exoplayer2.upstream.BandwidthMeter
 import com.google.android.exoplayer2.upstream.DataSource
 import com.google.android.exoplayer2.upstream.DataSpec
-import com.google.android.exoplayer2.upstream.DefaultDataSourceFactory
+import com.google.android.exoplayer2.upstream.ContentDataSource
+import com.google.android.exoplayer2.upstream.FileDataSource
 import com.google.android.exoplayer2.upstream.DefaultLoadErrorHandlingPolicy
 import com.google.android.exoplayer2.upstream.HttpDataSource
 import com.google.android.exoplayer2.upstream.LoadErrorHandlingPolicy
 import com.google.android.exoplayer2.upstream.TransferListener
+import com.google.android.exoplayer2.util.Clock
 import com.google.android.exoplayer2.util.MimeTypes
+import android.util.Pair as APair
 import com.linas.zxys.data.AbrPolicy
 import com.linas.zxys.data.AdFilter
 import com.linas.zxys.data.PlaybackGuard
@@ -72,8 +84,18 @@ import okhttp3.Response
  * 2.13.3 的 core+hls+extractor+common 只调 Guava 16 以前就有的老方法；dash 模块没带
  * （它的 DashManifestParser 调 Ascii.equalsIgnoreCase），DASH 地址直接报错由外层换 libVLC。
  * 能力：HLS 点播/直播、渐进文件（mp4/mkv/ts/flv）、请求头走自写 OkHttp 数据源（TlsTrust 同 Media3 路径）、
- * 倍速、清晰度自适应（封顶同 Media3）、音轨/字幕轨选择、外挂字幕、点播看门狗。
+ * 倍速、清晰度固定选可播最高档（封顶同屏幕档，0.4.35 起不自适应）、音轨/字幕轨选择、外挂字幕、点播看门狗。
  * 弱项：无 DASH、无段落磁盘缓存/预缓存（MediaCache 是 Media3 的）、字幕浮层是纯文本 TextView。
+ *
+ * 0.4.35（魔盒 0.4.34 仍 VerifyError 的真根因）：SimpleExoPlayer.Builder(ctx, renderers) 构造时就
+ * new DefaultTrackSelector / DefaultMediaSourceFactory / DefaultLoadControl 并调
+ * DefaultBandwidthMeter.getSingletonInstance()，之后 setBandwidthMeter 来不及——DefaultBandwidthMeter
+ * （ImmutableList.of 五参 + ImmutableListMultimap）照样被初始化 → Verifier rejected。现在改 7 参全参构造，
+ * 起播路径上不碰 DefaultBandwidthMeter / DefaultTrackSelector / AdaptiveTrackSelection /
+ * TrackSelectionParameters / DefaultMediaSourceFactory / DefaultDataSource(Factory) / DefaultHttpDataSource：
+ * 固定估值测速器 + 固定选轨（不做自适应，稳定优先）+ 自写数据源路由。剩下躲不开的 ExoPlayer2 内部
+ * Guava 调用由 Exo2GuavaProbe 启动时逐个反射核对，缺一项就不启用本内核（见 ZxysAndroid）。
+ * 单测 Exo2BoxPathTest 静态核对本文件字节码与 ExoPlayer2 jar。
  */
 class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
     private val ctx: Context = ZxysAndroid.appContext
@@ -100,8 +122,7 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
     private var playWall = 0L
     private var startMs = 0L
     private var scale = VideoScale.Fit
-    private var selectorRef: DefaultTrackSelector? = null
-    private var meterRef: BoxBandwidthMeter? = null
+    private var selectorRef: BoxTrackSelector? = null
     private val _tracks = MutableStateFlow<List<TrackInfo>>(emptyList())
     override val trackList: StateFlow<List<TrackInfo>> = _tracks
     override val supportsTrackSelection: Boolean = true
@@ -225,18 +246,15 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
         val sel = selectorRef ?: return
         val info = sel.currentMappedTrackInfo ?: return
         val type = if (kind == TrackKind.Audio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
-        val b = sel.buildUponParameters()
         if (id == null) {
             for (r in 0 until info.rendererCount) {
                 if (info.getRendererType(r) != type) continue
-                if (kind == TrackKind.Text) b.setRendererDisabled(r, true) else b.clearSelectionOverrides(r)
+                if (kind == TrackKind.Text) sel.setRendererDisabled(r, true) else sel.clearOverride(r)
             }
         } else {
             val (r, groups, gi) = trackIndexById[id] ?: return
-            b.setRendererDisabled(r, false)
-            b.setSelectionOverride(r, groups, DefaultTrackSelector.SelectionOverride(gi.first, gi.second))
+            sel.setOverride(r, groups, gi.first, gi.second)
         }
-        sel.setParameters(b)
     }
 
     override fun setSubtitleFontScale(scale: Float) {
@@ -307,34 +325,21 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
             )
             .build()
         val maxW = if (com.linas.zxys.data.DisplayCaps.maxPixels > com.linas.zxys.data.DisplayCaps.CAP_1080P) 3840 else 1920
-        val selector = DefaultTrackSelector(ctx, AdaptiveTrackSelection.Factory(
-            AbrPolicy.MIN_DURATION_FOR_QUALITY_INCREASE_MS,
-            AbrPolicy.MAX_DURATION_FOR_QUALITY_DECREASE_MS,
-            AbrPolicy.MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
-            AbrPolicy.BANDWIDTH_FRACTION)).apply {
-            setParameters(
-                buildUponParameters()
-                    .setMaxVideoSize(maxW, if (maxW > 1920) 2176 else 1088)
-                    .setExceedVideoConstraintsIfNecessary(true)
-                    // 2026-12-29：别强制选解码器自认播不了的轨（H.265 profile/level 超盒子能力时
-                    // 硬喂 Amlogic 解码器会原生闪退）；选不上就报错，由双内核自动翻 libVLC。
-                    .setExceedRendererCapabilitiesIfNecessary(false)
-            )
-        }
+        // 0.4.35：固定选轨（自写 BoxTrackSelector，零 Guava）。画面轨：解码器自认能播（FORMAT_HANDLED）、
+        // 不超屏幕档里取最高的一档，不做码率自适应；解码器都说播不了就不选（同旧 exceedRendererCapabilities=false，
+        // H.265 超盒子能力别硬喂 Amlogic）。音轨/字幕轨的手动选择照旧。
+        val selector = BoxTrackSelector(maxW, if (maxW > 1920) 2176 else 1088)
         selectorRef = selector
-        // 2026-12-29 魔盒实测：ExoPlayer2 自带 DefaultBandwidthMeter.Builder 在魔盒旧 Guava 上
-        // VerifyError（ImmutableList.of 五参 / ImmutableListMultimap 是漏网方法），盒子内核每次
-        // 起播先死、翻 libVLC 又撞时间戳断言崩。用自写测速器（见文件尾 BoxBandwidthMeter），
-        // 绝不碰 DefaultBandwidthMeter；Builder.build() 没设 meter 时也会自己建默认的，必须显式传。
-        val meter = BoxBandwidthMeter(AbrPolicy.INITIAL_BITRATE_ESTIMATE_BPS)
-        meterRef = meter
+        // 0.4.35：必须用 7 参全参构造。2 参 Builder(ctx, renderers) 在构造函数里就调
+        // DefaultBandwidthMeter.getSingletonInstance()（javap 核对 2.13.3），魔盒旧 Guava 上 Verifier rejected，
+        // 0.4.34 的 setBandwidthMeter 来不及。测速器用固定估值（选轨不自适应，估值只给内部统计用）。
+        val meter = BoxFixedBandwidthMeter(AbrPolicy.INITIAL_BITRATE_ESTIMATE_BPS)
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-        val p = SimpleExoPlayer.Builder(ctx, renderers)
-            .setLoadControl(load)
-            .setTrackSelector(selector)
-            .setBandwidthMeter(meter)
+        val p = SimpleExoPlayer.Builder(
+            ctx, renderers, selector, BoxNoMediaSourceFactory, load, meter, AnalyticsCollector(Clock.DEFAULT)
+        )
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.CONTENT_TYPE_MOVIE)
@@ -353,11 +358,9 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
 
     private fun dataSourceFactory(req: PlayRequest): DataSource.Factory {
         val (headers, ua) = AndroidPrefetch.normalize(req.headers, req.ua, req.referer)
-        // 自写测速器靠数据源字节回调估带宽（自适应选档用），http 与本地文件两路都挂上
-        val listener = meterRef?.transferListener
-        val http = Exo2OkHttpDataSourceFactory(headers, ua, listener)
-        return if (listener != null) DefaultDataSourceFactory(ctx, listener, http)
-        else DefaultDataSourceFactory(ctx, http)
+        // 0.4.35：不用 DefaultDataSourceFactory / DefaultDataSource（会牵出 DefaultHttpDataSource / DataSchemeDataSource）；
+        // 自写路由：http(s) → OkHttp，file / 无协议 → FileDataSource，content → ContentDataSource。
+        return BoxDataSourceFactory(ctx, Exo2OkHttpDataSourceFactory(headers, ua))
     }
 
     private fun prepare(req: PlayRequest, url: String, forceHls: Boolean = false) {
@@ -381,7 +384,12 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
             ProgressiveMediaSource.Factory(ds, DefaultExtractorsFactory())
                 .setLoadErrorHandlingPolicy(policy).createMediaSource(item)
         }
-        val subs = req.externalSubtitles.ifEmpty { externalSubsNow }
+        // 0.4.35：外挂字幕要 MergingMediaSource（用 Guava MultimapBuilder）；启动自检说本机旧 Guava 缺它就不挂外挂字幕，只播正片。
+        val wantSubs = req.externalSubtitles.ifEmpty { externalSubsNow }
+        val subs = if (Exo2GuavaProbe.mergeOk) wantSubs else emptyList()
+        if (!Exo2GuavaProbe.mergeOk && wantSubs.isNotEmpty()) {
+            try { com.linas.zxys.data.CrashLog.trail("ExoPlayer2：本机旧 Guava 缺外挂字幕组件，跳过外挂字幕") } catch (_: Throwable) { }
+        }
         val source: MediaSource = if (subs.isEmpty()) main else {
             val parts = ArrayList<MediaSource>()
             parts.add(main)
@@ -492,6 +500,10 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
 
     private fun failStart(e: Throwable) {
         try { com.linas.zxys.data.CrashLog.trail("ExoPlayer2 起播失败：" + e::class.simpleName + " " + (e.message ?: "").take(160)) } catch (_: Throwable) { }
+        // 0.4.35：链接类错误（VerifyError / NoSuchMethodError…）= 本机这套盒子内核用不了，本次运行不再试，后面直接 libVLC。
+        if (com.linas.zxys.platform.NativeKernelProbe.isLinkageFailure(e)) {
+            try { com.linas.zxys.platform.NativePlayers.disable("盒子内核 ExoPlayer2 在本机加载失败（${e::class.simpleName}），本次改用 libVLC") } catch (_: Throwable) { }
+        }
         _state.value = PlayState.Error
         _events.tryEmit(PlayerEvent.Error("ExoPlayer2 起播失败：" + (e.message ?: e::class.simpleName ?: "")))
     }
@@ -668,55 +680,222 @@ internal class Exo2OkHttpDataSource(
 }
 
 /**
- * 自写带宽测速器（替 ExoPlayer2 自带 DefaultBandwidthMeter，魔盒旧 Guava 上 VerifyError，见 ensurePlayer）。
- * 只用 java 基础类，零 Guava。估法：数据源字节回调累计，满 200ms 或 64KB 出一个样本，
- * 样本速率与旧估计按 0.35 权重滑动平均；没样本时回初始估计（同 AbrPolicy 口径）。
+ * 0.4.35 固定估值测速器（替 DefaultBandwidthMeter，魔盒旧 Guava 上 Verifier rejected）。
+ * 选轨已是固定选轨（[BoxTrackSelector]），不需要实时测速；只用 java 基础类，零 Guava。
  */
-internal class BoxBandwidthMeter(initialBps: Long) : BandwidthMeter {
-    @Volatile private var estimate: Long = initialBps.coerceAtLeast(100_000L)
-    private var windowBytes = 0L
-    private var windowStartMs = 0L
-    private val listeners = ArrayList<Pair<android.os.Handler, BandwidthMeter.EventListener>>()
-
+internal class BoxFixedBandwidthMeter(initialBps: Long) : BandwidthMeter {
+    private val estimate: Long = initialBps.coerceAtLeast(100_000L)
     override fun getBitrateEstimate(): Long = estimate
+    override fun getTransferListener(): TransferListener? = null
+    override fun addEventListener(handler: android.os.Handler, eventListener: BandwidthMeter.EventListener) {}
+    override fun removeEventListener(eventListener: BandwidthMeter.EventListener) {}
+}
 
-    override fun addEventListener(handler: android.os.Handler, eventListener: BandwidthMeter.EventListener) {
-        synchronized(listeners) { listeners.add(handler to eventListener) }
+/**
+ * 0.4.35 全参 Builder 要一个 MediaSourceFactory；本内核一律 setMediaSource 自己建源，从不 setMediaItem，
+ * 所以给个空壳，免得 DefaultMediaSourceFactory（反射找 DASH/SS/HLS 工厂、牵出 DefaultDataSourceFactory）被初始化。
+ */
+internal object BoxNoMediaSourceFactory : MediaSourceFactory {
+    override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider?): MediaSourceFactory = this
+    override fun setDrmSessionManager(drmSessionManager: DrmSessionManager?): MediaSourceFactory = this
+    override fun setDrmHttpDataSourceFactory(drmHttpDataSourceFactory: HttpDataSource.Factory?): MediaSourceFactory = this
+    override fun setDrmUserAgent(userAgent: String?): MediaSourceFactory = this
+    override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: LoadErrorHandlingPolicy?): MediaSourceFactory = this
+    override fun getSupportedTypes(): IntArray = IntArray(0)
+    override fun createMediaSource(mediaItem: MediaItem): MediaSource =
+        throw UnsupportedOperationException("ExoPlayer2 盒子内核只用 setMediaSource")
+}
+
+/**
+ * 0.4.35 数据源路由（替 DefaultDataSourceFactory / DefaultDataSource）：http(s) 走 OkHttp；
+ * file 或无协议（本地列表 iqiyi_*.m3u8 / adfree_*.m3u8）走 FileDataSource；content 走 ContentDataSource；
+ * 其它协议报 IOException（外层换 libVLC，同旧 DefaultDataSource 遇不认协议报错）。
+ */
+internal class BoxDataSourceFactory(
+    private val ctx: Context,
+    private val http: DataSource.Factory
+) : DataSource.Factory {
+    override fun createDataSource(): DataSource = BoxRoutingDataSource(ctx, http)
+}
+
+internal class BoxRoutingDataSource(
+    private val ctx: Context,
+    private val http: DataSource.Factory
+) : DataSource {
+    private val listeners = ArrayList<TransferListener>()
+    private var delegate: DataSource? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        listeners.add(transferListener)
+        delegate?.addTransferListener(transferListener)
     }
 
-    override fun removeEventListener(eventListener: BandwidthMeter.EventListener) {
-        synchronized(listeners) { listeners.removeAll { it.second === eventListener } }
+    override fun open(dataSpec: DataSpec): Long {
+        val d: DataSource = when (routeOf(dataSpec.uri.scheme)) {
+            Route.HTTP -> http.createDataSource()
+            Route.FILE -> FileDataSource()
+            Route.CONTENT -> ContentDataSource(ctx)
+            Route.UNSUPPORTED -> throw IOException("ExoPlayer2 盒子内核不认这个协议：" + (dataSpec.uri.scheme ?: ""))
+        }
+        for (l in listeners) d.addTransferListener(l)
+        delegate = d
+        return d.open(dataSpec)
     }
 
-    override fun getTransferListener(): TransferListener = listener
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
 
-    private val listener = object : TransferListener {
-        override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
-        override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
-        override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
-        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
-            if (!isNetwork || bytesTransferred <= 0) return
-            val now = SystemClock.elapsedRealtime()
-            synchronized(this@BoxBandwidthMeter) {
-                if (windowStartMs == 0L) windowStartMs = now
-                windowBytes += bytesTransferred
-                val elapsed = now - windowStartMs
-                if (elapsed >= 200 && windowBytes >= 16_384) {
-                    val sampleBps = windowBytes * 8_000 / elapsed
-                    val sampleBytes = windowBytes
-                    estimate = (estimate * 65 + sampleBps * 35) / 100
-                    windowBytes = 0
-                    windowStartMs = now
-                    val est = estimate
-                    val snapshot = synchronized(listeners) { listeners.toList() }
-                    for ((h, l) in snapshot) {
-                        try { h.post { try { l.onBandwidthSample(elapsed.toInt(), sampleBytes, est) } catch (_: Throwable) { } } } catch (_: Throwable) { }
-                    }
-                }
+    override fun getUri(): Uri? = delegate?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = delegate?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        val d = delegate
+        delegate = null
+        d?.close()
+    }
+
+    enum class Route { HTTP, FILE, CONTENT, UNSUPPORTED }
+
+    companion object {
+        fun routeOf(scheme: String?): Route {
+            val s = scheme?.lowercase()
+            return when {
+                s == null || s.isEmpty() || s == "file" -> Route.FILE
+                s == "http" || s == "https" -> Route.HTTP
+                s == "content" -> Route.CONTENT
+                else -> Route.UNSUPPORTED
             }
         }
     }
 }
+
+/**
+ * 0.4.35 固定选轨（替 DefaultTrackSelector + AdaptiveTrackSelection；那两个连同 TrackSelectionParameters
+ * 大量用 Guava Ordering/ComparisonChain/MultimapBuilder）。只用 MappingTrackSelector + FixedTrackSelection（零 Guava）。
+ * - 画面：所有轨里挑解码器自认能播（FORMAT_HANDLED）且不超 [maxW]×[maxH] 的最大一档（同分取码率高）；
+ *   都超尺寸就取能播的最小一档（同旧 setExceedVideoConstraintsIfNecessary(true)）；都播不了就不选
+ *   （同旧 setExceedRendererCapabilitiesIfNecessary(false)）。不做码率自适应（盒子稳定优先）。
+ * - 音轨：手动选的优先；否则带 default 标记的；否则第一条能播的。
+ * - 字幕：手动选的优先；用户关了就不选；否则 default/forced 标记的（外挂字幕带 default，照旧会显示）。
+ * - 其它渲染器（元数据等）不选。
+ */
+internal class BoxTrackSelector(private val maxW: Int, private val maxH: Int) : MappingTrackSelector() {
+    private class Override(val groups: TrackGroupArray, val group: Int, val track: Int)
+
+    private val lock = Any()
+    private val overrides = HashMap<Int, Override>()
+    private val disabled = HashSet<Int>()
+
+    fun setOverride(renderer: Int, groups: TrackGroupArray, group: Int, track: Int) {
+        synchronized(lock) {
+            disabled.remove(renderer)
+            overrides[renderer] = Override(groups, group, track)
+        }
+        invalidate()
+    }
+
+    fun clearOverride(renderer: Int) {
+        synchronized(lock) { overrides.remove(renderer) }
+        invalidate()
+    }
+
+    fun setRendererDisabled(renderer: Int, off: Boolean) {
+        synchronized(lock) {
+            if (off) { disabled.add(renderer); overrides.remove(renderer) } else disabled.remove(renderer)
+        }
+        invalidate()
+    }
+
+    override fun selectTracks(
+        mappedTrackInfo: MappedTrackInfo,
+        rendererFormatSupports: Array<Array<IntArray>>,
+        rendererMixedMimeTypeAdaptationSupport: IntArray,
+        mediaPeriodId: MediaSource.MediaPeriodId,
+        timeline: Timeline
+    ): APair<Array<RendererConfiguration>, Array<ExoTrackSelection>> {
+        val n = mappedTrackInfo.rendererCount
+        val configs = arrayOfNulls<RendererConfiguration>(n)
+        val selections = arrayOfNulls<ExoTrackSelection>(n)
+        val (ov, off) = synchronized(lock) { HashMap(overrides) to HashSet(disabled) }
+        for (r in 0 until n) {
+            val type = mappedTrackInfo.getRendererType(r)
+            val groups = mappedTrackInfo.getTrackGroups(r)
+            val supports = rendererFormatSupports[r]
+            val pick: IntArray? = if (r in off) null else {
+                val o = ov[r]
+                if (o != null && o.groups == groups && o.group < groups.length && o.track < groups.get(o.group).length) {
+                    intArrayOf(o.group, o.track)
+                } else when (type) {
+                    C.TRACK_TYPE_VIDEO -> pickVideo(groups, supports, maxW, maxH)
+                    C.TRACK_TYPE_AUDIO -> pickFlagged(groups, supports, C.SELECTION_FLAG_DEFAULT, fallbackFirst = true)
+                    C.TRACK_TYPE_TEXT -> pickFlagged(groups, supports, C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED, fallbackFirst = false)
+                    else -> null
+                }
+            }
+            if (pick != null) selections[r] = FixedTrackSelection(groups.get(pick[0]), pick[1])
+            val noneType = type == C.TRACK_TYPE_NONE
+            configs[r] = if (r !in off && (noneType || selections[r] != null)) RendererConfiguration.DEFAULT else null
+        }
+        // 2.13 的 @NullableType 在 Kotlin 里显示成非空元素，实际允许 null（null = 该渲染器不启用 / 不选轨）
+        @Suppress("UNCHECKED_CAST")
+        return APair.create(configs as Array<RendererConfiguration>, selections as Array<ExoTrackSelection>)
+    }
+
+    companion object {
+        /** RendererCapabilities.FORMAT_SUPPORT_MASK = 7，FORMAT_HANDLED = 4（2.13.3 常量，单测核对）。 */
+        fun handled(support: Int): Boolean =
+            (support and RendererCapabilities.FORMAT_SUPPORT_MASK) == RendererCapabilities.FORMAT_HANDLED
+
+        /** 返回 [组, 轨]；纯计算，单测覆盖。 */
+        internal fun pickVideoIndex(
+            formats: List<List<Triple<Int, Int, Int>>>, // 每组每轨 (宽, 高, 码率)，未知为 -1
+            handled: List<List<Boolean>>,
+            maxW: Int,
+            maxH: Int
+        ): IntArray? {
+            var best: IntArray? = null
+            var bestPx = -1L; var bestBr = -1
+            var small: IntArray? = null
+            var smallPx = Long.MAX_VALUE
+            for (g in formats.indices) for (t in formats[g].indices) {
+                if (!handled[g][t]) continue
+                val (w, h, br) = formats[g][t]
+                val px = if (w > 0 && h > 0) w.toLong() * h else 0L
+                val fits = (w <= 0 || w <= maxW) && (h <= 0 || h <= maxH)
+                if (fits) {
+                    if (px > bestPx || (px == bestPx && br > bestBr)) { best = intArrayOf(g, t); bestPx = px; bestBr = br }
+                } else if (px < smallPx) { small = intArrayOf(g, t); smallPx = px }
+            }
+            return best ?: small
+        }
+
+        fun pickVideo(groups: TrackGroupArray, supports: Array<IntArray>, maxW: Int, maxH: Int): IntArray? {
+            val formats = ArrayList<List<Triple<Int, Int, Int>>>()
+            val ok = ArrayList<List<Boolean>>()
+            for (g in 0 until groups.length) {
+                val group: TrackGroup = groups.get(g)
+                formats.add((0 until group.length).map { val f = group.getFormat(it); Triple(f.width, f.height, f.bitrate) })
+                ok.add((0 until group.length).map { handled(supports[g][it]) })
+            }
+            return pickVideoIndex(formats, ok, maxW, maxH)
+        }
+
+        fun pickFlagged(groups: TrackGroupArray, supports: Array<IntArray>, flags: Int, fallbackFirst: Boolean): IntArray? {
+            var first: IntArray? = null
+            for (g in 0 until groups.length) {
+                val group = groups.get(g)
+                for (t in 0 until group.length) {
+                    if (!handled(supports[g][t])) continue
+                    if (group.getFormat(t).selectionFlags and flags != 0) return intArrayOf(g, t)
+                    if (first == null) first = intArrayOf(g, t)
+                }
+            }
+            return if (fallbackFirst) first else null
+        }
+    }
+}
+
 
 /** ExoPlayer2 画面：SurfaceView + 纯文本字幕浮层，比例摆法同 ExoVideoLayout。 */
 class Exo2VideoLayout(context: Context) : FrameLayout(context) {
