@@ -51,6 +51,23 @@ fun openBySearch(app: com.linas.zxys.ui.AppModel, item: VodItem) {
     if (item.name.isNotBlank()) app.push(Route.Search(prefill = item.name, origin = item))
 }
 
+/**
+ * 0.4.32（用户：首页选片老要再确认一下才进）：点海报 / 遥控 OK 一次直接进这部片的详情（海报所在的源），
+ * 不再先停在聚合搜索结果页让人再按一次。12.49 的顾虑（源一坏就全坏）保留兜底：
+ * 详情页后台照样聚合搜同名片填「换源」/ 播放兜底（[Route.Detail.fromPoster]），这个源打不开这部就自动换成聚合搜索页。
+ * 找不到海报所在的源 / 本端跑不了 → 仍走聚合搜索。
+ */
+fun openVod(app: com.linas.zxys.ui.AppModel, item: VodItem) {
+    if (item.name.isBlank() && item.id.isBlank()) return
+    val src = (app.vod.current?.takeIf { it.id == item.sourceId } ?: posterSource(item, app.vod.sources))?.takeIf { app.repo.isRunnable(it) }
+    if (src == null || item.id.isBlank()) openBySearch(app, item)
+    else app.push(Route.Detail(src, item, fromPoster = true))
+}
+
+/** 海报所在的源（首页 / 影视页的条目都带 sourceId / sourceName）。 */
+fun posterSource(item: VodItem, sources: List<com.linas.zxys.data.VodSource>): com.linas.zxys.data.VodSource? =
+    com.linas.zxys.data.SearchFilter.findSourceFor(item, sources)
+
 fun openFavorite(app: com.linas.zxys.ui.AppModel, f: com.linas.zxys.data.FavoriteVod) {
     val src = app.sourceByApi(f.sourceApi) ?: run {
         // 源已删：按片名聚合搜索
@@ -67,6 +84,8 @@ fun TvHome() {
     val data = rememberHomeData()
     val hot = app.vod.homeItems
     val firstFocus = remember { FocusRequester() }
+    // 0.4.32：遥控最后停的卡（"hot:3" / "fav:0"），存在页面可保存状态里——从详情返回首页焦点落回这张卡
+    var lastFocus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
     if (hot.isEmpty() && data.favs.isEmpty()) {
         Box(Modifier.fillMaxSize()) {
@@ -93,14 +112,35 @@ fun TvHome() {
         // 热门行下推到下部，上半留给大图展示（Lin 2026-12-17）；按屏高 40% 算，矮屏至少 240dp、高屏封顶 430dp。
         // 中间没有可聚焦元素，遥控从导航按「下」几何焦点直达热门卡，路径不断。
         val topPad = (maxHeight * 0.40f).coerceIn(240.dp, 430.dp)
-        TvHomeRows(data, hot, firstFocus, Modifier.fillMaxSize().padding(top = topPad))
+        TvHomeRows(data, hot, firstFocus, lastFocus, { lastFocus = it }, Modifier.fillMaxSize().padding(top = topPad))
     }
     var focusAsked by remember { mutableStateOf(false) }
     LaunchedEffect(hot.isNotEmpty(), data.favs.isNotEmpty()) {
         if (!focusAsked && (hot.isNotEmpty() || data.favs.isNotEmpty())) {
             focusAsked = true
-            delay(150); runCatching { firstFocus.requestFocus() }
+            delay(150)
+            // 返回时列表要先按存的位置排好，第一次没挂上就再等一下；还不行就回第一张卡
+            if (!requestFocusSafely(firstFocus)) { delay(200); if (!requestFocusSafely(firstFocus)) { lastFocus = ""; delay(120); requestFocusSafely(firstFocus) } }
         }
+    }
+}
+
+/** 0.4.32：要焦点，节点没挂上不抛（同 fix16 requestFocusAfterLayout），返回是否要到了。 */
+internal fun requestFocusSafely(fr: FocusRequester): Boolean = runCatching { fr.requestFocus() }.isSuccess
+
+/**
+ * 0.4.32：首页遥控落点（纯函数，单测锁住）：存的 "hot:i" / "fav:i" 还在范围内就落那张，否则落热门第一张，没热门落收藏第一张。
+ * 返回 (行, 下标)，行 = "hot" / "fav"；都空返回 null。
+ */
+fun homeFocusTarget(saved: String, hotSize: Int, favSize: Int): Pair<String, Int>? {
+    val row = saved.substringBefore(':', "")
+    val idx = saved.substringAfter(':', "").toIntOrNull() ?: -1
+    if (row == "hot" && idx in 0 until hotSize) return "hot" to idx
+    if (row == "fav" && idx in 0 until favSize) return "fav" to idx
+    return when {
+        hotSize > 0 -> "hot" to 0
+        favSize > 0 -> "fav" to 0
+        else -> null
     }
 }
 
@@ -111,9 +151,12 @@ private fun TvHomeRows(
     data: HomeData,
     hot: List<VodItem>,
     firstFocus: FocusRequester,
+    lastFocus: String,
+    onFocusKey: (String) -> Unit,
     modifier: Modifier,
 ) {
     val app = LocalApp.current
+    val target = homeFocusTarget(lastFocus, hot.size, data.favs.size)
     val layout = LocalZxLayout.current
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val rowSpec = rememberZxBringIntoView(120.dp)
@@ -126,8 +169,8 @@ private fun TvHomeRows(
             CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides rowSpec) { content() }
         }
     }
-    // 行内上下留 18dp：焦点放大 1.12 + 柔光不再被行的边界裁掉
-    val rowPad = PaddingValues(horizontal = 96.dp, vertical = 18.dp)
+    // 行内上下留边：焦点放大 1.12 + 0.4.32 琥珀焦点框（框在卡外 6.5dp）不被行的边界裁掉
+    val rowPad = PaddingValues(horizontal = 96.dp, vertical = 26.dp)
     CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides colSpec) {
         LazyColumn(
             modifier.gentleWheel(list),
@@ -143,9 +186,9 @@ private fun TvHomeRows(
                             PosterCard(
                                 it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
                                 it.pic, it.remarks, 208.dp,
-                                onClick = { openBySearch(app, it) },
-                                focusRequester = if (i == 0) firstFocus else null,
-                                onFocus = { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) },
+                                onClick = { openVod(app, it) },
+                                focusRequester = if (target == ("hot" to i)) firstFocus else null,
+                                onFocus = { onFocusKey("hot:$i"); app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) },
                             )
                         }
                     }
@@ -158,8 +201,8 @@ private fun TvHomeRows(
                             PosterCard(
                                 f.title, app.sourceByApi(f.sourceApi)?.name.orEmpty(), f.pic, "", 208.dp,
                                 onClick = { openFavorite(app, f) },
-                                focusRequester = if (hot.isEmpty() && i == 0) firstFocus else null,
-                                onFocus = { app.updatePosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
+                                focusRequester = if (target == ("fav" to i)) firstFocus else null,
+                                onFocus = { onFocusKey("fav:$i"); app.updatePosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
                             )
                         }
                     }
@@ -251,7 +294,7 @@ fun PhoneHome() {
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     rows[r].forEach { it ->
                         PosterCard(
-                            it.name, it.typeName, it.pic, it.remarks, androidx.compose.ui.unit.Dp.Unspecified, onClick = { openBySearch(app, it) },
+                            it.name, it.typeName, it.pic, it.remarks, androidx.compose.ui.unit.Dp.Unspecified, onClick = { openVod(app, it) },
                             modifier = Modifier.weight(1f).widthIn(min = 0.dp)
                         )
                     }

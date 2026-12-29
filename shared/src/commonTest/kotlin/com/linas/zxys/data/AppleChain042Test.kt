@@ -119,9 +119,10 @@ class AppleChain042Test {
         val hitSrc = SearchFilter.findSourceFor(hit, stores.loadVodSources().forThisPlatform())
         assertNotNull(hitSrc)
 
-        // 详情：苹果端只留直链（m3u8）线路，网页分享线路去掉（旧 iOS 同款）
+        // 详情：2026-12-27 起四端线路原样不打乱、苹果不再滤网页线（VodClient.arrangeLines，平台线直拿已通）；
+        // 0.4.32 测试跟上现行行为：两条线按接口顺序，第一条是直链线
         val d = repo.detail(hitSrc, hit.id).getOrThrow()
-        assertEquals(1, d.lines.size, d.lines.joinToString { it.name })
+        assertEquals(listOf("lzm3u8", "liangzi"), d.lines.map { it.name })
         val ep = d.lines.first().episodes
         assertEquals(listOf("第01集", "第02集"), ep.map { it.name })
         assertTrue(ep.first().url.endsWith(".m3u8"))

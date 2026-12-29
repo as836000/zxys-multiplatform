@@ -1,5 +1,7 @@
 package com.linas.zxys.ui.detail
 
+import com.linas.zxys.data.forThisPlatform
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -109,16 +111,38 @@ fun DetailScreen(route: Route.Detail) {
             error = VodClient.describeFailure(e)
             // 源里没有这部（Empty/Parse）且没有别的源可挑：跳聚合搜索（审查第 35 条：弹掉详情防死循环）
             val err = (e as? FetchException)?.error
-            if ((err == FetchError.Empty || err == FetchError.Parse) && item.name.isNotBlank() && route.alts.isEmpty()) {
+            if (route.fromPoster && item.name.isNotBlank()) {
+                // 0.4.32：海报一次点进来的，这个源打不开这部（不管什么错）→ 换成以前的聚合搜索页（12.49 兜底）
+                app.toast("「${stripSourceDomainPrefix(src.name)}」打不开这部，已按片名搜全部源")
+                app.replaceTop(Route.Search(prefill = item.name, origin = item))
+            } else if ((err == FetchError.Empty || err == FetchError.Parse) && item.name.isNotBlank() && route.alts.isEmpty()) {
                 app.replaceTop(Route.Search(prefill = item.name))
             }
         }
     }
 
+    // 0.4.32：海报一次点进来的没经过聚合搜索结果页——后台照样按片名聚合搜（同搜索页的目标源、聚合开关），
+    // 搜到同名片就填「换源」和播放兜底（以前这些来自结果页的 agg.items）。离开详情页自动取消。
+    var alts by remember { mutableStateOf(route.alts) }
+    LaunchedEffect(Unit) {
+        if (!route.fromPoster || route.alts.isNotEmpty() || item.name.isBlank()) return@LaunchedEffect
+        val sources = app.stores.loadVodSources().forThisPlatform().filter { it.enabled }
+        val aggOn = app.stores.loadAggSearch()
+        val targets0 = SearchFilter.searchTargets(sources, aggOn, src.id).filter { app.repo.isRunnable(it) }
+        val targets = if (targets0.none { it.id == src.id }) targets0 + src else targets0
+        if (targets.size < 2 && !aggOn) return@LaunchedEffect
+        try {
+            app.repo.searchAll(item.name, targets, includeBili = aggOn) { r, _ ->
+                val found = SearchFilter.altsFor(r, item.copy(sourceId = item.sourceId.ifBlank { src.id }, sourceName = item.sourceName.ifBlank { src.name }))
+                if (found.size > alts.size) alts = found
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { }
+    }
+
     // Task 13：同片别的源（聚合搜索结果里来，跳过当前源；fix10 按源 id 认）
-    val altSources: List<AltSource> = remember(route.alts) {
+    val altSources: List<AltSource> = remember(alts) {
         val all = app.stores.loadVodSources()
-        route.alts.mapNotNull { it2 ->
+        alts.mapNotNull { it2 ->
             val s = SearchFilter.findSourceFor(it2, all) ?: return@mapNotNull null
             if (s.id == src.id) null else AltSource(s.id, it2.id, it2.name)
         }.distinctBy { it.sourceApi }
@@ -440,16 +464,16 @@ fun DetailScreen(route: Route.Detail) {
                         }
                     }
                     // ---- 换源（聚合搜索里同片其他源，找同一集续看） ----
-                    if (route.alts.size > 1) {
+                    if (alts.size > 1) {
                         Spacer(Modifier.height(if (tv) 28.dp else 16.dp))
                         SectionTitle("换源", "同一部片在其他源，换过去接着看这一集")
                         Spacer(Modifier.height(if (tv) 16.dp else 10.dp))
                         val all = remember { app.stores.loadVodSources() }
                         ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
                             // 0.4.4：非安卓端跑不了的源不列（不再显示「仅安卓可用」灰条）
-                            val alts = if (com.linas.zxys.data.PlatformProfile.showsEngineSources) route.alts
-                                else route.alts.filter { a -> SearchFilter.findSourceFor(a, all)?.let { app.repo.isRunnable(it) } ?: true }
-                            itemsIndexed(alts) { _, alt ->
+                            val shownAlts = if (com.linas.zxys.data.PlatformProfile.showsEngineSources) alts
+                                else alts.filter { a -> SearchFilter.findSourceFor(a, all)?.let { app.repo.isRunnable(it) } ?: true }
+                            itemsIndexed(shownAlts) { _, alt ->
                                 val s: VodSource? = SearchFilter.findSourceFor(alt, all)
                                 val cur = s?.id == src.id && alt.id == item.id
                                 val ok = s != null && app.repo.isRunnable(s)
@@ -459,7 +483,7 @@ fun DetailScreen(route: Route.Detail) {
                                         else {
                                             val curLine = d.lines.getOrNull(lineIdx)
                                             val ep = wantEp.ifBlank { curLine?.episodes?.firstOrNull()?.name.orEmpty() }
-                                            app.replaceTop(Route.Detail(s, alt, route.alts, focusEp = ep, focusPos = posOf(ep)))
+                                            app.replaceTop(Route.Detail(s, alt, alts, focusEp = ep, focusPos = posOf(ep)))
                                         }
                                     }
                                 }, tail = if (!ok) "仅安卓可用" else "", check = true, dimmed = !ok)

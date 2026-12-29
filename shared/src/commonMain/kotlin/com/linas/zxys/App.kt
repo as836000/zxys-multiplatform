@@ -68,6 +68,8 @@ fun App(isTv: Boolean = false) {
 @Composable
 fun AppRoot(app: AppModel) {
     val back = remember { BackDispatcher() }
+    val routeStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val routeKeyTracker = remember { com.linas.zxys.ui.RouteKeyTracker() }
     val iosShell = remember { com.linas.zxys.data.platformIsIos() }
     ZxysTheme(ZxUiPrefs(focusOutline = app.focusOutline, backdrop = app.backdropLevel)) {
         CompositionLocalProvider(LocalApp provides app, LocalBack provides back, LocalToaster provides app.toaster) {
@@ -140,12 +142,20 @@ fun AppRoot(app: AppModel) {
                             app.importSheet != null || app.crashText != null ||
                             (top0 !is Route.Player && app.updateOffer != null)
                         // 弹窗关掉后把焦点送回页面（不然焦点丢了，遥控按方向键才有反应）；设置页自己的回焦在 150ms 后，会盖过这次
+                        // 0.4.32：先送回弹窗打开前遥控停的那一项（弹窗打开那一刻记下，弹窗里的项还没抢焦点）；那项没了才退回「往下找一个」
                         val focusManager = LocalFocusManager.current
                         var wasOverlay by remember { mutableStateOf(false) }
+                        val focusBeforeOverlay = remember(overlayOpen) { if (overlayOpen) FocusMemory.last else null }
+                        val pendingRestore = remember { arrayOfNulls<androidx.compose.ui.focus.FocusRequester>(1) }
+                        if (overlayOpen && focusBeforeOverlay != null) pendingRestore[0] = focusBeforeOverlay
                         LaunchedEffect(overlayOpen) {
                             if (wasOverlay && !overlayOpen && tvLayout) {
                                 kotlinx.coroutines.delay(120)
-                                runCatching { focusManager.moveFocus(FocusDirection.Down) }
+                                val back0 = pendingRestore[0]
+                                pendingRestore[0] = null
+                                var ok = back0 != null && runCatching { back0.requestFocus() }.isSuccess
+                                if (ok) { kotlinx.coroutines.delay(80); ok = FocusMemory.last != null }  // 有项拿到焦点就算（设置页 150ms 自己回焦也算）
+                                if (!ok) runCatching { focusManager.moveFocus(FocusDirection.Down) }
                             }
                             wasOverlay = overlayOpen
                         }
@@ -157,6 +167,15 @@ fun AppRoot(app: AppModel) {
                                 else Modifier
                             )
                         ) {
+                        // 0.4.32：每层页面各存一份可保存状态（列表滚动位置、遥控最后停的海报）——从详情返回首页 / 影视 / 收藏，
+                        // 列表回到原位置、焦点落回刚才那张卡（以前整页重建，滚动归零、焦点跳回第一张）。弹掉的层把存的状态删掉。
+                        val routeKeys = routeKeyTracker.keysFor(app.stack)
+                        val knownKeys = remember { mutableSetOf<String>() }
+                        LaunchedEffect(routeKeys) {
+                            (knownKeys - routeKeys.toSet()).forEach { routeStates.removeState(it) }
+                            knownKeys.clear(); knownKeys.addAll(routeKeys)
+                        }
+                        routeStates.SaveableStateProvider(routeKeys.last()) {
                         when (val top = top0) {
                             Route.Main -> MainScreen()
                             is Route.Search -> key(top) { SearchScreen(top) }
@@ -165,6 +184,7 @@ fun AppRoot(app: AppModel) {
                             Route.Settings -> SettingsScreen(standalone = true)
                             Route.Sources -> SettingsScreen(standalone = true)
                             Route.Toolbox -> com.linas.zxys.ui.tools.ToolboxScreen()
+                        }
                         }
                         }
                         // 弹窗层与页面层分开：页面层关焦点时弹窗照样能走（见上 overlayOpen）

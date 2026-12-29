@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -24,6 +28,22 @@ import kotlin.test.assertTrue
  * 起播信号以真帧为准（VLC 的 Playing 在首帧前就到）。
  */
 class SwitchingKernel0428Test {
+
+    // 0.4.32：SwitchingPlayerEngine 用 Dispatchers.Main 收事件；安卓单测（JVM）没有主线程调度器，
+    // 以前这几项在 testDebugUnitTest 上一直报「Dispatchers.Main was accessed…」。没有 Main 时临时借 Default，测完复原；
+    // 桌面（Swing Main）/ iOS 有 Main 不动。
+    private var mainPatched = false
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @BeforeTest fun patchMainIfMissing() {
+        val ok = runCatching { kotlinx.coroutines.Dispatchers.Main.isDispatchNeeded(kotlin.coroutines.EmptyCoroutineContext) }.isSuccess
+        if (!ok) { kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default); mainPatched = true }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @AfterTest fun restoreMain() {
+        if (mainPatched) { kotlinx.coroutines.Dispatchers.resetMain(); mainPatched = false }
+    }
 
     private class FakeEngine(override val name: String) : PlayerEngine, WatchdogTarget {
         private val _state = MutableStateFlow(com.linas.zxys.platform.PlayState.Idle)

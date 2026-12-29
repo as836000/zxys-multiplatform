@@ -222,7 +222,7 @@ fun PosterCard(
             title,
             fontSize = if (tv) 20.sp else 14.sp,
             fontWeight = FontWeight.Bold,
-            color = if (lit) c.accent2 else if (dimmed) c.text3 else c.text,
+            color = if (lit) ZxFocusAmber else if (dimmed) c.text3 else c.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -271,7 +271,7 @@ fun WideCard(
         Spacer(Modifier.height(if (tv) 14.dp else 8.dp))
         Text(
             title, fontSize = if (tv) 19.sp else 15.sp, fontWeight = FontWeight.Bold,
-            color = if (lit) c.accent2 else c.text, maxLines = 1, overflow = TextOverflow.Ellipsis
+            color = if (lit) ZxFocusAmber else c.text, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
         if (subtitle.isNotBlank()) Text(subtitle, fontSize = if (tv) 14.sp else 12.sp, color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
     }

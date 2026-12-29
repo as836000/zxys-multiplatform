@@ -23,7 +23,7 @@ class VlcjHwMode0426Test {
         assertTrue("--network-caching=5000" in vod, "点播缓存不动: $vod")
         val live = VlcjRuntime.options(VlcjProfile.LIVE, VlcjHwMode.HW)
         assertTrue("--avcodec-hw=any" in live)
-        assertTrue("--network-caching=1500" in live, "直播缓存不动: $live")
+        assertTrue("--network-caching=1000" in live, "直播缓存（7747684 起播提速调到 1000）: $live")
         // 默认（不传模式）就是硬解优先
         assertTrue("--avcodec-hw=any" in VlcjRuntime.options(VlcjProfile.VOD))
     }
@@ -36,7 +36,7 @@ class VlcjHwMode0426Test {
         assertTrue("--network-caching=5000" in vod)
         val live = VlcjRuntime.options(VlcjProfile.LIVE, VlcjHwMode.SOFT)
         assertTrue("--avcodec-hw=none" in live && "--avcodec-threads=0" in live)
-        assertTrue("--network-caching=1500" in live)
+        assertTrue("--network-caching=1000" in live)
     }
 
     @Test

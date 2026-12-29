@@ -274,7 +274,7 @@ private fun SearchField(
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier.height(if (tv) 64.dp else 44.dp).liquidGlass(shape, GlassLevel.Regular)
-            .then(if (focused) Modifier.border(2.dp, c.accent, shape) else Modifier)
+            .then(if (focused) Modifier.border(3.dp, ZxFocusAmber, shape) else Modifier)
             .then(if (!editable) Modifier.zxFocusable(shape, onClickWhenKeypad, 1.02f, glow = false) else Modifier)
             .padding(horizontal = if (tv) 26.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -325,7 +325,7 @@ private fun TvInputArea(
             Text("搜索历史", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             if (history.isEmpty()) Text("还没有搜过", color = c.text3, fontSize = 16.sp)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(10.dp)) {
                 itemsIndexed(history.take(12)) { _, h ->
                     val shape = RoundedCornerShape(12.dp)
                     Text(
@@ -358,7 +358,7 @@ private fun TvInputArea(
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Text(if (query.isBlank()) "热门" else "建议", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
-            LazyVerticalGrid(GridCells.Fixed(2), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 itemsIndexed(suggestions) { _, s ->
                     val shape = RoundedCornerShape(12.dp)
                     Text(
@@ -441,8 +441,9 @@ private fun Results(
             val grid = rememberLazyGridState()
             LaunchedEffect(sel) { runCatching { grid.scrollToItem(0) } }
             Row(Modifier.weight(1f).padding(start = 96.dp, end = 96.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
-                LazyColumn(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(names, key = { i, n -> "$i:$n" }) { _, n ->
+                LazyColumn(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp, start = 8.dp, end = 8.dp)) {
+                    // 0.4.32：key 不带下标（源名本来就不重复），结果流式进来时焦点不丢
+                    itemsIndexed(names, key = { _, n -> n }) { _, n ->
                         val s = n == sel
                         val shape = RoundedCornerShape(14.dp)
                         Row(
@@ -459,7 +460,7 @@ private fun Results(
             }
         } else {
             ZxLazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                itemsIndexed(names, key = { i, n -> "$i:$n" }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
+                itemsIndexed(names, key = { _, n -> n }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
             }
             ResultGrid(shown, sel == ALL, GridCells.Adaptive(104.dp), rememberLazyGridState(), Modifier.weight(1f).padding(horizontal = 16.dp), open)
         }
@@ -474,13 +475,15 @@ private fun ResultGrid(
 ) {
     val app = LocalApp.current
     val tv = LocalZxLayout.current.tv
+    // 0.4.32：稳定 key（不带下标），聚合结果流式重排时遥控停着的卡不被当成删掉
+    val keys = remember(shown) { FocusKeys.dedup(shown.map { (_, it) -> "${it.sourceId}:${it.sourceName}:${it.id}" }) }
     LazyVerticalGrid(
         cells, modifier.gentleWheel(state), state = state, flingBehavior = rememberZxFling(),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 60.dp, start = 6.dp, end = 6.dp),
+        contentPadding = PaddingValues(top = if (tv) 24.dp else 8.dp, bottom = 60.dp, start = if (tv) 12.dp else 6.dp, end = if (tv) 12.dp else 6.dp),
         horizontalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),
     ) {
-        itemsIndexed(shown, key = { i, (_, it) -> "$i:${it.sourceId}:${it.sourceName}:${it.id}" }) { i, (agg, it) ->
+        itemsIndexed(shown, key = { i, _ -> keys[i] }) { i, (agg, it) ->
             PosterCard(
                 it.name,
                 if (allMode) it.sourceName else if (agg.items.size > 1) "共 ${agg.items.size} 个源" else it.remarks,

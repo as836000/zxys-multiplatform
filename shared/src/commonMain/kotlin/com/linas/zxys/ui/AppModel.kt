@@ -47,12 +47,36 @@ sealed interface Route {
         val autoPlay: Boolean = false,
         val focusEp: String = "",
         val focusPos: Long = 0L,
+        /**
+         * 0.4.32：从首页 / 影视 / 推荐海报一次点进来（没经过聚合搜索结果页）。详情页后台聚合搜同名片补「换源」和播放兜底；
+         * 这个源打不开这部就换成聚合搜索页（12.49 的兜底）。
+         */
+        val fromPoster: Boolean = false,
     ) : Route
     data class Player(val args: PlayerArgs) : Route
     data object Settings : Route
     data object Sources : Route
     /** 4期：电视工具箱（ADB）。 */
     data object Toolbox : Route
+}
+
+/**
+ * 0.4.32：页面栈每一层的可保存状态 key。按对象身份认（同一个 Route 对象 = 同一层页面，key 不变）；
+ * 某层换成了另一个 Route 对象（push / replaceTop / 弹掉再进）就发新 key，旧页面的滚动位置等不会串到新页面。
+ * 只出字符串（安卓存状态要能放进 Bundle），不对 Route 求哈希（直播参数可能带上千个台）。
+ */
+class RouteKeyTracker {
+    private val routes = mutableListOf<Route>()
+    private val keys = mutableListOf<String>()
+    private var seq = 0
+    fun keysFor(stack: List<Route>): List<String> {
+        var i = 0
+        while (i < routes.size && i < stack.size && routes[i] === stack[i]) i++
+        // 从第一处不同的层起往上都是新页面
+        while (routes.size > i) { routes.removeAt(routes.lastIndex); keys.removeAt(keys.lastIndex) }
+        for (j in i until stack.size) { routes.add(stack[j]); keys.add("r$j:" + (seq++)) }
+        return keys.toList()
+    }
 }
 
 enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Fav("收藏"), Mine("我的") }

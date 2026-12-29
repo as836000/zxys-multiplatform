@@ -155,7 +155,7 @@ private fun SyncSendDialog(onClose: () -> Unit) {
                     }
                 }.fillMaxWidth().heightIn(min = if (tv) 84.dp else 64.dp)
                 .liquidGlass(RoundedCornerShape(16.dp), GlassLevel.Regular)
-                .then(if (focused) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)
+                .then(if (focused) Modifier.border(3.dp, ZxFocusAmber, RoundedCornerShape(16.dp)) else Modifier)
                 .focusRequester(codeFocus)
                 .onFocusChanged { focused = it.isFocused }.padding(16.dp),
             decorationBox = { inner ->

@@ -41,6 +41,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
@@ -493,8 +494,8 @@ private fun QuickPill(
     Row(
         Modifier.zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester)
             .liquidGlass(shape, GlassLevel.Regular)
-            // 0.4.19：遥控选中亮绿圈（绿 = 光标在这）
-            .then(if (selected) Modifier.border(3.dp, Color(0xFF22C55E), shape) else Modifier)
+            // 0.4.19：遥控选中（虚拟光标）；0.4.32 改成和全局一样的琥珀焦点框 + 轻放大，不再单独一个绿圈
+            .then(if (selected) Modifier.graphicsLayer { scaleX = BUTTON_FOCUS_SCALE; scaleY = BUTTON_FOCUS_SCALE }.zxFocusRing(shape, true) else Modifier)
             .then(if (tv) Modifier else Modifier.heightIn(min = 40.dp))
             .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 13.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -618,7 +619,7 @@ private fun ListPanel(title: String, sub: String, items: List<String>, selected:
     val first = remember { FocusRequester() }
     PanelBox(title, sub, tv) {
         val state = rememberLazyListState(selected.coerceAtLeast(0))
-        LazyColumn(Modifier.gentleWheel(state), state = state, verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
+        LazyColumn(Modifier.gentleWheel(state), state = state, contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {  // 0.4.32：留边，首末项焦点框不被裁
             itemsIndexed(items) { i, s ->
                 val sel = i == selected
                 val shape = RoundedCornerShape(14.dp)
@@ -670,7 +671,7 @@ private fun SubtitlePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (tv && ctl.tracksSupported) { delay(80); runCatching { first.requestFocus() } } }
     PanelBox("字幕 / 音轨", if (ctl.tracksSupported) "选择按集记忆，换集自动套用" else "当前内核不支持", tv) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 10.dp, horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
             if (!ctl.tracksSupported) {
                 Text(
                     "当前内核（${ctl.engine.name}）不支持字幕/音轨切换。\n安卓请在「内核」里切到系统原生；外挂字幕本期仅安卓系统原生可用。\n字幕延迟暂不支持。",
@@ -736,7 +737,7 @@ private fun MorePanel(ctl: PlayerController, tv: Boolean, onPanel: (Panel) -> Un
     DeviceControls.toggleFullscreen?.let { toggle -> items += Triple("全屏", "F") { toggle(); onDone() } }
     PanelBox("菜单", "", tv) {
         val state = rememberLazyListState()
-        LazyColumn(Modifier.gentleWheel(state), state = state, verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {
+        LazyColumn(Modifier.gentleWheel(state), state = state, contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 6.dp)) {  // 0.4.32：留边，首末项焦点框不被裁
             itemsIndexed(items) { i, (label, value, act) ->
                 val shape = RoundedCornerShape(14.dp)
                 Row(
@@ -765,7 +766,7 @@ private fun EpisodePanel(ctl: PlayerController, tv: Boolean, onDone: () -> Unit)
     }
     PanelBox("选集", "${ctl.currentLineName} · 共 ${ctl.playList.size} 集", tv) {
         val grid = rememberLazyGridState((ctl.curIdx - 4).coerceAtLeast(0))
-        LazyVerticalGrid(GridCells.Fixed(if (tv) 4 else 3), Modifier.gentleWheel(grid), state = grid, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyVerticalGrid(GridCells.Fixed(if (tv) 4 else 3), Modifier.gentleWheel(grid), state = grid, contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             itemsIndexed(ctl.playList) { i, ep ->
                 val cur = i == ctl.curIdx
                 val shape = RoundedCornerShape(12.dp)
@@ -820,13 +821,13 @@ private fun ChannelDrawer(ctl: PlayerController, tv: Boolean, onPick: () -> Unit
                 Spacer(Modifier.height(16.dp))
             }
             Text("分组", color = c.text3, fontSize = if (tv) 15.sp else 11.sp, modifier = Modifier.padding(bottom = 8.dp))
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(groups) { _, g -> DrawerItem(g, g == group, tv) { group = g } }
             }
         }
         // 左右栏分隔，源/分组和频道列表分开不贴
         Box(Modifier.fillMaxHeight().width(1.dp).background(Color.White.copy(alpha = 0.08f)))
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).gentleWheel(listState).padding(start = if (tv) 20.dp else 10.dp, end = if (tv) 32.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).gentleWheel(listState).padding(start = if (tv) 20.dp else 10.dp, end = if (tv) 32.dp else 10.dp), contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(inGroup, key = { _, iv -> iv.index }) { _, iv ->
                 val ch = iv.value
                 val cur = iv.index == ctl.curCh

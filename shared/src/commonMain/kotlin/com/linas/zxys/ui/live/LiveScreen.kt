@@ -122,6 +122,8 @@ fun LiveScreen() {
     val groups = st.groups
     val curGroup = st.group.takeIf { it in groups } ?: groups.keys.firstOrNull() ?: ""
     val chans = groups[curGroup].orEmpty()
+    // 0.4.32：频道 key 不带下标（直播先到先显示，前面插台时焦点不丢）；同名台加序号
+    val chanKeys = remember(chans) { FocusKeys.dedup(chans.map { it.name }) }
     val pad = if (tv) 96.dp else 16.dp
 
     fun open(ch: MergedChannel) {
@@ -154,8 +156,8 @@ fun LiveScreen() {
             Row(Modifier.weight(1f).padding(start = pad, end = pad, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
                 val gl = androidx.compose.foundation.lazy.rememberLazyListState()
                 // 分组栏调小给频道网格让地方（Lin 2026-12-17）：280→220dp
-                LazyColumn(Modifier.width(220.dp).gentleWheel(gl), state = gl, flingBehavior = rememberZxFling(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
-                    itemsIndexed(groups.keys.toList()) { gi, g ->
+                LazyColumn(Modifier.width(220.dp).gentleWheel(gl), state = gl, flingBehavior = rememberZxFling(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 10.dp, bottom = 40.dp, start = 6.dp, end = 6.dp)) {
+                    itemsIndexed(groups.keys.toList(), key = { _, g -> g }) { gi, g ->
                         if (gi == 0 && !focusAsked) LaunchedEffect(groups.size) {
                             focusAsked = true
                             kotlinx.coroutines.delay(150); runCatching { groupFocus.requestFocus() }
@@ -173,9 +175,9 @@ fun LiveScreen() {
                     }
                 }
                 val gg = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-                LazyVerticalGrid(GridCells.Fixed(3), Modifier.weight(1f).gentleWheel(gg), state = gg, flingBehavior = rememberZxFling(), contentPadding = PaddingValues(bottom = 60.dp, top = 4.dp, start = 8.dp, end = 8.dp),
+                LazyVerticalGrid(GridCells.Fixed(3), Modifier.weight(1f).gentleWheel(gg), state = gg, flingBehavior = rememberZxFling(), contentPadding = PaddingValues(bottom = 60.dp, top = 16.dp, start = 12.dp, end = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    itemsIndexed(chans, key = { i, ch -> "$i:${ch.name}" }) { _, ch -> ChannelCard(ch, st.epg, tv) { open(ch) } }
+                    itemsIndexed(chans, key = { i, _ -> chanKeys[i] }) { _, ch -> ChannelCard(ch, st.epg, tv) { open(ch) } }
                 }
             }
         } else {
@@ -184,7 +186,7 @@ fun LiveScreen() {
             }
             val pl = androidx.compose.foundation.lazy.rememberLazyListState()
             LazyColumn(Modifier.weight(1f).gentleWheel(pl), state = pl, flingBehavior = rememberZxFling(), contentPadding = PaddingValues(start = pad, end = pad, top = 8.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                itemsIndexed(chans, key = { i, ch -> "$i:${ch.name}" }) { _, ch -> ChannelCard(ch, st.epg, tv) { open(ch) } }
+                itemsIndexed(chans, key = { i, _ -> chanKeys[i] }) { _, ch -> ChannelCard(ch, st.epg, tv) { open(ch) } }
             }
         }
     }
@@ -204,7 +206,7 @@ private fun ChannelCard(ch: MergedChannel, epg: Map<String, List<EpgProg>>, tv: 
         Row(verticalAlignment = Alignment.CenterVertically) {
             ChannelLogo(ch.name, ch.logo, Modifier.size(width = if (tv) 64.dp else 46.dp, height = if (tv) 38.dp else 28.dp))
             Spacer(Modifier.width(if (tv) 14.dp else 10.dp))
-            Text(ch.name, color = if (lit) c.accent2 else c.text, fontSize = if (tv) 23.sp else 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(ch.name, color = if (lit) ZxFocusAmber else c.text, fontSize = if (tv) 23.sp else 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (ch.lines.size > 1) Text("${ch.lines.size} 线", color = c.accent, fontSize = if (tv) 14.sp else 11.sp)
         }
         Text(now?.title ?: "暂无节目单", color = c.text2, fontSize = if (tv) 16.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))

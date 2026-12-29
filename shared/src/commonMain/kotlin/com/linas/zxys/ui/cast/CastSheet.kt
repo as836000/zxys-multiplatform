@@ -455,7 +455,7 @@ internal fun GlassField(value: String, onChange: (String) -> Unit, placeholder: 
     val shape = RoundedCornerShape(14.dp)
     Box(
         modifier.liquidGlass(shape, GlassLevel.Regular)
-            .then(if (focused) Modifier.border(2.dp, c.accent, shape) else Modifier)
+            .then(if (focused) Modifier.border(3.dp, ZxFocusAmber, shape) else Modifier)
             .padding(horizontal = 14.dp, vertical = if (tv) 14.dp else 11.dp)
     ) {
         if (value.isEmpty()) Text(placeholder, color = c.text3, fontSize = if (tv) 17.sp else 13.sp, maxLines = 1)

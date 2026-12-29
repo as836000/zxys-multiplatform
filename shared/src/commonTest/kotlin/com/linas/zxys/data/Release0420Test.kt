@@ -1,7 +1,6 @@
 package com.linas.zxys.data
 
 import com.linas.zxys.adb.AdbText
-import com.linas.zxys.platform.AppInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -186,11 +185,5 @@ class Release0420Test {
         assertTrue(AdbText.inputError("/system/bin/sh: input: not found") != null)
     }
 
-    // ---------------- 版本 ----------------
-
-    @Test
-    fun versionIs0431() {
-        assertEquals("0.4.31", AppInfo.VERSION_NAME)
-        assertEquals(44, AppInfo.VERSION_CODE)
-    }
+    // 版本断言挪到 Release0432Test
 }

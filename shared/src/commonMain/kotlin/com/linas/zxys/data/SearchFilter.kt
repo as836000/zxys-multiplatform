@@ -191,6 +191,20 @@ object SearchFilter {
     }
 
     /** fix10：按源 id 优先、api（唯一时）、名字兜底找条目所属的源。来源 VodScreens.kt findSourceFor。 */
+    /**
+     * 0.4.32：海报一次点进详情时，后台聚合搜索结果里找「同一部片在各源的条目」（= 搜索结果页点这部时传给详情的 agg.items）。
+     * 先找含原条目（同源同 id）的那组，找不到按归一片名（同 [aggregate] 分组）认；原条目放第一个（没搜到它就补上）。
+     * 没有同名组返回 [origin] 一条（详情页只有多于一条才显示「换源」）。
+     */
+    fun altsFor(results: List<AggResult>, origin: VodItem): List<VodItem> {
+        val id0 = itemIdentity(origin)
+        val group = results.firstOrNull { r -> r.items.any { itemIdentity(it) == id0 } }
+            ?: normalizeTitle(origin.name).takeIf { it.isNotEmpty() }?.let { key -> results.firstOrNull { normalizeTitle(it.name) == key } }
+            ?: return listOf(origin)
+        val self = group.items.firstOrNull { itemIdentity(it) == id0 } ?: origin
+        return listOf(self) + group.items.filter { itemIdentity(it) != id0 }
+    }
+
     fun findSourceFor(item: VodItem, sources: List<VodSource>): VodSource? {
         if (item.sourceId == BiliDirect.SOURCE.id) return BiliDirect.SOURCE
         val tag = item.sourceId.ifBlank { null }

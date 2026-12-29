@@ -314,7 +314,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                     }
                 }.fillMaxWidth().heightIn(min = if (tv) 64.dp else 88.dp, max = if (tv) 96.dp else 180.dp)
                 .liquidGlass(RoundedCornerShape(16.dp), GlassLevel.Regular)
-                .then(if (focused) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)
+                .then(if (focused) Modifier.border(3.dp, ZxFocusAmber, RoundedCornerShape(16.dp)) else Modifier)
                 .focusRequester(inputFocus)
                 .onFocusChanged { focused = it.isFocused }.padding(14.dp),
             decorationBox = { inner ->

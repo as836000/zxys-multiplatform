@@ -282,12 +282,13 @@ class ImportFlavorTest {
     @Test
     fun linesArrangedPerFlavor() {
         val json = """{"vod_id":1,"vod_name":"x","vod_play_from":"qq$$${'$'}m3u8","vod_play_url":"第1集${'$'}https://v.qq.com/x.html$$${'$'}第1集${'$'}https://c.com/1.m3u8${'$'}m3u8#第2集${'$'}https://c.com/2.m3u8"}"""
+        // 2026-12-27 起四端线路原样不打乱（VodClient.arrangeLines：苹果不再滤平台线、Windows 不再重排）；0.4.32 测试跟上现行行为
         PlatformProfile.flavor = Flavor.Apple
         val a = VodClient.parseDetailJson(json).getOrThrow()
-        assertEquals(listOf("m3u8"), a.lines.map { it.name })
-        assertEquals("https://c.com/1.m3u8", a.lines[0].episodes[0].url) // 名$地址$flag 只要地址
+        assertEquals(listOf("qq", "m3u8"), a.lines.map { it.name })
+        assertEquals("https://c.com/1.m3u8", a.lines[1].episodes[0].url) // 名$地址$flag 只要地址
         PlatformProfile.flavor = Flavor.Windows
-        assertEquals(listOf("m3u8", "qq"), VodClient.parseDetailJson(json).getOrThrow().lines.map { it.name })
+        assertEquals(listOf("qq", "m3u8"), VodClient.parseDetailJson(json).getOrThrow().lines.map { it.name })
         PlatformProfile.flavor = Flavor.Android
         assertEquals(listOf("qq", "m3u8"), VodClient.parseDetailJson(json).getOrThrow().lines.map { it.name })
         // 单条直链带尾随 #：叫“正片”

@@ -72,8 +72,11 @@ private fun TvShell() {
             Modifier.fillMaxWidth().padding(start = 96.dp, end = 96.dp, top = 44.dp)
         ) {
             // 0.2.8：导航放进一条液态玻璃胶囊（压在大图上也读得清）
+            // 0.4.32：玻璃胶囊垫在底下、不裁子项——焦点放大 + 琥珀框会伸出胶囊边，以前被胶囊的圆角裁掉一截
+            Box(Modifier.align(Alignment.TopCenter)) {
+            Box(Modifier.matchParentSize().liquidGlass(RoundedCornerShape(50), GlassLevel.Clear))
             Row(
-                Modifier.align(Alignment.TopCenter).liquidGlass(RoundedCornerShape(50), GlassLevel.Clear).padding(6.dp),
+                Modifier.padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -91,6 +94,7 @@ private fun TvShell() {
                             .padding(horizontal = 26.dp, vertical = 10.dp)
                     )
                 }
+            }
             }
             Row(
                 Modifier.align(Alignment.TopEnd),
