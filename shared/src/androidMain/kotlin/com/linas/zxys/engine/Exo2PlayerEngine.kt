@@ -292,6 +292,24 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
         return false
     }
 
+    /** 本地 m3u8 文本是否 H.265：分片 .265ts 或 CODECS 带 hvc1/hev1。读不到按不是处理（照常起播）。 */
+    private fun localPlaylistIsHevc(url: String): Boolean = try {
+        val path = Uri.parse(url).path ?: return false
+        val text = java.io.File(path).bufferedReader().use { r ->
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            while (sb.length < 256 * 1024) {
+                val n = r.read(buf)
+                if (n < 0) break
+                sb.append(buf, 0, n)
+            }
+            sb.toString()
+        }.lowercase()
+        text.contains(".265ts") || text.contains("hvc1") || text.contains("hev1")
+    } catch (_: Throwable) {
+        false
+    }
+
     private fun ensurePlayer(): SimpleExoPlayer {
         player?.let { return it }
         val lowRam = try {
@@ -315,7 +333,9 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
                 buildUponParameters()
                     .setMaxVideoSize(maxW, if (maxW > 1920) 2176 else 1088)
                     .setExceedVideoConstraintsIfNecessary(true)
-                    .setExceedRendererCapabilitiesIfNecessary(true)
+                    // 2026-12-29：别强制选解码器自认播不了的轨（H.265 profile/level 超盒子能力时
+                    // 硬喂 Amlogic 解码器会原生闪退）；选不上就报错，由双内核自动翻 libVLC。
+                    .setExceedRendererCapabilitiesIfNecessary(false)
             )
         }
         selectorRef = selector
@@ -354,6 +374,14 @@ class Exo2PlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget
         try { com.linas.zxys.data.CrashLog.trail("ExoPlayer2 起播（" + (if (live) "直播" else "点播") + "）· " + ZxysAndroid.memLine()) } catch (_: Throwable) { }
         val p = ensurePlayer()
         val low = url.substringBefore('?').lowercase()
+        // 2026-12-29 魔盒潮剧闪退兜底：本地列表（爱奇艺直取 / 去广告重组）里是 H.265 分片时
+        // 不喂 ExoPlayer2+Amlogic 解码器（刚进播放页原生崩），报错让双内核自动翻 libVLC。
+        if (low.startsWith("file:") && low.endsWith(".m3u8") && localPlaylistIsHevc(url)) {
+            try { com.linas.zxys.data.CrashLog.trail("ExoPlayer2 遇 H.265 本地列表，翻 libVLC 不硬播") } catch (_: Throwable) { }
+            _state.value = PlayState.Error
+            _events.tryEmit(PlayerEvent.Error("ExoPlayer2 盒子内核不硬播 H.265，换 libVLC"))
+            return
+        }
         if (low.endsWith(".mpd")) {
             _state.value = PlayState.Error
             _events.tryEmit(PlayerEvent.Error("ExoPlayer2 盒子内核不支持 DASH，换 libVLC"))

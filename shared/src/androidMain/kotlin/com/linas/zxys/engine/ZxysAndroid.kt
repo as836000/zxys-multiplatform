@@ -99,6 +99,10 @@ object ZxysAndroid {
             com.linas.zxys.platform.NativePlayers.nativeName = "ExoPlayer2（盒子）"
             com.linas.zxys.platform.NativePlayers.defaultKernel = com.linas.zxys.platform.PlayerKernel.Native
             com.linas.zxys.platform.NativePlayers.boxLegacyKernel = true
+            // 2026-12-29 魔盒潮剧闪退：盒子虽有 HEVC 硬解，但爱奇艺直取的 H.265 档（.265ts 分片）
+            // 喂 ExoPlayer2 2.13 + Amlogic 解码器刚进播放页就原生崩（iPhone 同线正常）。
+            // Lin 2026-12-24 已说「264 魔盒也能用」：盒子内核在岗时平台直取只拿 H.264 档，不再碰 265。
+            com.linas.zxys.data.DisplayCaps.hevcHw = false
             com.linas.zxys.platform.NativePlayers.vodTimeoutMs = 25_000L
             com.linas.zxys.platform.NativePlayers.liveTimeoutMs = 15_000L
             try { com.linas.zxys.data.CrashLog.trail("盒子内核 ExoPlayer2 上岗（Media3 不可用：" + (exoProblem ?: "SDK<23") + "）") } catch (_: Throwable) { }
