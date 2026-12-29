@@ -33,6 +33,22 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.linas.zxys.theme.ZxTheme
 
 const val CARD_FOCUS_SCALE = 1.12f
@@ -121,6 +137,7 @@ fun Modifier.zxFocusable(
     enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onHighlight: ((Boolean) -> Unit)? = null,
+    onKeyFocus: (() -> Unit)? = null,
 ): Modifier = composed {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
@@ -131,7 +148,15 @@ fun Modifier.zxFocusable(
     LaunchedEffect(lit) { hl?.invoke(lit) }
     // 0.4.32：每个可聚焦项都带一个 FocusRequester（调用方给了就用它），获得焦点时登记，弹窗关掉能送回来
     val fr = focusRequester ?: remember { FocusRequester() }
-    LaunchedEffect(focused) { if (focused) FocusMemory.last = fr }
+    // 0.4.33：遥控 / 键盘焦点到了（触屏、鼠标不算）→ 回调（横向标签行「焦点到哪切到哪」用）
+    val kf by rememberUpdatedState(onKeyFocus)
+    val inputMode = LocalInputModeManager.current
+    LaunchedEffect(focused) {
+        if (focused) {
+            FocusMemory.last = fr
+            if (inputMode.inputMode == InputMode.Keyboard) kf?.invoke()
+        }
+    }
     DisposableEffect(fr) { onDispose { if (FocusMemory.last === fr) FocusMemory.last = null } }
     val scale by animateFloatAsState(
         targetValue = when {
@@ -163,3 +188,98 @@ fun Modifier.zxFocusable(
             ) else Modifier.clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
         )
 }
+
+/* ---------------- 0.4.33：横向标签行「焦点到哪就切到哪」 ---------------- */
+
+/**
+ * 0.4.33（用户 2026-12-29：电视顶部导航光标从「首页」移到「影视」，页面不跟过来，要再按 OK 才切）：
+ * 顶部导航 / 影视页源·分类·年份 / 直播源这类横向标签行，遥控焦点在行内左右移到哪个标签，停住约 [DEBOUNCE_MS] 就切到那个。
+ * - 只在行内左右移动时跟：从页面内容按「上」进这一行（几何落点不一定是当前选中的）不切。
+ * - 只认遥控 / 键盘焦点（触屏、鼠标仍是点了才切）。
+ * - 快速连续划过只切最后停住的那个（老盒子每切一次都要加载）。
+ */
+object FocusFollowSpec {
+    const val DEBOUNCE_MS = 280L
+    fun shouldFollow(keyFocus: Boolean, wasInRow: Boolean, selected: Boolean, hasAction: Boolean): Boolean =
+        keyFocus && wasInRow && !selected && hasAction
+}
+
+/** 顶部导航（标签行）当前是否拿着遥控焦点：拿着时页面别把焦点抢进内容（切页后焦点留在导航，按「下」才进）。 */
+object TopNavFocus {
+    var holding: Boolean = false
+}
+
+/** 一条横向标签行的防抖切换状态。纯逻辑（协程作用域由外面给），单测可用虚拟时钟。 */
+class FocusFollowRow(private val scope: CoroutineScope, private val delayMs: Long = FocusFollowSpec.DEBOUNCE_MS) {
+    /** 焦点此刻是否已在这一行里（行失焦清零）。 */
+    var inside: Boolean = false
+        private set
+    private var job: Job? = null
+    private var pending: (() -> Unit)? = null
+    val hasPending: Boolean get() = pending != null
+
+    /** 行里某个标签拿到遥控焦点。 */
+    fun onItemFocused(selected: Boolean, keyFocus: Boolean, action: (() -> Unit)?) {
+        val was = inside
+        if (keyFocus) inside = true
+        cancel()
+        if (!FocusFollowSpec.shouldFollow(keyFocus, was, selected, action != null)) return
+        pending = action
+        job = scope.launch {
+            delay(delayMs)
+            val a = pending
+            pending = null
+            job = null
+            a?.invoke()
+        }
+    }
+
+    /** 还没到点的切换马上执行（按「下」进内容前先切好）。有执行返回 true。 */
+    fun flush(): Boolean {
+        val a = pending ?: return false
+        cancel()
+        a()
+        return true
+    }
+
+    /** 取消没到点的切换（按 OK 直接切 / 焦点离开这一行）。 */
+    fun cancel() {
+        job?.cancel()
+        job = null
+        pending = null
+    }
+
+    fun onRowFocusLost() {
+        inside = false
+        cancel()
+    }
+}
+
+@Composable
+fun rememberFocusFollowRow(): FocusFollowRow {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { FocusFollowRow(scope) }
+}
+
+/**
+ * 挂在标签行容器上：行失焦取消待切；还有待切时按「下」= 先立即切好并吃掉这一下（焦点留在标签上，再按「下」进新页面内容——
+ * 不吃掉的话焦点会按旧页面布局落进马上要被换掉的内容里，跟着丢）。[onHolding] 回传行是否拿着焦点。
+ */
+fun Modifier.focusFollowRow(row: FocusFollowRow, onHolding: ((Boolean) -> Unit)? = null): Modifier = this
+    .onFocusChanged {
+        if (!it.hasFocus) row.onRowFocusLost()
+        onHolding?.invoke(it.hasFocus)
+    }
+    .onPreviewKeyEvent { e ->
+        e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown && row.hasPending && row.flush()
+    }
+
+/**
+ * 0.4.33：遥控从别处（页面内容、右边图标）进入这一组时，落在 [target] 给的那一项（导航：当前选中的标签），
+ * 而不是几何上最近的那个——否则从「影视」页按「上」可能落到「直播」上，光标和页面又对不上。拿不到就按默认几何落点。
+ * 只给全部子项都在组合里的普通 Row 用（Lazy 行里的项可能没挂上）。
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+fun Modifier.navEnterSelected(target: () -> FocusRequester?): Modifier = this
+    .focusProperties { enter = { target() ?: FocusRequester.Default } }
+    .focusGroup()

@@ -341,13 +341,20 @@ fun ZxChip(
     dimmed: Boolean = false,
     focusRequester: FocusRequester? = null,
     onFocus: ((Boolean) -> Unit)? = null,
+    focusFollow: FocusFollowRow? = null,
+    followAction: (() -> Unit)? = onClick,
 ) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val shape = RoundedCornerShape(50)
+    // 0.4.33：在「焦点到哪切到哪」的标签行里（[focusFollow]，只电视传）：遥控左右停住即切 [followAction]；按 OK 照旧立即切并取消待切
+    val click: () -> Unit = if (focusFollow == null) onClick else ({ focusFollow.cancel(); onClick() })
     Row(
         modifier
-            .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, focusRequester, onHighlight = onFocus)
+            .zxFocusable(
+                shape, click, BUTTON_FOCUS_SCALE, focusRequester, onHighlight = onFocus,
+                onKeyFocus = focusFollow?.let { r -> { r.onItemFocused(selected, keyFocus = true, action = followAction) } },
+            )
             .clip(shape)
             .then(
                 if (selected) Modifier.glassSelected(shape, c.accent)

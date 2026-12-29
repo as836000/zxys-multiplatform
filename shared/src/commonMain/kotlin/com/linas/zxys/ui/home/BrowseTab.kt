@@ -48,6 +48,8 @@ fun BrowseTab() {
         if (tv && !focusAsked && vod.items.isNotEmpty()) {
             focusAsked = true
             kotlinx.coroutines.delay(150)
+            // 0.4.33：从顶部导航切过来（焦点还在导航上）就不把焦点抢进海报墙，按「下」再进
+            if (TopNavFocus.holding) return@LaunchedEffect
             if (!requestFocusSafely(firstFocus)) { kotlinx.coroutines.delay(200); if (!requestFocusSafely(firstFocus)) { lastFocus = ""; runCatching { grid.scrollToItem(0) }; kotlinx.coroutines.delay(120); requestFocusSafely(firstFocus) } }
         }
     }
@@ -57,14 +59,20 @@ fun BrowseTab() {
 
     Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
         if (!tv) PhoneHeader("影视", aggToggle = true)
+        // 0.4.33：电视上源 / 分类 / 年份三行「遥控焦点停哪个就切哪个」（约 280ms 防抖，只切最后停住的）；手机照旧点了才切
+        val srcFollow = rememberFocusFollowRow()
+        val catFollow = rememberFocusFollowRow()
+        val yearFollow = rememberFocusFollowRow()
         // 源
-        ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
+        ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp).then(if (tv) Modifier.focusFollowRow(srcFollow) else Modifier)) {
             itemsIndexed(vod.sources, key = { i, s -> "$i:${s.id}" }) { _, s ->
                 val runnable = app.repo.isRunnable(s)
                 ZxChip(
                     s.name, s.id == vod.current?.id, { vod.selectSource(s) },
                     tail = if (!runnable) "不可用" else if (s.isEngineKind) s.kind.uppercase() else "",
-                    check = true, dimmed = !runnable
+                    check = true, dimmed = !runnable,
+                    // 不可用的源经过时不切（切了只会弹「不可用」提示），按 OK 仍提示
+                    focusFollow = if (tv) srcFollow else null, followAction = if (runnable) ({ vod.selectSource(s) }) else null,
                 )
             }
         }
@@ -74,19 +82,21 @@ fun BrowseTab() {
         val catTypes = vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }
         if (catTypes.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
-            modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp)
+            modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp).then(if (tv) Modifier.focusFollowRow(catFollow) else Modifier)
         ) {
-            item { ZxChip("全部", vod.type == "", { vod.selectType("") }) }
-            itemsIndexed(catTypes) { _, (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }) }
+            val f = if (tv) catFollow else null
+            item { ZxChip("全部", vod.type == "", { vod.selectType("") }, focusFollow = f) }
+            itemsIndexed(catTypes) { _, (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }, focusFollow = f) }
         }
         if (yearTypes.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
-            modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp)
+            modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp).then(if (tv) Modifier.focusFollowRow(yearFollow) else Modifier)
         ) {
-            item { ZxChip("全部年份", vod.year == "", { vod.selectYear("") }) }
+            val f = if (tv) yearFollow else null
+            item { ZxChip("全部年份", vod.year == "", { vod.selectYear("") }, focusFollow = f) }
             itemsIndexed(yearTypes) { _, (id, name) ->
                 val y = com.linas.zxys.ui.VodModel.yearOfTypeId(id)
-                ZxChip(name, vod.year == y && y.isNotEmpty(), { vod.selectYear(y) })
+                ZxChip(name, vod.year == y && y.isNotEmpty(), { vod.selectYear(y) }, focusFollow = f)
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -138,6 +148,7 @@ fun FavoritesTab() {
         app.updatePosterBg(if (f == null) "" else com.linas.zxys.data.PosterUrl.hdChain(f.pic))
         if (tv && f != null) {
             kotlinx.coroutines.delay(150)
+            if (TopNavFocus.holding) return@LaunchedEffect // 0.4.33：焦点留在顶部导航
             if (!requestFocusSafely(firstFocus)) { kotlinx.coroutines.delay(200); if (!requestFocusSafely(firstFocus)) { lastFocus = ""; kotlinx.coroutines.delay(120); requestFocusSafely(firstFocus) } }
         }
     }

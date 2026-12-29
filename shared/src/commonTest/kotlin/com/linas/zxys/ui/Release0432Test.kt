@@ -3,7 +3,6 @@ package com.linas.zxys.ui
 import com.linas.zxys.data.AggResult
 import com.linas.zxys.data.SearchFilter
 import com.linas.zxys.data.VodItem
-import com.linas.zxys.platform.AppInfo
 import com.linas.zxys.ui.home.gridFocusTarget
 import com.linas.zxys.ui.home.homeFocusTarget
 import com.linas.zxys.ui.kit.FocusKeys
@@ -150,10 +149,4 @@ class Release0432Test {
     }
 
     // ---------------- 版本 ----------------
-
-    @Test
-    fun versionIs0432() {
-        assertEquals("0.4.32", AppInfo.VERSION_NAME)
-        assertEquals(45, AppInfo.VERSION_CODE)
-    }
 }

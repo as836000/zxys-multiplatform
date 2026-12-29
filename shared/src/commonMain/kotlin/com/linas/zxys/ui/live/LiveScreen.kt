@@ -147,10 +147,13 @@ fun LiveScreen() {
             return@Column
         }
         // 源
-        ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp)) {
-            itemsIndexed(st.sourceNames) { _, s -> ZxChip(s, s == st.source, { st.selectSource(s) }, check = true) }
+        // 0.4.33：电视上直播源行「遥控焦点停哪个就切哪个」（防抖）；「刷新」不跟（只按 OK）
+        val srcFollow = rememberFocusFollowRow()
+        ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp).then(if (tv) Modifier.focusFollowRow(srcFollow) else Modifier)) {
+            val f = if (tv) srcFollow else null
+            itemsIndexed(st.sourceNames) { _, s -> ZxChip(s, s == st.source, { st.selectSource(s) }, check = true, focusFollow = f) }
             // 0.2.8：刷新时有反馈（以前点了没任何变化，台多时要等好几秒）
-            item { ZxChip(if (st.loading) "刷新中…" else "刷新", false, { if (!st.loading) st.reload() }, dimmed = st.loading) }
+            item { ZxChip(if (st.loading) "刷新中…" else "刷新", false, { if (!st.loading) st.reload() }, dimmed = st.loading, focusFollow = f, followAction = null) }
         }
         if (tv) {
             Row(Modifier.weight(1f).padding(start = pad, end = pad, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
@@ -160,7 +163,9 @@ fun LiveScreen() {
                     itemsIndexed(groups.keys.toList(), key = { _, g -> g }) { gi, g ->
                         if (gi == 0 && !focusAsked) LaunchedEffect(groups.size) {
                             focusAsked = true
-                            kotlinx.coroutines.delay(150); runCatching { groupFocus.requestFocus() }
+                            kotlinx.coroutines.delay(150)
+                            // 0.4.33：从顶部导航切过来（焦点还在导航上）不抢进分组栏
+                            if (!TopNavFocus.holding) runCatching { groupFocus.requestFocus() }
                         }
                         val s = g == curGroup
                         val shape = RoundedCornerShape(14.dp)

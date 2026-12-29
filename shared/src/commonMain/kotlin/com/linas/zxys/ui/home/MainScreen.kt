@@ -59,6 +59,11 @@ private fun TvShell() {
     val app = LocalApp.current
     val c = ZxTheme.colors
     val tabs = listOf(HomeTab.Home, HomeTab.Vod, HomeTab.Live, HomeTab.Fav)
+    // 0.4.33（用户 2026-12-29：光标从「首页」移到「影视」页面不跟过来，要再按 OK）：遥控左右停在哪个标签约 280ms 就切到哪页，
+    // 焦点留在标签上（页面不抢焦点），按「下」才进内容；按 OK 照旧也能切。从别处进导航时落在当前选中的标签上。
+    val navFollow = rememberFocusFollowRow()
+    val tabFocus = remember { tabs.associateWith { androidx.compose.ui.focus.FocusRequester() } }
+    DisposableEffect(Unit) { onDispose { TopNavFocus.holding = false } }
     Box(Modifier.fillMaxSize()) {
         when (app.tab) {
             HomeTab.Home -> TvHome()
@@ -76,7 +81,10 @@ private fun TvShell() {
             Box(Modifier.align(Alignment.TopCenter)) {
             Box(Modifier.matchParentSize().liquidGlass(RoundedCornerShape(50), GlassLevel.Clear))
             Row(
-                Modifier.padding(6.dp),
+                Modifier
+                    .focusFollowRow(navFollow) { TopNavFocus.holding = it }
+                    .navEnterSelected { tabFocus[app.tab] }
+                    .padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -89,7 +97,10 @@ private fun TvShell() {
                         fontSize = 22.sp,
                         fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
                         modifier = Modifier
-                            .zxFocusable(shape, { app.tab = t }, BUTTON_FOCUS_SCALE, glow = false)
+                            .zxFocusable(
+                                shape, { navFollow.cancel(); app.tab = t }, BUTTON_FOCUS_SCALE, focusRequester = tabFocus[t], glow = false,
+                                onKeyFocus = { navFollow.onItemFocused(app.tab == t, keyFocus = true) { app.tab = t } },
+                            )
                             .then(if (sel) Modifier.glassSelected(shape, c.accent) else Modifier.clip(shape))
                             .padding(horizontal = 26.dp, vertical = 10.dp)
                     )

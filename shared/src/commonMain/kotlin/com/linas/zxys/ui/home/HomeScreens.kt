@@ -119,6 +119,7 @@ fun TvHome() {
         if (!focusAsked && (hot.isNotEmpty() || data.favs.isNotEmpty())) {
             focusAsked = true
             delay(150)
+            if (TopNavFocus.holding) return@LaunchedEffect // 0.4.33：从顶部导航切回首页，焦点留在导航上
             // 返回时列表要先按存的位置排好，第一次没挂上就再等一下；还不行就回第一张卡
             if (!requestFocusSafely(firstFocus)) { delay(200); if (!requestFocusSafely(firstFocus)) { lastFocus = ""; delay(120); requestFocusSafely(firstFocus) } }
         }
