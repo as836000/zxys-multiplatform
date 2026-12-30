@@ -44,10 +44,10 @@ class JuchangDirectTest {
             <div>导演 陈小明, 章攀 状态 高清 地区 中国 上映时间 2026</div>
             <div class="vod-desc-text"><p>女总裁的故事。</p></div>
             <script type="application/json" data-detail-play-catalog>{"vod_id":2914533,"lines":[
-              {"source_label":"1080P-官方S","play_from":"1080P-官方S","episodes":[
-                {"episode_no":1,"episode_name":"第1集"},{"episode_no":2,"episode_name":"第2集"}]},
-              {"source_label":"高清线路1","play_from":"非凡资源","episodes":[
-                {"episode_no":1,"episode_name":"第01集"}]}
+              {"line_id":111,"source_vod_id":2914533,"source_label":"1080P-官方S","play_from":"1080P-官方S","episodes":[
+                {"url_id":1001,"episode_no":1,"episode_name":"第1集"},{"url_id":1002,"episode_no":2,"episode_name":"第2集"}]},
+              {"line_id":222,"source_label":"高清线路1","play_from":"非凡资源","episodes":[
+                {"url_id":2001,"episode_no":1,"episode_name":"第01集"}]}
             ]}</script>
             </body></html>
         """.trimIndent()
@@ -56,8 +56,33 @@ class JuchangDirectTest {
         assertEquals("2026", d?.year)
         assertEquals(2, d?.lines?.size)
         assertEquals("1080P-官方S", d?.lines?.get(0)?.name)
-        assertEquals("https://www.juchangtv.cc/p/2914533-1-2.html", d?.lines?.get(0)?.episodes?.get(1)?.url)
-        assertEquals("https://www.juchangtv.cc/p/2914533-2-1.html", d?.lines?.get(1)?.episodes?.get(0)?.url)
+        // 集链接带取流接口要的 line_id/url_id
+        assertEquals(
+            "https://www.juchangtv.cc/p/2914533-1-2.html?line_id=111&url_id=1002&source_vod_id=2914533",
+            d?.lines?.get(0)?.episodes?.get(1)?.url
+        )
+        assertEquals(
+            "https://www.juchangtv.cc/p/2914533-2-1.html?line_id=222&url_id=2001",
+            d?.lines?.get(1)?.episodes?.get(0)?.url
+        )
+    }
+
+    @Test
+    fun playIdsAndCatalogFallback() {
+        val ids = JuchangDirect.parsePlayIds(
+            "https://www.juchangtv.cc/p/2914533-1-2.html?line_id=111&url_id=1002&source_vod_id=2914533"
+        )
+        assertEquals(listOf(2914533L, 1L, 2L, 111L, 1002L, 2914533L), ids?.toList())
+        // 旧记录没带 id：线序集序还在，catalog 补
+        val old = JuchangDirect.parsePlayIds("https://www.juchangtv.cc/p/2914533-2-1.html")
+        assertEquals(listOf(2914533L, 2L, 1L, 0L, 0L, 0L), old?.toList())
+        val html = """<script data-detail-play-catalog>{"lines":[
+          {"line_id":111,"episodes":[{"url_id":1001,"episode_no":1}]},
+          {"line_id":222,"source_vod_id":9,"episodes":[{"url_id":2001,"episode_no":1}]}
+        ]}</script>"""
+        assertEquals(listOf(222L, 2001L, 9L), JuchangDirect.catalogIds(html, 2, 1)?.toList())
+        assertNull(JuchangDirect.catalogIds(html, 3, 1))
+        assertNull(JuchangDirect.parsePlayIds("https://www.juchangtv.cc/v/2914533-v.html"))
     }
 
     @Test

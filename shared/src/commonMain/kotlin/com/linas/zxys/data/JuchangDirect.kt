@@ -14,9 +14,15 @@ import kotlinx.serialization.json.JsonObject
  * 搜索 /search?wd=词（表单与 JSON-LD SearchAction 同款）；详情 /v/编号-别名.html
  * （别名随便写也 301 到正页，统一用 -v）；详情页内嵌 data-detail-play-catalog
  * JSON 带全部线路与集名，线路顺序与页签 panel 序号一致，集链接拼
- * /p/编号-线序-集序.html。播放页机房被拦没验到，取流按 MacCMS 播放页常识容错：
- * player 配置 url（明文/百分号编码/base64 三种 encrypt 都认）→ 页面直链 →
- * iframe 跟一层；再失败落回 ParseResolver 的静态嗅探兜底。
+ * /p/编号-线序-集序.html。
+ *
+ * 取流真路（2026-12-30 Lin 实机全线播不了后扒 site.js 实证）：播放页是 JS 应用，
+ * HTML 里没有 player 配置也没有直链，抠页取流必然全灭。网页播放器走两步接口：
+ * POST /api/v2/vods/{vod}/play/ticket {vod_id,line_id,url_id,source_vod_id}
+ * （必须带 Origin 头，不带回 origin_denied）→ token →
+ * POST /api/v2/play/resolve {token} → data.play_url（m3u8 直链，CDN 不认头）。
+ * line_id/url_id 在详情 catalog 里，集链接 query 里带上；旧记录没带 id 的，
+ * 按线序/集序回详情 catalog 补。接口失败再落回抠播放页的旧容错路。
  */
 object JuchangDirect {
 
@@ -197,11 +203,20 @@ object JuchangDirect {
                         .ifBlank { line.optString("play_from").trim() }
                         .ifBlank { "线路${i + 1}" }
                     val epsArr = line.optJSONArray("episodes") ?: continue
+                    val lineId = line.optLong("line_id", 0L)
+                    val sourceVodId = line.optLong("source_vod_id", 0L)
                     val eps = mutableListOf<Episode>()
                     for (j in 0 until minOf(epsArr.size, 2000)) {
                         val ep = epsArr.optJSONObject(j) ?: continue
                         val epName = ep.optString("episode_name").trim().ifBlank { "第${j + 1}集" }
-                        eps += Episode(epName, "$BASE/p/$id-${i + 1}-${j + 1}.html")
+                        val epNo = ep.optInt("episode_no", j + 1).takeIf { it > 0 } ?: (j + 1)
+                        // 取流接口要 line_id/url_id，拼进集链接 query，resolve 时抠回来
+                        val urlId = ep.optLong("url_id", 0L)
+                        val tail = if (lineId > 0 && urlId > 0) {
+                            "?line_id=$lineId&url_id=$urlId" +
+                                if (sourceVodId > 0) "&source_vod_id=$sourceVodId" else ""
+                        } else ""
+                        eps += Episode(epName, "$BASE/p/$id-${i + 1}-$epNo.html$tail")
                     }
                     if (eps.isNotEmpty()) out += PlayLine(label, eps)
                 }
@@ -233,12 +248,90 @@ object JuchangDirect {
         }
     }
 
-    // ---------- 取流：播放页抠直链（机房被拦没验到，按 MacCMS 播放页常识容错）----------
+    // ---------- 取流：ticket → resolve 接口（网页播放器同款），抠页只作兜底 ----------
+
+    /** 集链接 → (vodId, 线序, 集序, lineId, urlId, sourceVodId)；id 没带时为 0。 */
+    internal fun parsePlayIds(pageUrl: String): LongArray? {
+        val m = Regex("""/p/(\d+)-(\d+)-(\d+)\.html""").find(pageUrl) ?: return null
+        fun q(name: String): Long =
+            Regex("""[?&]$name=(\d+)""").find(pageUrl)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return longArrayOf(
+            m.groupValues[1].toLong(), m.groupValues[2].toLong(), m.groupValues[3].toLong(),
+            q("line_id"), q("url_id"), q("source_vod_id")
+        )
+    }
+
+    /** 详情 catalog 按线序/集序补 line_id/url_id/source_vod_id（旧记录集链接没带 id 时用）。 */
+    internal fun catalogIds(html: String, sid: Int, nid: Int): LongArray? {
+        val catalog = Regex("""data-detail-play-catalog[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
+            .find(html)?.groupValues?.get(1)?.trim() ?: return null
+        val lines = (parseJsonOrNull(catalog) as? JsonObject)?.optJSONArray("lines") ?: return null
+        val line = lines.optJSONObject(sid - 1) ?: return null
+        val eps = line.optJSONArray("episodes") ?: return null
+        var ep = eps.optJSONObject(nid - 1)
+        if (ep == null || ep.optInt("episode_no", nid) != nid) {
+            ep = null
+            for (j in 0 until eps.size) {
+                val e = eps.optJSONObject(j) ?: continue
+                if (e.optInt("episode_no", -1) == nid) { ep = e; break }
+            }
+        }
+        val lineId = line.optLong("line_id", 0L)
+        val urlId = ep?.optLong("url_id", 0L) ?: 0L
+        if (lineId <= 0 || urlId <= 0) return null
+        return longArrayOf(lineId, urlId, line.optLong("source_vod_id", 0L))
+    }
+
+    private suspend fun postJson(url: String, body: String, referer: String): JsonObject? {
+        // Origin 头是硬要求：不带 ticket 接口回 origin_denied（2026-12-30 实测）
+        val r = Http.rawPost(
+            url, body,
+            headers = mapOf("Origin" to BASE, "Referer" to referer),
+            timeoutMs = PlayerConfig.directReqTimeoutMs
+        )
+        if (r.code !in 200..299) return null
+        val root = parseJsonOrNull(decodeText(r.bytes).trim()) as? JsonObject ?: return null
+        return root.takeIf { it.optInt("code", -1) == 0 }?.optJSONObject("data")
+    }
+
+    /** ticket 换 token 再 resolve 换直链；任一步失败回 null。 */
+    private suspend fun ticketResolve(vodId: Long, lineId: Long, urlId: Long, sourceVodId: Long): String? {
+        val referer = "$BASE/v/$vodId-v.html"
+        val ticket = postJson(
+            "$BASE/api/v2/vods/$vodId/play/ticket",
+            """{"vod_id":$vodId,"line_id":$lineId,"url_id":$urlId,"source_vod_id":${if (sourceVodId > 0) sourceVodId else vodId}}""",
+            referer
+        ) ?: return null
+        val token = ticket.optString("token").trim()
+        if (token.isBlank()) return null
+        val resolved = postJson(
+            "$BASE/api/v2/play/resolve",
+            """{"token":"$token"}""",
+            referer
+        ) ?: return null
+        val playUrl = unescape(resolved.optString("play_url").trim())
+        return playUrl.takeIf {
+            it.startsWith("http") && (MediaUrls.isPlayableMediaUrl(it) || SniffMatch.isSniffMediaUrl(it))
+        }
+    }
 
     suspend fun resolve(pageUrl: String): String? {
         if (!pageUrl.contains("juchangtv.cc")) return null
         return try {
-            val html = fetchHtml(pageUrl, referer = "$BASE/") ?: return null
+            val ids = parsePlayIds(pageUrl)
+            if (ids != null) {
+                var lineId = ids[3]; var urlId = ids[4]; var sourceVodId = ids[5]
+                if (lineId <= 0 || urlId <= 0) {
+                    // 旧记录/兜底线路集链接没带 id：回详情 catalog 按线序集序补
+                    val detailHtml = fetchHtml("$BASE/v/${ids[0]}-v.html")
+                    val got = detailHtml?.let { catalogIds(it, ids[1].toInt(), ids[2].toInt()) }
+                    if (got != null) { lineId = got[0]; urlId = got[1]; sourceVodId = got[2] }
+                }
+                if (lineId > 0 && urlId > 0) {
+                    ticketResolve(ids[0], lineId, urlId, sourceVodId)?.let { return it }
+                }
+            }
+            val html = fetchHtml(pageUrl.substringBefore('?'), referer = "$BASE/") ?: return null
             extractMedia(html)?.let { return it }
             // iframe 播放器跟一层（解析站模板同款路，静态嗅探兜底也认）
             for (src in ParseResolver.iframeSrcs(html).take(3)) {
