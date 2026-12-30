@@ -12,8 +12,39 @@ package com.linas.zxys.engine
  * AdaptiveTrackSelection、TrackSelectionParameters、DefaultHttpDataSource、DataSchemeDataSource、cache、DRM 会话、
  * MetadataRetriever、异步解码适配器、MediaParser、广告、下载），按用到它的类分三档。单测会重扫 jar，清单漏一项就失败。
  * 格式：类 = "com/google/common/x/Y"；方法/字段 = "所属类.名字:JVM 描述符"。
+ *
+ * 0.4.36：魔盒（ROM Android 6.1.0-RS-20200706）0.4.35 实测仍缺 1 项（Splitter.splitToList，Guava 15 才有）→ 改根治：
+ * 打包期把 ExoPlayer2 与一份 Guava 一起重定位到 [SHADED]（shared/build.gradle.kts exo2ShadeJar），ExoPlayer2 字节码里
+ * 已经没有 com/google/common 引用，系统旧 Guava 碰不到它。清单仍按原包名写（便于对照 jar 扫描），[check] 核对的是
+ * 重定位后的名字（[relocated]）——系统里不会有这个包，自检实际核对的是 APK 里这份是否完整（R8 有没有裁掉）。
  */
 internal object Exo2GuavaProbe {
+    /** 原包名前缀（清单写法）。 */
+    const val ORIGINAL = "com/google/common/"
+    /** 重定位后的包名前缀（与 shared/build.gradle.kts 的 Exo2Shade.TO 一致，单测核对）。 */
+    const val SHADED = "com/linas/zxys/shaded/guava/"
+
+    /** 清单项 → 重定位后的名字（类名与描述符里的类型一起换）。 */
+    fun relocated(entry: String): String = entry.replace(ORIGINAL, SHADED)
+
+    /**
+     * 闪退日志用的完整可读写法（不截断）：
+     * "com/linas/zxys/shaded/guava/base/Splitter.splitToList:(Ljava/lang/CharSequence;)Ljava/util/List;"
+     * → "com.linas.zxys.shaded.guava.base.Splitter.splitToList(java.lang.CharSequence) → java.util.List"
+     */
+    fun describe(entry: String): String = try {
+        val dot = entry.indexOf('.')
+        if (dot < 0) entry.replace('/', '.') else {
+            val owner = entry.substring(0, dot).replace('/', '.')
+            val name = entry.substring(dot + 1).substringBefore(':')
+            val desc = entry.substringAfter(':')
+            if (desc.startsWith("(")) {
+                val (params, ret) = parseMethodDesc(desc)
+                "$owner.$name(${params.joinToString(", ")}) → $ret"
+            } else "$owner.$name : ${typeName(desc, 0).first}"
+        }
+    } catch (_: Throwable) { entry }
+
     /** 起播必经（播放器内核、分析收集器、HLS、mp4/mkv/ts 解析、DRM 空提供者等）：缺一项就不启用盒子内核。 */
     val CORE: List<String> = listOf(
         "com/google/common/base/Charsets",
@@ -101,8 +132,13 @@ internal object Exo2GuavaProbe {
     /** 外挂字幕能不能挂（启动自检结果；没自检过默认能）。 */
     @Volatile var mergeOk: Boolean = true
 
+    /** 核对重定位后的清单（0.4.36 起 ExoPlayer2 只引用重定位后的名字）。缺项按重定位后的名字返回。 */
     fun check(loader: ClassLoader?): Result =
-        Result(missing(CORE, loader), missing(MERGE, loader), missing(RARE, loader))
+        Result(
+            missing(CORE.map(::relocated), loader),
+            missing(MERGE.map(::relocated), loader),
+            missing(RARE.map(::relocated), loader)
+        )
 
     fun missing(entries: List<String>, loader: ClassLoader?): List<String> = entries.filter { !present(it, loader) }
 

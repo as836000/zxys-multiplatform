@@ -383,6 +383,10 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
             media.addOption(":clock-synchro=0")
             media.addOption(":clock-jitter=0")
         }
+        // 0.4.36 魔盒：盒子路径播本地 m3u8 先走 avformat（ffmpeg hls 解复用），不进 adaptive（FakeESOut 断言崩点）
+        val boxOpts = VlcBoxHls.options(url)
+        for (o in boxOpts) media.addOption(o)
+        if (boxOpts.isNotEmpty()) CrashLog.trail("libVLC 盒子本地列表：先试 avformat（ffmpeg hls），打不开再走 adaptive")
         if (effUa.isNotBlank()) media.addOption(":http-user-agent=$effUa")
         if (effReferer.isNotBlank()) media.addOption(":http-referrer=$effReferer")
         return media
@@ -691,6 +695,27 @@ class VlcEngine(context: Context, private val profile: VlcProfile = VlcProfile.V
             java.util.concurrent.Executors.newSingleThreadExecutor { r ->
                 Thread(r, "vlc-release").apply { isDaemon = true }
             }
+    }
+}
+
+/**
+ * 0.4.36：电视盒子（Media3 不可用的老盒子，ZxysAndroid 置 [enabled]）上 libVLC 播「本地」m3u8
+ * （爱奇艺平台直取 iqiyi_*.m3u8、去广告 adfree_*.m3u8）时，给 Media 加 `:demux=avformat,any`：
+ * 先用 libavformat 的 hls 解复用（ffmpeg 自己拉分片、出时间戳），不进 VLC adaptive 模块——魔盒 12-28/12-30 两次现场都是
+ * adaptive FakeESOut.cpp:535 applyTimestampContinuity 断言 "ts >= VLC_TICK_INVALID" SIGABRT。
+ * `,any`：avformat 打不开（例如分片是 https——本工程 libvlc 3.6.0 / VLC 3.0.21 内置 ffmpeg 有 hls 解复用与 file/http 协议，
+ * 没有 https/tls 协议）时按原优先级回到 adaptive，行为同 0.4.35。手机 / 其它电视不加（[enabled] 为 false）。
+ * 沙箱核对（libvlc-all-3.6.0.aar 的 armeabi-v7a libvlc.so 字符串/符号）：Avformat demuxer、avformat-format、ff_hls_demuxer、
+ * ff_file_protocol、ff_http_protocol 都在；VLC 3.0.x avformat_OpenDemux 被点名（force）时不走黑名单，按 .m3u8 扩展名 + #EXTM3U 探测 hls。
+ */
+internal object VlcBoxHls {
+    @Volatile var enabled = false
+
+    fun options(url: String, on: Boolean = enabled): List<String> {
+        if (!on) return emptyList()
+        val low = url.lowercase()
+        val path = low.substringBefore('?').substringBefore('#')
+        return if (low.startsWith("file:") && path.endsWith(".m3u8")) listOf(":demux=avformat,any") else emptyList()
     }
 }
 

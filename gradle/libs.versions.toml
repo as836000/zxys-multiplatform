@@ -17,6 +17,9 @@ vlcj = "4.8.3"
 media3 = "1.4.1"
 # 盒子专用 ExoPlayer2：2.14+ 调 Ascii.equalsIgnoreCase、2.17+ 调 buildOrThrow，魔盒旧 Guava 都缺；2.13.3 只调老方法
 exoplayer2 = "2.13.3"
+# 0.4.36：盒子内核重定位进 APK 的 Guava（与 Media3 解析到的同版本；只给 ExoPlayer2 用，包名 com.linas.zxys.shaded.guava）
+exo2guava = "33.0.0-android"
+exo2failureaccess = "1.0.2"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }

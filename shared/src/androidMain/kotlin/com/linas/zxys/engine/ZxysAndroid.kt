@@ -92,16 +92,20 @@ object ZxysAndroid {
             com.linas.zxys.data.MediaPrefetch.clear = { MediaCache.clear() }
             com.linas.zxys.data.MediaPrefetch.usedBytes = { MediaCache.usedBytes() }
         } else {
+            // 0.4.36：盒子路径（Media3 不可用）上 libVLC 播本地 m3u8 先试 avformat（ffmpeg hls），避开 adaptive 时间戳断言
+            VlcBoxHls.enabled = true
             // 0.4.35：先逐个反射核对盒子内核起播路径上躲不开的 Guava 调用（Exo2GuavaProbe，清单由单测对 jar 重扫保证不漏）。
             // 魔盒系统自带的是裁剪过的旧 Guava（连 ImmutableList.of 五参都没有），缺一项就别启用盒子内核——
             // 在播放线程上撞 VerifyError/NoSuchMethodError 会直接打崩进程，主线程起播失败也白耽误。
             val guava = try { Exo2GuavaProbe.check(ZxysAndroid::class.java.classLoader) } catch (_: Throwable) { null }
             val coreMissing = guava?.coreMissing.orEmpty()
             if (coreMissing.isNotEmpty()) {
-                val reason = "盒子内核 ExoPlayer2 自检未过（本机系统旧 Guava 缺 ${coreMissing.size} 项），本机固定用 libVLC"
+                // 0.4.36：Guava 已重定位进 APK（系统旧 Guava 碰不到），还缺只可能是 APK 里那份不全（R8 裁了 / 打包出错）。
+                // 0.4.35 足迹用 substringAfterLast('/') 截成了「List;」——改为逐项写完整签名，一项不省。
+                val reason = "盒子内核 ExoPlayer2 自检未过（APK 内重定位 Guava 缺 ${coreMissing.size} 项），本机固定用 libVLC"
                 com.linas.zxys.platform.NativePlayers.disable(reason)
                 try {
-                    com.linas.zxys.data.CrashLog.trail(reason + "：" + coreMissing.take(6).joinToString("；") { it.substringAfterLast('/') })
+                    com.linas.zxys.data.CrashLog.trail(reason + "：" + coreMissing.joinToString("；") { Exo2GuavaProbe.describe(it) })
                 } catch (_: Throwable) { }
             } else {
             if (guava != null) {
@@ -109,7 +113,7 @@ object ZxysAndroid {
                 if (guava.mergeMissing.isNotEmpty() || guava.rareMissing.isNotEmpty()) {
                     try {
                         com.linas.zxys.data.CrashLog.trail("盒子内核 Guava 自检：外挂字幕缺 ${guava.mergeMissing.size} 项、少见格式缺 ${guava.rareMissing.size} 项：" +
-                            (guava.mergeMissing + guava.rareMissing).take(6).joinToString("；") { it.substringAfterLast('/') })
+                            (guava.mergeMissing + guava.rareMissing).joinToString("；") { Exo2GuavaProbe.describe(it) })
                     } catch (_: Throwable) { }
                 }
             } else {
@@ -128,7 +132,7 @@ object ZxysAndroid {
             // 编码无罪（Lin 实测 265/264 都能用），HEVC 硬解探针照常，平台直取拿最高档。
             com.linas.zxys.platform.NativePlayers.vodTimeoutMs = 25_000L
             com.linas.zxys.platform.NativePlayers.liveTimeoutMs = 15_000L
-            try { com.linas.zxys.data.CrashLog.trail("盒子内核 ExoPlayer2 上岗（Media3 不可用：" + (exoProblem ?: "SDK<23") + "）") } catch (_: Throwable) { }
+            try { com.linas.zxys.data.CrashLog.trail("盒子内核 ExoPlayer2 上岗（Guava 已重定位进 APK；Media3 不可用：" + (exoProblem ?: "SDK<23") + "）") } catch (_: Throwable) { }
             }
         }
         // 0.4.16：spider parse=1 / CMS 解析页网页嗅探（fix16 WebSniffScreen：不挂界面的 WebView）

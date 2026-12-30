@@ -18,6 +18,9 @@ import kotlin.test.assertTrue
  *    DefaultBandwidthMeter.getSingletonInstance（根因留证）；盒子路径外只有各 Builder/工厂/下载/元数据类引用它们。
  * 3. 盒子路径上所有 ExoPlayer2 类引用的 Guava 成员都在 Exo2GuavaProbe 清单里（新版本 jar 多出一项就失败）；
  *    清单每一项在真 Guava 里都能被反射找到（描述符没写错）。
+ * 0.4.36：ExoPlayer2 换成打包期重定位 Guava 的本地 jar（shared/build.gradle.kts exo2ShadeJar）。
+ * 4. 那个 jar 里所有类（ExoPlayer2 + 重定位 Guava + failureaccess）常量池里一处 com/google/common、com.google.common、
+ *    com/google/thirdparty 都没有；ExoPlayer2 引用的是 com/linas/zxys/shaded/guava/…，且这些类都在同一个 jar 里。
  */
 class Exo2BoxPathTest {
     private val exo = "com/google/android/exoplayer2/"
@@ -51,10 +54,21 @@ class Exo2BoxPathTest {
         val classes: Set<String>,
         val refs: List<Ref>,
         val cp: Array<Any?>,
-        val methods: Map<String, ByteArray> // name+desc → code
+        val methods: Map<String, ByteArray>, // name+desc → code
+        val utf8: List<String> = emptyList()
     ) {
-        fun guava(): Set<String> =
-            (classes.filter { it.startsWith("com/google/common/") } + refs.filter { it.owner.startsWith("com/google/common/") }.map { it.toString() }).toSet()
+        /** 0.4.36：ExoPlayer2 引用的（重定位后的）Guava，换回原包名写法，好和 Exo2GuavaProbe 清单对照。 */
+        fun guava(): Set<String> {
+            val sh = Exo2GuavaProbe.SHADED
+            val back = { x: String -> x.replace(sh, Exo2GuavaProbe.ORIGINAL) }
+            return (classes.filter { it.startsWith(sh) }.map(back) +
+                refs.filter { it.owner.startsWith(sh) }.map { back(it.toString()) }).toSet()
+        }
+        /** 没重定位的 Guava 痕迹（类名、描述符、字符串常量里都算）。 */
+        fun unshaded(): List<String> = utf8.filter {
+            it.contains("com/google/common/") || it.contains("com.google.common.") ||
+                it.contains("com/google/thirdparty/") || it.contains("com.google.thirdparty.")
+        }
     }
 
     private fun parse(bytes: ByteArray): ClassInfo {
@@ -62,11 +76,12 @@ class Exo2BoxPathTest {
         inp.readInt(); inp.readUnsignedShort(); inp.readUnsignedShort()
         val n = inp.readUnsignedShort()
         val cp = arrayOfNulls<Any>(n)
+        val utf8 = ArrayList<String>()
         val raw = arrayOfNulls<IntArray>(n)
         var k = 1
         while (k < n) {
             when (val tag = inp.readUnsignedByte()) {
-                1 -> cp[k] = inp.readUTF()
+                1 -> { val u = inp.readUTF(); cp[k] = u; utf8.add(u) }
                 3, 4 -> inp.readInt()
                 5, 6 -> { inp.readLong(); k++ }
                 7 -> raw[k] = intArrayOf(7, inp.readUnsignedShort())
@@ -119,7 +134,7 @@ class Exo2BoxPathTest {
                 }
             }
         }
-        return ClassInfo(classes, refs, resolved, methods)
+        return ClassInfo(classes, refs, resolved, methods, utf8)
     }
 
     /** 一个方法字节码里引用到的常量池项（类 / 成员），按 JVM 指令长度表走。 */
@@ -187,6 +202,91 @@ class Exo2BoxPathTest {
             }
         }
         return out
+    }
+
+    /** 0.4.36：重定位 jar 里的全部类（不限 ExoPlayer2）。 */
+    private fun shadedJarClasses(): Map<String, ByteArray> {
+        val f = jarOf(com.google.android.exoplayer2.SimpleExoPlayer::class.java)
+        assertTrue(f.isFile && f.name.contains("shaded"), "ExoPlayer2 应来自重定位 jar，实际：$f")
+        val out = LinkedHashMap<String, ByteArray>()
+        ZipFile(f).use { z ->
+            z.entries().asSequence().filter { it.name.endsWith(".class") }.forEach { e ->
+                out[e.name.removeSuffix(".class")] = z.getInputStream(e).use { it.readBytes() }
+            }
+        }
+        return out
+    }
+
+    // ---------- 0.4.36 重定位 ----------
+    @Test
+    fun shadedJarHasNoUnrelocatedGuavaAnywhere() {
+        val all = shadedJarClasses()
+        val exoCount = all.keys.count { it.startsWith(exo) }
+        val shadedGuava = all.keys.count { it.startsWith(Exo2GuavaProbe.SHADED) }
+        assertTrue(exoCount > 500, "重定位 jar 里只有 $exoCount 个 ExoPlayer2 类")
+        assertTrue(shadedGuava > 1000, "重定位 jar 里只有 $shadedGuava 个 Guava 类")
+        assertFalse(all.keys.any { it.startsWith("com/google/common/") || it.startsWith("com/google/thirdparty/") }, "jar 里还有原包名 Guava 类")
+        val bad = LinkedHashMap<String, List<String>>()
+        for ((cls, bytes) in all) {
+            val u = parse(bytes).unshaded()
+            if (u.isNotEmpty()) bad[cls] = u.take(3)
+        }
+        assertTrue(bad.isEmpty(), "这些类还引用原包名 Guava：${bad.entries.take(10)}")
+        // 正面证据：ExoPlayer2 确实引用重定位后的 ImmutableList，且被引用的重定位类都在 jar 里
+        val refsShaded = HashSet<String>()
+        for ((cls, bytes) in all) if (cls.startsWith(exo)) {
+            val info = parse(bytes)
+            info.classes.filter { it.startsWith(Exo2GuavaProbe.SHADED) }.forEach { refsShaded.add(it) }
+            info.refs.filter { it.owner.startsWith(Exo2GuavaProbe.SHADED) }.forEach { refsShaded.add(it.owner) }
+        }
+        assertTrue(Exo2GuavaProbe.SHADED + "collect/ImmutableList" in refsShaded, "ExoPlayer2 没引用重定位后的 ImmutableList")
+        assertTrue(Exo2GuavaProbe.SHADED + "base/Splitter" in refsShaded, "ExoPlayer2 没引用重定位后的 Splitter（魔盒缺的 splitToList 所在类）")
+        val notInJar = refsShaded.map { it.trimStart('[').removePrefix("L").removeSuffix(";") }.filter { it !in all }
+        assertTrue(notInJar.isEmpty(), "ExoPlayer2 引用的重定位类不在 jar 里：$notInJar")
+        // failureaccess 一起重定位（重定位后的 AbstractFuture 继承它）
+        assertTrue(Exo2GuavaProbe.SHADED + "util/concurrent/internal/InternalFutureFailureAccess" in all)
+    }
+
+    @Test
+    fun relocatedNamesMatchBuildScriptAndResolveAtRuntime() {
+        // 运行时：重定位后的类由 app 加载器自己加载（单测里就是 jar 本身），与原包名 Guava 是两个类
+        val shaded = Class.forName(Exo2GuavaProbe.SHADED.replace('/', '.') + "collect.ImmutableList", false, javaClass.classLoader)
+        val original = Class.forName("com.google.common.collect.ImmutableList", false, javaClass.classLoader)
+        assertTrue(shaded !== original)
+        assertEquals(jarOf(com.google.android.exoplayer2.SimpleExoPlayer::class.java), jarOf(shaded))
+        // Media3 仍用原包名 Guava（不在重定位 jar 里）
+        assertTrue(jarOf(original) != jarOf(shaded))
+        assertTrue(Exo2GuavaProbe.present(Exo2GuavaProbe.relocated("com/google/common/base/Splitter.splitToList:(Ljava/lang/CharSequence;)Ljava/util/List;"), javaClass.classLoader))
+        // 构建脚本里的前缀与探针一致
+        val script = File("build.gradle.kts").takeIf { it.isFile } ?: File("shared/build.gradle.kts")
+        if (script.isFile) {
+            val text = script.readText()
+            assertTrue(text.contains("const val TO = \"${Exo2GuavaProbe.SHADED}\""), "build.gradle.kts 的 Exo2Shade.TO 与 Exo2GuavaProbe.SHADED 不一致")
+        }
+    }
+
+    @Test
+    fun missingEntriesAreDescribedInFull() {
+        val e = Exo2GuavaProbe.relocated("com/google/common/base/Splitter.splitToList:(Ljava/lang/CharSequence;)Ljava/util/List;")
+        assertEquals("com.linas.zxys.shaded.guava.base.Splitter.splitToList(java.lang.CharSequence) → java.util.List", Exo2GuavaProbe.describe(e))
+        assertEquals("com.google.common.base.Charsets.UTF_8 : java.nio.charset.Charset", Exo2GuavaProbe.describe("com/google/common/base/Charsets.UTF_8:Ljava/nio/charset/Charset;"))
+        assertEquals("com.google.common.collect.ImmutableList\$Builder", Exo2GuavaProbe.describe("com/google/common/collect/ImmutableList\$Builder"))
+        assertEquals("com.google.common.collect.ImmutableList.of(java.lang.Object, java.lang.Object) → com.google.common.collect.ImmutableList",
+            Exo2GuavaProbe.describe("com/google/common/collect/ImmutableList.of:(Ljava/lang/Object;Ljava/lang/Object;)Lcom/google/common/collect/ImmutableList;"))
+        // 0.4.35 的截断写法不再出现：整条签名都在
+        assertTrue(Exo2GuavaProbe.describe(e).contains("Splitter.splitToList"))
+    }
+
+    @Test
+    fun boxLibVlcLocalHlsGoesAvformatFirst() {
+        assertEquals(listOf(":demux=avformat,any"), VlcBoxHls.options("file:///data/data/com.linas.tvplayer.next/cache/iqiyi_88d097dc.m3u8", on = true))
+        assertEquals(listOf(":demux=avformat,any"), VlcBoxHls.options("FILE:///x/adfree_1.M3U8", on = true))
+        // 非盒子（手机 / 其它电视）不加
+        assertEquals(emptyList(), VlcBoxHls.options("file:///data/data/com.linas.tvplayer.next/cache/iqiyi_88d097dc.m3u8", on = false))
+        // 网络 m3u8 / 本地 mp4 不加
+        assertEquals(emptyList(), VlcBoxHls.options("https://cdn.example.com/index.m3u8", on = true))
+        assertEquals(emptyList(), VlcBoxHls.options("file:///sdcard/a.mp4", on = true))
+        assertEquals(emptyList(), VlcBoxHls.options("http://127.0.0.1:9978/proxy?do=lib&t=1&f=a.m3u8", on = true))
     }
 
     // ---------- 1. 我们自己的类 ----------

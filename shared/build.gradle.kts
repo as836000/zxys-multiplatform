@@ -1,4 +1,11 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.Remapper
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -20,6 +27,90 @@ val genTestResDir = tasks.register("genTestResDir") {
         f.parentFile.mkdirs()
         f.writeText("package com.linas.zxys.data\n\ninternal const val TEST_RES_DIR = \"" + abs + "\"\n")
     }
+}
+
+// 0.4.36：盒子内核 ExoPlayer2 2.13.3 与它用的 Guava 一起重定位（com.google.common → com.linas.zxys.shaded.guava）。
+// 根因：天猫魔盒 ROM 启动类路径上带一份旧 Guava（实测缺 Splitter.splitToList 等），父加载器优先，盖住 APK 里的
+// com.google.common → Exo2GuavaProbe 自检不过、盒子内核用不了、回落 libVLC 又撞 adaptive 断言。
+// 重定位后 ExoPlayer2 只认 APK 里这份改了包名的 Guava，系统那份碰不到。Media3（手机/其它电视）照旧用原包名 Guava，不受影响。
+// 做法：打包期从 Maven 取 exoplayer-common/extractor/core/hls 2.13.3 的 aar（只取 classes.jar）+ guava + failureaccess，
+// 用 ASM ClassRemapper 改写全部类名引用和 "com.google.common." 字符串常量，合成一个本地 jar 给 androidMain 用。
+object Exo2Shade {
+    const val FROM = "com/google/common/"
+    const val TO = "com/linas/zxys/shaded/guava/"
+    const val FROM_TP = "com/google/thirdparty/"
+    const val TO_TP = "com/linas/zxys/shaded/guavatp/"
+
+    fun mapName(n: String): String = when {
+        n.startsWith(FROM) -> TO + n.substring(FROM.length)
+        n.startsWith(FROM_TP) -> TO_TP + n.substring(FROM_TP.length)
+        else -> n
+    }
+
+    fun mapString(s: String): String = s
+        .replace(FROM, TO).replace(FROM.replace('/', '.'), TO.replace('/', '.'))
+        .replace(FROM_TP, TO_TP).replace(FROM_TP.replace('/', '.'), TO_TP.replace('/', '.'))
+
+    private class R : Remapper() {
+        override fun map(internalName: String): String = mapName(internalName)
+        override fun mapValue(value: Any?): Any? = if (value is String) mapString(value) else super.mapValue(value)
+    }
+
+    private fun keep(name: String): Boolean =
+        name.endsWith(".class") && !name.startsWith("META-INF/") && name != "module-info.class"
+
+    fun run(inputs: Collection<File>, out: File) {
+        out.parentFile.mkdirs()
+        val seen = HashSet<String>()
+        ZipOutputStream(out.outputStream().buffered()).use { zos ->
+            fun put(name: String, bytes: ByteArray) {
+                if (!seen.add(name)) return
+                val e = ZipEntry(name)
+                e.time = 315532800000L // 1980-01-01：可复现输出（构建缓存）
+                zos.putNextEntry(e); zos.write(bytes); zos.closeEntry()
+            }
+            fun eachClass(zis: ZipInputStream) {
+                while (true) {
+                    val e = zis.nextEntry ?: break
+                    if (e.isDirectory || !keep(e.name)) continue
+                    val bytes = zis.readBytes()
+                    val cw = ClassWriter(0)
+                    ClassReader(bytes).accept(ClassRemapper(cw, R()), 0)
+                    put(mapName(e.name.removeSuffix(".class")) + ".class", cw.toByteArray())
+                }
+            }
+            for (f in inputs.sortedBy { it.name }) {
+                ZipInputStream(f.inputStream().buffered()).use { z ->
+                    if (f.name.endsWith(".aar")) {
+                        while (true) {
+                            val e = z.nextEntry ?: break
+                            if (e.name == "classes.jar") eachClass(ZipInputStream(z.readBytes().inputStream()))
+                        }
+                    } else eachClass(z)
+                }
+            }
+        }
+    }
+}
+
+val exo2ShadeInput: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+dependencies {
+    val exo = libs.versions.exoplayer2.get()
+    for (m in listOf("exoplayer-common", "exoplayer-extractor", "exoplayer-core", "exoplayer-hls"))
+        exo2ShadeInput("com.google.android.exoplayer:$m:$exo@aar")
+    exo2ShadeInput("com.google.guava:guava:${libs.versions.exo2guava.get()}")
+    exo2ShadeInput("com.google.guava:failureaccess:${libs.versions.exo2failureaccess.get()}")
+}
+val exo2ShadedJar = layout.buildDirectory.file("exo2shaded/exoplayer2-${libs.versions.exoplayer2.get()}-shaded.jar")
+val exo2Shade = tasks.register("exo2ShadeJar") {
+    inputs.files(exo2ShadeInput)
+    inputs.property("rules", Exo2Shade.TO + Exo2Shade.TO_TP + "v1")
+    outputs.file(exo2ShadedJar)
+    doLast { Exo2Shade.run(exo2ShadeInput.files, exo2ShadedJar.get().asFile) }
 }
 
 kotlin {
@@ -89,9 +180,9 @@ kotlin {
                 implementation(libs.media3.exoplayer.hls)
                 implementation(libs.media3.exoplayer.dash)
                 implementation(libs.media3.datasource.okhttp)
-                // 盒子专用内核 ExoPlayer2 2.13.3（Media3 撞旧 Guava 的老盒子才启用，见 Exo2PlayerEngine）
-                implementation(libs.exoplayer2.core)
-                implementation(libs.exoplayer2.hls)
+                // 盒子专用内核 ExoPlayer2 2.13.3（Media3 撞旧 Guava 的老盒子才启用，见 Exo2PlayerEngine）。
+                // 0.4.36：改用上面 exo2ShadeJar 重定位过 Guava 的本地 jar（不再直接依赖 Maven 上的 exoplayer-core/hls）。
+                implementation(files(exo2ShadedJar).builtBy(exo2Shade))
                 // 安全存储（SecretStore → SecureStore actual）
                 implementation(libs.androidx.security.crypto)
                 // jar 爬虫的宿主依赖：jar 自身不带、宿主必须提供（旧版 12.9 依赖表原样）
