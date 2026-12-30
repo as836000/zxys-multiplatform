@@ -8,7 +8,7 @@ package com.linas.zxys.platform
  * 方法名不用 set/get 开头（ObjC 导出到 Swift 时不跟属性存取器撞名，同 NativeVideoPlayer）。
  */
 interface IosNowPlaying {
-    fun attach(listener: IosNowPlayingListener?)
+    fun attachListener(listener: IosNowPlayingListener?)
 
     /** 刷锁屏信息；封面由 Swift 侧异步下载，不阻塞调用方。durationSec 为 0 表示未知。 */
     fun update(

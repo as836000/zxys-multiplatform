@@ -21,7 +21,7 @@ final class NowPlayingCenter: NSObject, IosNowPlaying {
         super.init()
     }
 
-    func attach(listener: IosNowPlayingListener?) {
+    func attachListener(listener: IosNowPlayingListener?) {
         self.listener = listener
         installCommands()
     }

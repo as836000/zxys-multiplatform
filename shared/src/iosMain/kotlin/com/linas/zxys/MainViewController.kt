@@ -65,7 +65,7 @@ fun MainViewController(factory: NativeVideoPlayerFactory?, nowPlaying: IosNowPla
         }
         NowPlaying.clear = { nowPlaying.clear() }
         NowPlaying.activateSession = { music -> nowPlaying.activateSession(music) }
-        nowPlaying.attach(object : IosNowPlayingListener {
+        nowPlaying.attachListener(object : IosNowPlayingListener {
             override fun onCommand(kind: String, value: Double): Boolean = when (kind) {
                 "play" -> NowPlaying.onPlay?.invoke() ?: false
                 "pause" -> NowPlaying.onPause?.invoke() ?: false
