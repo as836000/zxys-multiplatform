@@ -83,7 +83,7 @@ fun LibBrowseScreen(r: Route.LibBrowse) {
             server?.let { KindBadge(it.kind, if (tv) 40.dp else 30.dp); Spacer(Modifier.width(12.dp)) }
             Column(Modifier.weight(1f)) {
                 Text(r.title, color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val sub = server?.let { s -> if (s.kind.isMediaServer) s.displayName else s.displayName + (if (r.loc.isNotEmpty()) " / " + r.loc else "") }.orEmpty()
+                val sub = server?.let { s -> if (s.kind.isMediaServer || s.kind == com.linas.zxys.data.library.LibKind.Plex || s.kind.isDrive) s.displayName else s.displayName + (if (r.loc.isNotEmpty()) " / " + r.loc else "") }.orEmpty()
                 if (sub.isNotEmpty()) Text(sub, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -98,7 +98,7 @@ fun LibBrowseScreen(r: Route.LibBrowse) {
             }
             l == null || server == null -> {}
             l.entries.isEmpty() -> EmptyHint("这里没有文件夹或视频", Modifier.fillMaxSize(), "只列文件夹和常见视频格式")
-            server.kind.isMediaServer -> PosterGrid(server, r, l.entries, lastFocus, target) { lastFocus = it }
+            server.kind.isMediaServer || server.kind == com.linas.zxys.data.library.LibKind.Plex -> PosterGrid(server, r, l.entries, lastFocus, target) { lastFocus = it }
             else -> FileList(server, r, l, lastFocus, target) { lastFocus = it }
         }
     }

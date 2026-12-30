@@ -15,18 +15,27 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
- * 0.4.34「资源库」第一步：用户自己的 NAS / 媒体服务器。
- * 只做 WebDAV、SMB、FTP、Emby、Jellyfin（填地址、端口、用户名、密码即可用；可匿名）。
- * 其它（Plex、绿联云、飞牛、各家网盘、OneDrive、Dropbox）要各家授权，这版不显示入口。
+ * 0.4.34「资源库」第一步：用户自己的 NAS / 媒体服务器（WebDAV、SMB、FTP、Emby、Jellyfin）。
+ * 0.4.37：照旧 iOS「云盘」（CloudKind）补 Plex（Token）、123云盘（开放平台 Client ID/Secret）；
+ * 另按用户要求加 PikPak（账号密码登录，旧版没有）。旧 iOS 的飞牛影视 / 115 / 光鸭 / 百度在旧版里未实现（CloudClientFactory 返回 nil），不加入口。
  */
 enum class LibKind(val id: String, val label: String, val defaultPort: Int, val httpBased: Boolean) {
     WebDav("webdav", "WebDAV", 80, true),
     Smb("smb", "SMB", 445, false),
     Ftp("ftp", "FTP", 21, false),
     Emby("emby", "Emby", 8096, true),
-    Jellyfin("jellyfin", "Jellyfin", 8096, true);
+    Jellyfin("jellyfin", "Jellyfin", 8096, true),
+    Plex("plex", "Plex", 32400, true),
+    Pan123("pan123", "123云盘", 443, true),
+    PikPak("pikpak", "PikPak", 443, true);
 
     val isMediaServer: Boolean get() = this == Emby || this == Jellyfin
+
+    /** 网盘类：不填服务器地址（固定走官方接口）。 */
+    val isDrive: Boolean get() = this == Pan123 || this == PikPak
+
+    /** 播放地址要现取（有时效的直链）：列表里先放 zxlib:// 占位，起播时再换。 */
+    val lazyPlayUrl: Boolean get() = this == Pan123 || this == PikPak
 
     companion object {
         fun of(id: String): LibKind? = entries.firstOrNull { it.id == id }
@@ -48,16 +57,24 @@ data class LibServer(
     val user: String = "",
     val password: String = "",
     val anonymous: Boolean = false,
+    /** PikPak 的 refresh_token（登录换来的，只存本机；不进 toString / 日志）。 */
+    val token: String = "",
 ) {
     /** 实际端口（没填用默认：WebDAV https 443 / http 80，SMB 445，FTP 21，Emby/Jellyfin 8096）。 */
     val effectivePort: Int
-        get() = if (port in 1..65535) port else if (kind == LibKind.WebDav && https) 443 else kind.defaultPort
+        get() = when {
+            port in 1..65535 -> port
+            // 0.4.37：https 且没填端口 = 443（旧 iOS/安卓照填的地址直连；以前 Emby 这里错补成 8096，反代在 443 的服务器连不上）
+            kind.httpBased && https -> 443
+            else -> kind.defaultPort
+        }
 
     val displayName: String get() = name.ifBlank { "${kind.label} · $host" }
 
     /** 给人看的地址（不含账号密码）。 */
     val addressLabel: String
         get() {
+            if (kind.isDrive) return kind.label + " 官方接口"
             val scheme = when {
                 kind.httpBased -> if (https) "https" else "http"
                 kind == LibKind.Smb -> "smb"
@@ -69,22 +86,23 @@ data class LibServer(
 
     val useAuth: Boolean get() = !anonymous && user.isNotBlank()
 
-    override fun toString(): String = "LibServer(id=$id, kind=${kind.id}, name=$name, host=$host, port=$port, path=$path, user=$user, password=***)"
+    override fun toString(): String = "LibServer(id=$id, kind=${kind.id}, name=$name, host=$host, port=$port, path=$path, user=$user, password=***, token=***)"
 
     fun toJson(): JsonObject = buildJsonObject {
         put("id", id); put("kind", kind.id); put("name", name); put("host", host); put("port", port)
         put("https", https); put("path", path); put("user", user); put("password", password); put("anonymous", anonymous)
+        if (token.isNotEmpty()) put("token", token)
     }
 
     companion object {
         fun fromJson(o: JsonObject): LibServer? {
             val kind = LibKind.of(o.optString("kind")) ?: return null
             val host = o.optString("host").trim()
-            if (host.isEmpty()) return null
+            if (host.isEmpty() && !kind.isDrive) return null
             return LibServer(
                 id = o.optString("id").ifBlank { randomId() }, kind = kind, name = o.optString("name"), host = host,
                 port = o.optInt("port", 0), https = o.optBoolean("https", false), path = o.optString("path"),
-                user = o.optString("user"), password = o.optString("password"), anonymous = o.optBoolean("anonymous", false),
+                user = o.optString("user"), password = o.optString("password"), anonymous = o.optBoolean("anonymous", false), token = o.optString("token"),
             )
         }
 
@@ -97,7 +115,10 @@ data class LibServer(
             user: String, password: String, anonymous: Boolean,
         ): LibServer {
             val a = parseAddress(address)
-            val port = portText.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: a.port
+            // 0.4.37：地址里明写了 http:// 又没写端口 → 80（照旧版：地址原样用）；没写协议的才用默认端口（Emby 8096 等）
+            val port = portText.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: a.port.takeIf { it > 0 }
+                ?: if (a.explicitScheme && !a.https && kind.httpBased && kind != LibKind.WebDav) 80 else 0
             val path = pathText.trim().ifBlank { a.path }
             return LibServer(
                 id = id.ifBlank { randomId() }, kind = kind, name = name.trim(), host = a.host, port = port,
@@ -108,13 +129,14 @@ data class LibServer(
     }
 }
 
-data class ParsedAddress(val host: String, val port: Int, val https: Boolean, val path: String)
+data class ParsedAddress(val host: String, val port: Int, val https: Boolean, val path: String, val explicitScheme: Boolean = false)
 
 /** 「地址」栏解析：去协议、拆端口和路径；IPv6 方括号保留。 */
 fun parseAddress(raw: String): ParsedAddress {
     var s = raw.trim()
     var https = false
     val schemeCut = s.indexOf("://")
+    val explicit = schemeCut > 0
     if (schemeCut > 0) {
         https = s.substring(0, schemeCut).equals("https", true) || s.substring(0, schemeCut).equals("davs", true)
         s = s.substring(schemeCut + 3)
@@ -137,7 +159,7 @@ fun parseAddress(raw: String): ParsedAddress {
         host = authority.substringBefore(':')
         port = authority.substringAfter(':').toIntOrNull() ?: 0
     }
-    return ParsedAddress(host.trim(), if (port in 1..65535) port else 0, https, path)
+    return ParsedAddress(host.trim(), if (port in 1..65535) port else 0, https, path, explicit)
 }
 
 /** 目录里的一项。[loc]：WebDAV/SMB/FTP 是相对起始目录的路径（/ 分隔），Emby/Jellyfin 是条目 Id。 */

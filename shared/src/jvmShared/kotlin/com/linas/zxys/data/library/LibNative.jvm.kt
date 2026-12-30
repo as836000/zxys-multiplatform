@@ -383,3 +383,6 @@ internal object FtpAccess {
         return f.retr(absPath(s, loc), offset)
     }
 }
+
+/** 安卓：系统 http.agent（Dalvik/2.1.0 …，旧 fix16 HttpURLConnection 默认 UA）；桌面 JVM 没有该属性 → ZXYS/1.0。 */
+actual fun libClientUa(): String = System.getProperty("http.agent")?.filter { it.code in 0x20..0x7E }?.takeIf { it.isNotBlank() } ?: "ZXYS/1.0"

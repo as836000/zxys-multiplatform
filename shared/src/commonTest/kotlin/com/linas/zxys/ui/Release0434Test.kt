@@ -28,8 +28,8 @@ class Release0434Test {
         assertTrue(LibKind.WebDav in kinds && LibKind.Emby in kinds && LibKind.Jellyfin in kinds)
         assertEquals(LibNative.supportsSmb, LibKind.Smb in kinds)
         assertEquals(LibNative.supportsFtp, LibKind.Ftp in kinds)
-        // 第一步只有这 5 种（Plex、网盘等不做假入口）
-        assertEquals(setOf("webdav", "smb", "ftp", "emby", "jellyfin"), LibKind.entries.map { it.id }.toSet())
+        // 0.4.37 起另有 Plex / 123云盘 / PikPak（见 Release0437Test）；旧版没实现的飞牛 / 115 / 光鸭 / 百度不做假入口
+        assertFalse(LibKind.entries.any { it.id in setOf("feiniu", "pan115", "guangya", "baidu") })
     }
 
     @Test

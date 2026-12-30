@@ -290,13 +290,20 @@ class PlayerController(
                             if (MediaUrls.isPlayableMediaUrl(url)) { resolvedIdx += idx; replaceSlot(idx, Episode(ep.name, url)) }
                         }
                     }
-                } else if (!src.isEngineKind && !src.isLibraryKind && url.startsWith("http") && !MediaUrls.isPlayableMediaUrl(url)) {
-                    // 12.46：CMS 解析页/平台线先过解析队列抓直链（抓不到原样交给播放器，失败走兜底链）
-                    url = ParseResolver.resolvePage(stores, currentLineName, url)
+                } else if (src.isLibraryKind && com.linas.zxys.ui.library.LazyPlay.isLazy(url)) {
+                    // 0.4.37：网盘（123 / PikPak）与音乐（洛雪 / MusicFree）的有时效直链：起播这一刻现取，不写回列表（过期了下次再取）
+                    val (u, h) = com.linas.zxys.ui.library.LazyPlay.resolve(app, url)
+                    url = u
+                    headers = h
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                if (src.isLibraryKind && com.linas.zxys.ui.library.LazyPlay.isLazy(url)) {
+                    if (gen != generation) return@launch
+                    showHint("取播放地址失败：" + (e.message ?: "未知错误").take(80), 8000)
+                    return@launch
+                }
             }
             if (gen != generation) return@launch
             // 直取/解析全空只剩平台 HTML 页面：别喂引擎（Exo 报错翻 libVLC 是闪退链），直接进兜底换线/换源

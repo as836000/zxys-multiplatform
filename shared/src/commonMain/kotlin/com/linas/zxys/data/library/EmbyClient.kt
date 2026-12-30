@@ -17,41 +17,61 @@ import kotlinx.serialization.json.put
 /**
  * Emby / Jellyfin 官方 REST（两家同源）：
  * 登录 POST /Users/AuthenticateByName → AccessToken + User.Id；
- * 媒体库 GET /Users/{uid}/Views；目录 GET /Users/{uid}/Items?ParentId=…；最新 GET /Users/{uid}/Items/Latest；
- * 海报 /Items/{id}/Images/Primary；播放 /Videos/{id}/stream.{容器}?static=true（直出原文件，不转码）。
+ * 媒体库 GET /Users/{uid}/Views；目录 GET /Users/{uid}/Items?ParentId=…（分页 200）；
+ * 海报 /Items/{id}/Images/Primary；播放 /Videos/{id}/stream.{容器}?Static=true&api_key=…（直出原文件，不转码）。
  *
- * 认证：Jellyfin 用 `Authorization: MediaBrowser …, Token="…"`（10.11 起旧的 X-Emby-* / api_key 可被服务器关掉，12.0 默认关），
- * 地址里用 ApiKey=（另带 api_key= 兼容老版本）；Emby 用 `X-Emby-Authorization` + `X-Emby-Token`，地址里 api_key=。
- * 请求头只放 ASCII（OkHttp 拒收非 ASCII 头值），设备名不放中文。
+ * 0.4.37 照旧版（iOS MediaServerClient.swift / 安卓 fix16 CloudClients.kt MediaServerClient，用户说旧版能连上）对齐：
+ * - Emby 认证头写 `X-Emby-Authorization: Emby Client="ZXYS", Device="<设备>", DeviceId="…", Version="1.0"`（以前写成 MediaBrowser 前缀）+ `X-Emby-Token`；
+ *   Jellyfin 写 `Authorization: MediaBrowser …`；
+ * - 不再带浏览器 UA（以前全局 UA 是 Chrome/Safari 浏览器串，旧版是系统默认 Dalvik / CFNetwork）：不少公开 Emby 反代按 UA 拦浏览器；
+ * - 播放地址只带 Static=true + 令牌（去掉 MediaSourceId / DeviceId，和旧版一样让服务器挑默认版本）；
+ * - https 没写端口 = 443（见 LibServer.effectivePort）；
+ * - 登录 / 请求 20 秒超时，失败给明确中文原因（门面 Library.list 另有整体超时，不会无限转圈）。
  */
 object EmbyClient {
     const val CLIENT = "ZXYS"
+    const val CLIENT_VERSION = "1.0"
 
     data class Session(val token: String, val userId: String)
 
     private val sessions = HashMap<String, Session>()
 
-    fun authValue(deviceId: String, version: String, token: String = ""): String {
-        val dev = com.linas.zxys.platform.platformName().filter { it.code in 0x20..0x7E && it != '"' }.ifBlank { "Device" }
+    /** 旧版设备名：安卓 "Android"、iOS "iPhone"；桌面按系统。只放 ASCII。 */
+    fun deviceName(): String {
+        val p = com.linas.zxys.platform.platformName().lowercase()
+        return when {
+            p.startsWith("android") -> "Android"
+            p.startsWith("ios") -> "iPhone"
+            p.contains("mac") -> "Mac"
+            p.contains("windows") -> "Windows"
+            else -> "Desktop"
+        }
+    }
+
+    fun authValue(kind: LibKind, deviceId: String, token: String = ""): String {
         val did = deviceId.filter { it.code in 0x20..0x7E && it != '"' }
-        val ver = version.filter { it.code in 0x20..0x7E && it != '"' }
-        return "MediaBrowser Client=\"$CLIENT\", Device=\"$dev\", DeviceId=\"$did\", Version=\"$ver\"" +
+        val scheme = if (kind == LibKind.Jellyfin) "MediaBrowser" else "Emby"
+        return "$scheme Client=\"$CLIENT\", Device=\"${deviceName()}\", DeviceId=\"$did\", Version=\"$CLIENT_VERSION\"" +
             (if (token.isNotEmpty()) ", Token=\"$token\"" else "")
     }
 
-    fun headers(kind: LibKind, deviceId: String, version: String, token: String = ""): Map<String, String> {
-        val auth = authValue(deviceId, version, token)
-        return if (kind == LibKind.Jellyfin) mapOf("Authorization" to auth, "Accept" to "application/json")
-        else buildMap {
-            put("X-Emby-Authorization", auth)
-            if (token.isNotEmpty()) put("X-Emby-Token", token)
+    fun headers(kind: LibKind, deviceId: String, token: String = ""): Map<String, String> {
+        val auth = authValue(kind, deviceId, token)
+        return buildMap {
+            if (kind == LibKind.Jellyfin) put("Authorization", auth)
+            else {
+                put("X-Emby-Authorization", auth)
+                if (token.isNotEmpty()) put("X-Emby-Token", token)
+            }
             put("Accept", "application/json")
+            // 不带浏览器 UA：空串 = 用系统默认（安卓 Dalvik 串见 LibHttp.clientUa）
+            put("User-Agent", LibHttp.clientUa())
         }
     }
 
     /** 地址里的令牌参数（给播放器 / 海报，它们带不了每家不同的头）。 */
     fun tokenQuery(kind: LibKind, token: String): String =
-        if (token.isEmpty()) "" else if (kind == LibKind.Jellyfin) "ApiKey=$token&api_key=$token" else "api_key=$token"
+        if (token.isEmpty()) "" else if (kind == LibKind.Jellyfin) "ApiKey=$token" else "api_key=$token"
 
     fun loginBody(user: String, password: String): String = buildJsonObject {
         put("Username", user); put("Pw", password)
@@ -129,10 +149,9 @@ object EmbyClient {
         }
     }
 
-    fun streamUrl(s: LibServer, itemId: String, container: String, token: String, deviceId: String): String {
+    fun streamUrl(s: LibServer, itemId: String, container: String, token: String): String {
         val q = buildList {
-            add("static=true"); add("MediaSourceId=" + LibUrl.encodeSegment(itemId))
-            if (deviceId.isNotBlank()) add("DeviceId=" + LibUrl.encodeSegment(deviceId))
+            add("Static=true")
             tokenQuery(s.kind, token).takeIf { it.isNotEmpty() }?.let { add(it) }
         }.joinToString("&")
         return LibUrl.mediaBase(s) + "/Videos/" + LibUrl.encodeSegment(itemId) + "/stream." + containerExt(container) + "?" + q
@@ -143,53 +162,82 @@ object EmbyClient {
     fun cached(s: LibServer): Session? = sessions[s.id]
     fun forget(id: String) { sessions.remove(id) }
 
-    suspend fun login(s: LibServer, deviceId: String, version: String): Session {
+    suspend fun login(s: LibServer, deviceId: String): Session {
         if (s.user.isBlank()) throw LibException("${s.kind.label} 需要用户名（密码可空）")
-        val r = Http.rawRequest(
-            "POST", LibUrl.mediaBase(s) + "/Users/AuthenticateByName", loginBody(s.user, s.password),
-            headers = headers(s.kind, deviceId, version),
-        )
+        val r = try {
+            Http.rawRequest(
+                "POST", LibUrl.mediaBase(s) + "/Users/AuthenticateByName", loginBody(s.user, s.password),
+                headers = headers(s.kind, deviceId), timeoutMs = TIMEOUT_MS,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (LibHttp.isTimeout(e)) throw LibException("连接超时：${LibUrl.mediaBase(s)} 没有回应（检查地址、端口、https）") else throw e
+        }
         when (r.code) {
             in 200..299 -> {}
-            401, 403 -> throw LibException("用户名或密码不对（HTTP ${r.code}）")
-            404 -> throw LibException("找不到 ${s.kind.label} 接口（HTTP 404），检查地址、端口")
-            else -> throw LibException("登录失败：HTTP ${r.code}")
+            401, 403 -> throw LibException("账号或密码不对（HTTP ${r.code}）")
+            404 -> throw LibException("找不到 ${s.kind.label} 登录接口（HTTP 404）：检查地址、端口；反代带子路径的填到「子路径」")
+            else -> throw LibException("登录失败：服务器回了 HTTP ${r.code}")
         }
-        val sess = parseLogin(decodeText(r.bytes)) ?: throw LibException("登录回包看不懂，确认这是 ${s.kind.label} 服务器")
+        val sess = parseLogin(decodeText(r.bytes)) ?: throw LibException("服务器返回的数据无法解析：确认这是 ${s.kind.label} 服务器地址")
         sessions[s.id] = sess
         return sess
     }
 
-    private suspend fun session(s: LibServer, deviceId: String, version: String): Session = cached(s) ?: login(s, deviceId, version)
+    private const val TIMEOUT_MS = 20_000L
+
+    private suspend fun session(s: LibServer, deviceId: String): Session = cached(s) ?: login(s, deviceId)
+
+    private suspend fun get(s: LibServer, deviceId: String, url: String, token: String) = try {
+        Http.rawRequest("GET", url, headers = headers(s.kind, deviceId, token), timeoutMs = TIMEOUT_MS)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        if (LibHttp.isTimeout(e)) throw LibException("连接超时：服务器没有回应") else throw e
+    }
 
     /** 带令牌 GET；401 时重新登录再试一次。 */
-    private suspend fun getJson(s: LibServer, deviceId: String, version: String, pathAndQuery: (Session) -> String): Pair<String, Session> {
-        var sess = session(s, deviceId, version)
-        var r = Http.rawRequest("GET", LibUrl.mediaBase(s) + pathAndQuery(sess), headers = headers(s.kind, deviceId, version, sess.token))
+    private suspend fun getJson(s: LibServer, deviceId: String, pathAndQuery: (Session) -> String): Pair<String, Session> {
+        var sess = session(s, deviceId)
+        var r = get(s, deviceId, LibUrl.mediaBase(s) + pathAndQuery(sess), sess.token)
         if (r.code == 401) {
             sessions.remove(s.id)
-            sess = login(s, deviceId, version)
-            r = Http.rawRequest("GET", LibUrl.mediaBase(s) + pathAndQuery(sess), headers = headers(s.kind, deviceId, version, sess.token))
+            sess = login(s, deviceId)
+            r = get(s, deviceId, LibUrl.mediaBase(s) + pathAndQuery(sess), sess.token)
         }
-        if (r.code !in 200..299) throw LibException("${s.kind.label} 返回 HTTP ${r.code}")
+        when (r.code) {
+            in 200..299 -> {}
+            401, 403 -> throw LibException("登录过期或没有权限（HTTP ${r.code}），编辑资源重新保存一次")
+            404 -> throw LibException("找不到这个位置（HTTP 404）")
+            else -> throw LibException("${s.kind.label} 返回 HTTP ${r.code}")
+        }
         return decodeText(r.bytes) to sess
     }
 
     private const val FIELDS = "Fields=PrimaryImageAspectRatio,ProductionYear,Container,MediaType&EnableImageTypes=Primary&ImageTypeLimit=1"
 
-    /** [parentId] 空 = 媒体库列表（Views）。 */
-    suspend fun list(s: LibServer, parentId: String, deviceId: String, version: String): List<LibEntry> {
-        val (text, sess) = getJson(s, deviceId, version) { se ->
-            if (parentId.isEmpty()) "/Users/${se.userId}/Views"
-            else "/Users/${se.userId}/Items?ParentId=${LibUrl.encodeSegment(parentId)}&SortBy=SortName&SortOrder=Ascending&$FIELDS"
+    /** [parentId] 空 = 媒体库列表（Views）。目录分页拉（200 一页，最多 50 页，同旧版）。 */
+    suspend fun list(s: LibServer, parentId: String, deviceId: String): List<LibEntry> {
+        if (parentId.isEmpty()) {
+            val (text, sess) = getJson(s, deviceId) { se -> "/Users/${se.userId}/Views" }
+            return parseItems(text, s, sess.token)
         }
-        return parseItems(text, s, sess.token)
+        val out = ArrayList<LibEntry>()
+        var start = 0
+        var pages = 0
+        while (pages < 50) {
+            pages++
+            val (text, sess) = getJson(s, deviceId) { se ->
+                "/Users/${se.userId}/Items?ParentId=${LibUrl.encodeSegment(parentId)}&SortBy=SortName&SortOrder=Ascending&StartIndex=$start&Limit=200&$FIELDS"
+            }
+            val raw = rawCount(text)
+            out += parseItems(text, s, sess.token)
+            if (raw < 200) break
+            start += raw
+        }
+        return out.distinctBy { it.loc }
     }
 
-    suspend fun latest(s: LibServer, deviceId: String, version: String, limit: Int = 16): List<LibEntry> {
-        val (text, sess) = getJson(s, deviceId, version) { se ->
-            "/Users/${se.userId}/Items/Latest?Limit=$limit&$FIELDS"
-        }
-        return parseItems(text, s, sess.token)
+    private fun rawCount(text: String): Int = when (val root = parseJsonOrNull(text)) {
+        is JsonArray -> root.size
+        is JsonObject -> root.optJSONArray("Items")?.size ?: 0
+        else -> 0
     }
 }

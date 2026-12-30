@@ -67,17 +67,28 @@ object Library {
     /** 一页目录：条目（文件夹在前、视频在后）+ 这个目录的海报（poster.jpg / folder.jpg…，没有为空）。 */
     data class Listing(val entries: List<LibEntry>, val folderPoster: String = "")
 
+    /** 一次列目录的总时限：超过就报超时（0.4.37：不再无限转圈）。 */
+    const val LIST_TIMEOUT_MS = 60_000L
+
     suspend fun list(store: LibraryStore, s: LibServer, loc: String): Listing = withContext(ioDispatcher) {
         try {
-            when (s.kind) {
-                LibKind.WebDav -> filesListing(s, WebDavClient.list(s, loc))
-                LibKind.Emby, LibKind.Jellyfin -> Listing(EmbyClient.list(s, loc, store.deviceId(), version))
-                LibKind.Smb, LibKind.Ftp -> {
-                    if (!supported(s.kind)) throw LibException("这台设备暂不支持 ${s.kind.label}")
-                    filesListing(s, LibNative.list(s, loc))
+            kotlinx.coroutines.withTimeout(LIST_TIMEOUT_MS) {
+                when (s.kind) {
+                    LibKind.WebDav -> filesListing(s, WebDavClient.list(s, loc))
+                    LibKind.Emby, LibKind.Jellyfin -> Listing(EmbyClient.list(s, loc, store.deviceId()))
+                    LibKind.Plex -> Listing(PlexClient.list(s, loc))
+                    LibKind.Pan123 -> Listing(Pan123Client.list(s, loc))
+                    LibKind.PikPak -> Listing(PikPakClient.list(store, s, loc))
+                    LibKind.Smb, LibKind.Ftp -> {
+                        if (!supported(s.kind)) throw LibException("这台设备暂不支持 ${s.kind.label}")
+                        filesListing(s, LibNative.list(s, loc))
+                    }
                 }
             }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw LibException("连接超时（${LIST_TIMEOUT_MS / 1000} 秒没有结果）：检查地址、端口、网络")
         } catch (e: CancellationException) {
+            if (LibHttp.isTimeout(e)) throw LibException("连接超时：检查地址、端口、网络")
             throw e
         } catch (e: LibException) {
             throw e
@@ -86,18 +97,18 @@ object Library {
         }
     }
 
-    /** 媒体库海报墙：Emby/Jellyfin 最近添加（服务器自带海报）。单台失败不影响别的。 */
-    suspend fun latest(store: LibraryStore, servers: List<LibServer>): List<Pair<LibServer, LibEntry>> = withContext(ioDispatcher) {
-        val out = ArrayList<Pair<LibServer, LibEntry>>()
-        for (s in servers.filter { it.kind.isMediaServer }) {
-            try {
-                EmbyClient.latest(s, store.deviceId(), version).forEach { out.add(s to it) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
-        }
-        out
+    /** 测试连接（添加 / 编辑「保存」前先连一下，连通了才保存——旧版「测试连接」同款）。成功返回 null，失败返回原因。 */
+    suspend fun test(store: LibraryStore, s: LibServer): String? = try {
+        forget(s.id)
+        list(store, s, "")
+        null
+    } catch (e: LibException) {
+        e.message ?: "连接失败"
+    }
+
+    /** 删掉 / 改了资源后清内存里的登录态。 */
+    fun forget(id: String) {
+        EmbyClient.forget(id); Pan123Client.forget(id); PikPakClient.forget(id)
     }
 
     private fun filesListing(s: LibServer, raw: List<LibEntry>): Listing = Listing(withPosters(s, raw), folderPosterUrl(s, raw))
@@ -125,16 +136,43 @@ object Library {
     /** 图片 / 播放要带的请求头（WebDAV Basic；其它地址自带令牌或走本地代理）。 */
     fun requestHeaders(s: LibServer): Map<String, String> = if (s.kind == LibKind.WebDav) LibAuth.webDavHeaders(s) else emptyMap()
 
-    /** 一个视频 → 播放器地址。 */
+    /** 一个视频 → 播放器地址（网盘类先给 zxlib:// 占位，起播时 [resolveLazy] 现取直链）。 */
     fun playUrl(store: LibraryStore, s: LibServer, e: LibEntry): String? = when (s.kind) {
         LibKind.WebDav -> LibUrl.webDav(s, e.loc, dir = false)
         LibKind.Smb, LibKind.Ftp -> LibNative.streamUrl(s, e.loc)
-        LibKind.Emby, LibKind.Jellyfin -> EmbyClient.cached(s)?.let { EmbyClient.streamUrl(s, e.loc, e.container, it.token, store.deviceId()) }
+        LibKind.Emby, LibKind.Jellyfin -> EmbyClient.cached(s)?.let { EmbyClient.streamUrl(s, e.loc, e.container, it.token) }
+        LibKind.Plex -> PlexClient.streamUrl(s, e.loc)
+        LibKind.Pan123, LibKind.PikPak -> lazyUrl(s.id, e.loc)
     }
 
     /** 当前目录的视频 → 播放列表（下一集照常走）。 */
     fun episodes(store: LibraryStore, s: LibServer, entries: List<LibEntry>): List<Pair<LibEntry, Episode>> =
         entries.filter { it.isVideo }.mapNotNull { e -> playUrl(store, s, e)?.let { e to Episode(LibFiles.baseName(e.name).ifBlank { e.name }, it) } }
+
+    const val LAZY_SCHEME = "zxlib://"
+
+    fun lazyUrl(serverId: String, loc: String): String = LAZY_SCHEME + LibUrl.encodeSegment(serverId) + "/" + LibUrl.encodeSegment(loc)
+
+    fun isLazy(url: String): Boolean = url.startsWith(LAZY_SCHEME)
+
+    /** zxlib://服务器/文件 → (直链, 请求头)。只在播放器起播时调（PlayerController，资源库虚拟源）。 */
+    suspend fun resolveLazy(store: LibraryStore, url: String): Pair<String, Map<String, String>> = withContext(ioDispatcher) {
+        val rest = url.removePrefix(LAZY_SCHEME)
+        val sid = LibUrl.decode(rest.substringBefore('/'))
+        val loc = LibUrl.decode(rest.substringAfter('/', ""))
+        val s = store.get(sid) ?: throw LibException("这个资源已被删除")
+        try {
+            kotlinx.coroutines.withTimeout(45_000) {
+                when (s.kind) {
+                    LibKind.Pan123 -> Pan123Client.playUrl(s, loc) to emptyMap()
+                    LibKind.PikPak -> PikPakClient.playUrl(store, s, loc) to emptyMap()
+                    else -> throw LibException("不支持的资源类型")
+                }
+            }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw LibException("取播放地址超时")
+        }
+    }
 
     fun friendly(e: Throwable): String {
         val m = (e.message ?: "").replace(Regex("""://[^/\s@]*@"""), "://")

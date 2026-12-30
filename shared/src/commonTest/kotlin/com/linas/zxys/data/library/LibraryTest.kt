@@ -28,7 +28,7 @@ class LibraryTest {
     @Test
     fun badJsonIgnored() {
         val st = newStores()
-        st.writeRaw("library_servers.json", """{"servers":[{"kind":"plex","host":"x"},{"kind":"ftp","host":""},{"kind":"ftp","host":"h","id":"f"}]}""")
+        st.writeRaw("library_servers.json", """{"servers":[{"kind":"feiniu","host":"x"},{"kind":"ftp","host":""},{"kind":"ftp","host":"h","id":"f"}]}""")
         val list = LibraryStore(st).load()
         assertEquals(listOf("f"), list.map { it.id })
     }
@@ -53,9 +53,9 @@ class LibraryTest {
     @Test
     fun addressParsing() {
         assertEquals(ParsedAddress("192.168.1.5", 0, false, ""), parseAddress("192.168.1.5"))
-        assertEquals(ParsedAddress("nas.local", 5006, true, "dav/movies"), parseAddress("https://nas.local:5006/dav/movies/"))
-        assertEquals(ParsedAddress("emby", 8920, false, ""), parseAddress(" http://emby:8920 "))
-        assertEquals(ParsedAddress("nas", 0, false, "share"), parseAddress("smb://user:pw@nas/share"))
+        assertEquals(ParsedAddress("nas.local", 5006, true, "dav/movies", true), parseAddress("https://nas.local:5006/dav/movies/"))
+        assertEquals(ParsedAddress("emby", 8920, false, "", true), parseAddress(" http://emby:8920 "))
+        assertEquals(ParsedAddress("nas", 0, false, "share", true), parseAddress("smb://user:pw@nas/share"))
         assertEquals(ParsedAddress("[fe80::1]", 445, false, ""), parseAddress("[fe80::1]:445"))
     }
 
@@ -78,6 +78,9 @@ class LibraryTest {
         assertEquals(21, LibServer("1", LibKind.Ftp, "", "h").effectivePort)
         assertEquals(8096, LibServer("1", LibKind.Jellyfin, "", "h").effectivePort)
         assertEquals(9000, LibServer("1", LibKind.Emby, "", "h", port = 9000).effectivePort)
+        // 0.4.37：https 没写端口 = 443（以前 Emby/Jellyfin 错补 8096，反代在 443 的连不上）
+        assertEquals(443, LibServer("1", LibKind.Emby, "", "h", https = true).effectivePort)
+        assertEquals(32400, LibServer("1", LibKind.Plex, "", "h").effectivePort)
     }
 
     // ---------------- URL / 认证 ----------------
@@ -119,15 +122,19 @@ class LibraryTest {
 
     @Test
     fun embyAuthHeadersPerServer() {
-        val a = EmbyClient.authValue("dev-1", "0.4.34", "tok")
-        assertTrue(a.startsWith("MediaBrowser Client=\"ZXYS\""))
-        assertTrue(a.contains("DeviceId=\"dev-1\"") && a.contains("Version=\"0.4.34\"") && a.endsWith("Token=\"tok\""))
+        // 0.4.37 照旧版：Emby 用 "Emby …" 前缀、Version="1.0"；Jellyfin 用 MediaBrowser
+        val a = EmbyClient.authValue(LibKind.Emby, "dev-1", "tok")
+        assertTrue(a.startsWith("Emby Client=\"ZXYS\""))
+        assertTrue(a.contains("DeviceId=\"dev-1\"") && a.contains("Version=\"1.0\"") && a.endsWith("Token=\"tok\""))
         assertTrue(a.all { it.code in 0x20..0x7E }) // 只放 ASCII（OkHttp 拒收非 ASCII 头）
-        val jf = EmbyClient.headers(LibKind.Jellyfin, "d", "v", "t")
-        assertTrue(jf.containsKey("Authorization") && !jf.containsKey("X-Emby-Token"))
-        val em = EmbyClient.headers(LibKind.Emby, "d", "v", "t")
-        assertEquals("t", em["X-Emby-Token"]); assertTrue(em.containsKey("X-Emby-Authorization"))
-        assertFalse(EmbyClient.headers(LibKind.Emby, "d", "v").containsKey("X-Emby-Token"))
+        assertTrue(EmbyClient.authValue(LibKind.Jellyfin, "d").startsWith("MediaBrowser Client=\"ZXYS\""))
+        val jf = EmbyClient.headers(LibKind.Jellyfin, "d", "t")
+        assertTrue(jf.containsKey("Authorization") && !jf.containsKey("X-Emby-Token") && !jf.containsKey("X-Emby-Authorization"))
+        val em = EmbyClient.headers(LibKind.Emby, "d", "t")
+        assertEquals("t", em["X-Emby-Token"]); assertTrue(em["X-Emby-Authorization"]!!.startsWith("Emby "))
+        assertFalse(EmbyClient.headers(LibKind.Emby, "d").containsKey("X-Emby-Token"))
+        // 不带浏览器 UA（旧版是系统默认 UA；不少公开 Emby 反代拦浏览器）
+        assertFalse(em["User-Agent"].orEmpty().contains("Mozilla"))
     }
 
     @Test
@@ -162,15 +169,9 @@ class LibraryTest {
     @Test
     fun streamUrls() {
         val em = LibServer("1", LibKind.Emby, "", "emby", 8096)
-        assertEquals(
-            "http://emby:8096/Videos/x1/stream.mkv?static=true&MediaSourceId=x1&DeviceId=d1&api_key=tok",
-            EmbyClient.streamUrl(em, "x1", "mkv", "tok", "d1"),
-        )
+        assertEquals("http://emby:8096/Videos/x1/stream.mkv?Static=true&api_key=tok", EmbyClient.streamUrl(em, "x1", "mkv", "tok"))
         val jf = LibServer("1", LibKind.Jellyfin, "", "jf", 443, https = true, path = "jellyfin")
-        assertEquals(
-            "https://jf/jellyfin/Videos/x1/stream.mp4?static=true&MediaSourceId=x1&ApiKey=tok&api_key=tok",
-            EmbyClient.streamUrl(jf, "x1", "mov,mp4,m4a,3gp,3g2,mj2", "tok", ""),
-        )
+        assertEquals("https://jf/jellyfin/Videos/x1/stream.mp4?Static=true&ApiKey=tok", EmbyClient.streamUrl(jf, "x1", "mov,mp4,m4a,3gp,3g2,mj2", "tok"))
         assertEquals("mkv", EmbyClient.containerExt(""))
         assertEquals("ts", EmbyClient.containerExt("mpegts"))
         assertEquals("avi", EmbyClient.containerExt("avi"))

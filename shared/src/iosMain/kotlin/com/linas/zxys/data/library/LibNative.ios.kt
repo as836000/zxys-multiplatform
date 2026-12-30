@@ -9,3 +9,6 @@ actual object LibNative {
     actual fun list(s: LibServer, loc: String): List<LibEntry> = throw LibException("iOS 版暂不支持 ${s.kind.label}")
     actual fun streamUrl(s: LibServer, loc: String): String? = null
 }
+
+/** iOS：空 = 不设 UA，NSURLSession 用系统默认（旧 iOS URLSession.shared 同款，CFNetwork/Darwin）。 */
+actual fun libClientUa(): String = ""

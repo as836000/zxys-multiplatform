@@ -89,6 +89,12 @@ class Stores(
 
     fun exists(name: String): Boolean = fs.exists(dir / name)
 
+    /** 删一个文件（0.4.37 音乐脚本用）。 */
+    fun deleteRaw(name: String): Unit = LOCK.withLock {
+        textCache.remove(cacheKey(name))
+        try { fs.delete(dir / name) } catch (_: Exception) { }
+    }
+
     fun readArray(name: String): JsonArray = LOCK.withLock {
         val text = try { readStoredText(name) } catch (_: Exception) { null } ?: return@withLock JsonArray(emptyList())
         (parseJsonOrNull(text) as? JsonArray) ?: run {

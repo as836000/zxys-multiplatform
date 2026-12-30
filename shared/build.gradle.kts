@@ -150,6 +150,8 @@ kotlin {
             implementation(libs.ktor.network)
             // 4期：ADB 的 RSA（iOS 上生成密钥 / 签名；JVM 走 java.math 更快）
             implementation(libs.bignum)
+            // 0.4.37：洛雪音乐 / MusicFree 插件的 JS 运行时（QuickJS）
+            implementation(libs.quickjs.kt)
             api(libs.okio)
             api(libs.multiplatform.settings)
             implementation(libs.kotlinx.datetime)

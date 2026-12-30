@@ -11,8 +11,8 @@ packages:
     version: 1.1.0-n9.0.2
 settings:
   base:
-    MARKETING_VERSION: "0.4.36"
-    CURRENT_PROJECT_VERSION: "49"
+    MARKETING_VERSION: "0.4.37"
+    CURRENT_PROJECT_VERSION: "50"
 targets:
   iosApp:
     type: application

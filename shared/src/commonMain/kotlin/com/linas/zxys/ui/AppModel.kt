@@ -60,6 +60,8 @@ sealed interface Route {
     data object Toolbox : Route
     /** 0.4.34 资源库目录：[loc] WebDAV/SMB/FTP 是相对路径，Emby/Jellyfin 是条目 Id（空 = 根 / 媒体库列表）。 */
     data class LibBrowse(val serverId: String, val loc: String, val title: String) : Route
+    /** 0.4.37 资源库「音乐」：kind = lx（洛雪音乐）/ mf（MusicFree）。 */
+    data class Music(val kind: String) : Route
 }
 
 /**
