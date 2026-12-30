@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okio.ByteString.Companion.encodeUtf8
 
 enum class MusicKind(val id: String, val label: String, val unit: String) {
     LX("lx", "洛雪音乐", "音源"),
@@ -130,7 +131,7 @@ data class MfPlugin(
     }
 }
 
-/** 本机存储：music_lx_sources.json + music_lx_<id>.js；music_mf_plugins.json + music_mf_<id>.js（不在多端同步 / 导出范围）。 */
+/** 本机存储：music_lx_sources.json + music_lx_<id>.js；music_mf_plugins.json + music_mf_<id>.js。多端同步带脚本原文（见 MultiSync）。 */
 class MusicStore(private val stores: Stores) {
     fun lxAll(): List<LxSource> = stores.readArray("music_lx_sources.json").mapJson { LxSource.fromJson(it) }.filterNotNull()
     fun lxSave(list: List<LxSource>) { stores.writeArray("music_lx_sources.json", JsonArray(list.map { it.toJson() })) }
@@ -182,7 +183,56 @@ class MusicStore(private val stores: Stores) {
     }
 
     fun enabledCount(k: MusicKind): Int = if (k == MusicKind.LX) lxEnabled().size else mfEnabled().size
+
+    // ---------- 多端同步读写口（MultiSync 用） ----------
+
+    /** 同步导出：meta + 脚本原文。脚本文件丢了 / 空的跳过，不把坏条目发过去。 */
+    fun lxExport(): List<Pair<LxSource, String>> =
+        lxAll().mapNotNull { s -> lxScript(s.id)?.takeIf { it.isNotBlank() }?.let { s to it } }
+
+    /** 同步导出：meta + 脚本原文。userVariables 由 MultiSync 组包时剔除，不进同步包。 */
+    fun mfExport(): List<Pair<MfPlugin, String>> =
+        mfAll().mapNotNull { p -> mfScript(p.id)?.takeIf { it.isNotBlank() }?.let { p to it } }
+
+    /**
+     * 同步导入一条洛雪源。LX id 是随机的、同一脚本在两台设备 id 不同，按脚本内容哈希去重：
+     * 已有同内容只同步启用状态（重新启用时重置未初始化，与管理页开关同规矩），不堆重复源；
+     * 新增的换本机新 id（不信发送端 id，防撞 id 覆盖已有脚本文件），initState 重置
+     * uninitialized 让这台自己初始化。返回 true = 新增。
+     */
+    fun lxImportSync(meta: LxSource, script: String): Boolean = stores.transaction {
+        val hash = scriptHash(script)
+        val cur = lxAll()
+        val hit = cur.firstOrNull { s -> lxScript(s.id)?.let { scriptHash(it) } == hash }
+        if (hit != null) {
+            if (hit.enabled != meta.enabled) {
+                lxSave(cur.map {
+                    if (it.id == hit.id) it.copy(enabled = meta.enabled, initState = if (meta.enabled) "uninitialized" else it.initState)
+                    else it
+                })
+            }
+            false
+        } else {
+            val src = meta.copy(id = randomId(), initState = "uninitialized", initError = "")
+            stores.writeRaw("music_lx_${src.id}.js", script)
+            lxSave(cur + src)
+            true
+        }
+    }
+
+    /**
+     * 同步导入一个 MusicFree 插件。MF id 由 platform 确定、同插件天然同 id，直接覆盖；
+     * userVariables 不随同步过来（可能含 cookie/令牌），落盘一律清空。返回 true = 新增。
+     */
+    fun mfImportSync(meta: MfPlugin, script: String): Boolean = stores.transaction {
+        val isNew = mfGet(meta.id) == null
+        mfPut(meta.copy(userVariables = emptyMap()), script)
+        isNew
+    }
 }
+
+/** 脚本内容哈希（okio sha256，四端一致），同步去重用。 */
+private fun scriptHash(script: String): String = script.encodeUtf8().sha256().hex()
 
 /** 搜索结果里的一首（洛雪 / MF 共用）。[raw] 是交还给脚本取地址用的 JSON 文本。 */
 data class MusicTrack(

@@ -199,7 +199,7 @@ class LanSyncServer(
                 }
                 persistent && method == "POST" && path == "/sync-push" -> {
                     if (contentLength < 0 || contentLength > MAX_BODY) {
-                        sendJson(out, 413, """{"ok":false,"msg":"同步包太大（上限 2MB）"}""")
+                        sendJson(out, 413, """{"ok":false,"msg":"同步包太大（上限 16MB）"}""")
                     } else {
                         val body = String(readBytes(input, contentLength.toInt()), StandardCharsets.UTF_8)
                         // 串行处理；首次确认要等电视上点允许，连接先挂着（手机等 65 秒）。
@@ -224,7 +224,7 @@ class LanSyncServer(
                     when {
                         consumed || expired() -> sendJson(out, 403, """{"ok":false,"msg":"令牌已用过或已过期，接收端重新点「接收同步」"}""")
                         contentLength < 0 || contentLength > MAX_BODY ->
-                            sendJson(out, 413, """{"ok":false,"msg":"同步包太大（上限 2MB）"}""")
+                            sendJson(out, 413, """{"ok":false,"msg":"同步包太大（上限 16MB）"}""")
                         else -> {
                             val body = String(readBytes(input, contentLength.toInt()), StandardCharsets.UTF_8)
                             // 串行处理：两台手机同时推也不会同时写 Stores。
@@ -273,7 +273,8 @@ class LanSyncServer(
     private val applyLock = Any()
 
     companion object {
-        private const val MAX_BODY = 2L * 1024 * 1024
+        // body 上限 16MB：带音乐音源脚本的同步包 2MB 装不下（与 MultiSync.MAX_PAYLOAD_BYTES 同值）。
+        private const val MAX_BODY = 16L * 1024 * 1024
         private const val MAX_LINE = 8 * 1024
         private const val MAX_HEADERS = 64
         private const val EXPIRE_MS = 10L * 60 * 1000

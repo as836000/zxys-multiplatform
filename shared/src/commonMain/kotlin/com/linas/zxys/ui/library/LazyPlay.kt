@@ -5,10 +5,13 @@ import com.linas.zxys.data.library.LibUrl
 import com.linas.zxys.music.LxEngine
 import com.linas.zxys.music.MfEngine
 import com.linas.zxys.music.MusicKind
+import com.linas.zxys.music.MusicLyricFallback
 import com.linas.zxys.music.MusicLyricText
 import com.linas.zxys.music.MusicStore
 import com.linas.zxys.music.MusicTrack
 import com.linas.zxys.ui.AppModel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 /**
  * 0.4.37：资源库虚拟源（kind="library"）里「起播这一刻才取」的地址。
@@ -56,10 +59,41 @@ object LazyPlay {
         return if (t.kind == MusicKind.LX) LxEngine.resolve(store, t) to emptyMap() else MfEngine.mediaSource(store, t)
     }
 
-    /** 现取歌词（LX lyric 动作 / MF getLyric）；拿不到回 null，播放页显示暂无歌词。 */
-    suspend fun lyric(app: AppModel, url: String): MusicLyricText? {
-        val t = parseMusic(url) ?: return null
+    /** 现取歌词（LX lyric 动作 / MF getLyric，空了设备端兜底）；拿不到回 null，播放页显示暂无歌词。 */
+    suspend fun lyric(app: AppModel, url: String): MusicLyricText? = lyricAndCover(app, url).first
+
+    /**
+     * 歌词 + 补封面：先问脚本 / 插件（LX / MF 都走这里），回空再设备端直连兜底
+     * （酷我 → 酷狗 → LRCLIB，绝不走音乐台）。
+     * 曲目没封面时，酷我搜索与问脚本并行跑：脚本有词就用同一次搜索的专辑图补封面，
+     * 脚本没词就把搜好的候选交给兜底，不重复搜。回的封面只在原曲目没封面时才有值。
+     */
+    suspend fun lyricAndCover(app: AppModel, url: String): Pair<MusicLyricText?, String> {
+        val t = parseMusic(url) ?: return null to ""
         val store = MusicStore(app.stores)
-        return if (t.kind == MusicKind.LX) LxEngine.lyric(store, t) else MfEngine.lyric(store, t)
+        return coroutineScope {
+            val kuwo = if (t.cover.isBlank() && t.title.isNotBlank()) {
+                async { MusicLyricFallback.kuwoSearch(t) }
+            } else null
+            var primary = if (t.kind == MusicKind.LX) LxEngine.lyric(store, t) else MfEngine.lyric(store, t)
+            // 保险：引擎层没下完的外链在这里再下一次，链接本身绝不进显示层
+            val p0 = primary
+            if (p0 != null && p0.lyric.isBlank() && p0.link.isNotBlank()) {
+                primary = MusicLyricFallback.downloadLink(p0.link)
+                    ?.let { it.copy(tlyric = it.tlyric.ifBlank { p0.tlyric }) }
+            }
+            if (primary != null && primary.lyric.isNotBlank()) {
+                return@coroutineScope primary to (kuwo?.await()?.cover.orEmpty())
+            }
+            val prefetched = kuwo?.await()
+            val fallback = MusicLyricFallback.fetch(
+                t,
+                prefetchedKuwo = prefetched,
+                kuwoSearched = kuwo != null,
+            )
+            val lyric = fallback.lyric.takeIf { it.lyric.isNotBlank() }
+                ?: primary?.takeIf { it.tlyric.isNotBlank() }
+            lyric to fallback.cover
+        }
     }
 }

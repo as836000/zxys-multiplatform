@@ -61,6 +61,8 @@ class MpvPlayerEngine(
     private var lastReferer = ""
     private var lastHeaders: Map<String, String> = emptyMap()
     private var lastRate = 1f
+    /** 当前这一路纯音频（音乐）：下发给 Swift，进后台只停 GL 不 pause；stop 后清掉。 */
+    private var audioOnly = false
     private var lastPos = -1L
     private var lastBuffering = false
 
@@ -166,6 +168,7 @@ class MpvPlayerEngine(
         if (released) return
         startJob?.cancel()
         _state.value = PlayState.Loading
+        audioOnly = request.audioOnly
         val vod = request.vod && !request.audioOnly
         if (vod) {
             if (request.newEpisode) PlaybackGuard.onNewEpisode()
@@ -201,6 +204,8 @@ class MpvPlayerEngine(
         lastActivityMs = playCalledWallMs
         val fields = extraHeaders(headers).entries.joinToString("\n") { "${it.key}: ${it.value}" }
         try {
+            // load 前先告诉 Swift 是不是纯音频：后台切歌/换内核在后台建核时，它据此决定停不停音频、建不建 GL
+            native.setAudioOnly(audioOnly)
             native.load(toMpvUrl(playUrl), ua, referer, fields, if (startMs > 0) startMs / 1000.0 else 0.0, lastRate.toDouble())
             applyScale(scaleState.value)
             applyEnhance()
@@ -317,7 +322,8 @@ class MpvPlayerEngine(
         watchdog.stop()
         everPlayed = false
         loaded = false
-        if (!released) try { native.stopVideo() } catch (_: Throwable) { }
+        audioOnly = false
+        if (!released) try { native.setAudioOnly(false); native.stopVideo() } catch (_: Throwable) { }
         _state.value = PlayState.Idle
     }
 

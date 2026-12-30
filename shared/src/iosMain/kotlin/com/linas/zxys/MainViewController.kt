@@ -5,8 +5,11 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.window.ComposeUIViewController
 import com.linas.zxys.platform.AppLifecycle
 import com.linas.zxys.platform.DeviceControls
+import com.linas.zxys.platform.IosNowPlaying
+import com.linas.zxys.platform.IosNowPlayingListener
 import com.linas.zxys.platform.IosPlayers
 import com.linas.zxys.platform.NativeVideoPlayerFactory
+import com.linas.zxys.platform.NowPlaying
 import com.linas.zxys.platform.PlayerEngines
 import com.linas.zxys.platform.createIosEngine
 import platform.CoreGraphics.CGRectMake
@@ -46,11 +49,34 @@ private fun iosVolumeSlider(): UISlider? =
     iosEnsureVolumeView()?.subviews?.filterIsInstance<UISlider>()?.firstOrNull()
 
 /**
- * Swift 侧调用：`MainViewControllerKt.MainViewController(factory: MPVPlayerFactory())`。
- * 3期：注入 MPV 播放器工厂、前后台（进后台 → 播放页存断点并停流，回前台从原进度重起）、常亮、亮度。
+ * Swift 侧调用：`MainViewControllerKt.MainViewController(factory: MPVPlayerFactory(), nowPlaying: NowPlayingCenter.shared)`。
+ * 3期：注入 MPV 播放器工厂、前后台（进后台 → 播放页存断点并停流，回前台从原进度重起；音乐不停流）、常亮、亮度。
  */
-fun MainViewController(factory: NativeVideoPlayerFactory?): UIViewController {
+fun MainViewController(factory: NativeVideoPlayerFactory?, nowPlaying: IosNowPlaying?): UIViewController {
     IosPlayers.nativeFactory = factory
+    // 音乐后台播放：Swift 锁屏实现接到共享层 NowPlaying 钩子，远程命令回调到 PlayerController 登记的回调
+    if (nowPlaying != null) {
+        NowPlaying.update = { info ->
+            nowPlaying.update(
+                info.title, info.artist, info.album, info.coverUrl,
+                info.positionMs / 1000.0, info.durationMs / 1000.0,
+                info.playing, info.rate.toDouble(), info.hasNext, info.hasPrevious,
+            )
+        }
+        NowPlaying.clear = { nowPlaying.clear() }
+        NowPlaying.activateSession = { music -> nowPlaying.activateSession(music) }
+        nowPlaying.attach(object : IosNowPlayingListener {
+            override fun onCommand(kind: String, value: Double): Boolean = when (kind) {
+                "play" -> NowPlaying.onPlay?.invoke() ?: false
+                "pause" -> NowPlaying.onPause?.invoke() ?: false
+                "toggle" -> NowPlaying.onToggle?.invoke() ?: false
+                "next" -> NowPlaying.onNext?.invoke() ?: false
+                "previous" -> NowPlaying.onPrevious?.invoke() ?: false
+                "seek" -> NowPlaying.onSeek?.invoke((value * 1000).toLong()) ?: false
+                else -> false
+            }
+        })
+    }
     // 4期：投屏列表里显示的设备名
     com.linas.zxys.platform.DeviceInfo.name = platform.UIKit.UIDevice.currentDevice.name
     PlayerEngines.factory = { live -> createIosEngine(live) }

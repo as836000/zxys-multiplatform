@@ -27,6 +27,8 @@ import com.linas.zxys.data.ParseResolver
 import com.linas.zxys.data.PlatformDirect
 import com.linas.zxys.data.SniffBlackBox
 import com.linas.zxys.platform.AppLifecycle
+import com.linas.zxys.platform.NowPlaying
+import com.linas.zxys.platform.NowPlayingInfo
 import com.linas.zxys.platform.PlayRequest
 import com.linas.zxys.platform.PlayerEngine
 import com.linas.zxys.platform.PlayerEvent
@@ -83,7 +85,7 @@ data class LiveArgs(
  * 播放页状态机：把旧版 PlayerActivity（fix16）的回退链原样搬到共享层——
  * 起播报错同地址重试一次 → 同源换下一线路（不自动换别的源）；真播完才下一集，否则原地重开；
  * 换线期间 switching=true（看门狗不判卡死）；直播 5 秒死流 / 播中缓冲 3 秒 / 死区 → 先换同台线路再换台（最多连换 3 次）；
- * 断点续播、进后台存断点停流、回前台原进度重起。注释里的版本号对应旧版的修复。
+ * 断点续播、进后台存断点停流、回前台原进度重起（音乐除外：后台不停流，锁屏可控）。注释里的版本号对应旧版的修复。
  */
 class PlayerController(
     val args: PlayerArgs,
@@ -92,6 +94,8 @@ class PlayerController(
     private val scope: CoroutineScope,
 ) {
     val isVod = args is VodArgs
+    /** 音乐会话（zxmusic://，与 PlayerScreen 的判定一致）：整页按纯音频走，进后台不停流、锁屏可控；影视直播照旧停流。 */
+    val isMusic: Boolean = (args as? VodArgs)?.episodes?.any { com.linas.zxys.ui.library.LazyPlay.isMusic(it.url) } == true
     private val vodArgs = args as? VodArgs
     private val liveArgs = args as? LiveArgs
     private val stores = app.stores
@@ -181,10 +185,19 @@ class PlayerController(
     private var lastStallFireMs = 0L
 
     // ---------------- 前后台 ----------------
+    /** App 在后台（生命周期事实，音乐影视都记）。 */
     private var inBackground = false
+    /**
+     * 进后台时已把流停掉（只影视/直播）：起播、轮询、起播计时都认它，不认 inBackground。
+     * 音乐进后台不停流，此标志恒 false，后台能播完自动切下一首、轮询照常更新进度。
+     */
+    private var bgStreamStopped = false
     private var bgPos = 0L
     private var bgWasPaused = false
     private var pauseOnNextPlaying = false
+    /** 音乐最后一首真播完（锁屏按播放从头重播本首用）。 */
+    private var musicEnded = false
+    private var lastNowPlayingPushMs = 0L
 
     init {
         vodArgs?.let { a ->
@@ -194,8 +207,51 @@ class PlayerController(
         }
     }
 
+    // ---------------- 锁屏 / 耳机远程命令（音乐专用，回调身份存字段，dispose 时只清自己的） ----------------
+    private val remotePlay: () -> Boolean = {
+        when {
+            !isMusic -> false
+            userPaused -> { togglePause(); true }
+            musicEnded || vodDead -> { vodDead = false; musicEnded = false; playAt(curIdx, 0, force = true); true }
+            else -> { if (!playing) engine.play(); true }
+        }
+    }
+    private val remotePause: () -> Boolean = {
+        when {
+            !isMusic -> false
+            userPaused || musicEnded || vodDead -> true
+            else -> { togglePause(); true }
+        }
+    }
+    private val remoteToggle: () -> Boolean = {
+        if (userPaused || musicEnded || vodDead) remotePlay() else remotePause()
+    }
+    private val remoteNext: () -> Boolean = {
+        if (isMusic && curIdx < playList.lastIndex) { playAt(curIdx + 1, 0, force = true); true } else false
+    }
+    private val remotePrevious: () -> Boolean = {
+        // 与音乐页上一首按钮一致：播过 3 秒先回本首开头
+        when {
+            !isMusic -> false
+            positionMs > 3000 -> { seekTo(0); true }
+            curIdx > 0 -> { playAt(curIdx - 1, 0, force = true); true }
+            else -> { seekTo(0); true }
+        }
+    }
+    private val remoteSeek: (Long) -> Boolean = { ms ->
+        if (isMusic) { seekTo(ms); true } else false
+    }
+
     // =========================================================================
     fun start() {
+        if (isMusic) {
+            NowPlaying.onPlay = remotePlay
+            NowPlaying.onPause = remotePause
+            NowPlaying.onToggle = remoteToggle
+            NowPlaying.onNext = remoteNext
+            NowPlaying.onPrevious = remotePrevious
+            NowPlaying.onSeek = remoteSeek
+        }
         scope.launch { engine.events.collect { onEvent(it) } }
         scope.launch {
             engine.trackList.collect { list ->
@@ -234,6 +290,16 @@ class PlayerController(
     fun dispose() {
         startWatchJob?.cancel()
         saveProgressNow()
+        if (isMusic) {
+            // 只清自己登记的远程命令（防新会话已登记时被旧页 dispose 误清），锁屏信息一并清掉
+            if (NowPlaying.onPlay === remotePlay) NowPlaying.onPlay = null
+            if (NowPlaying.onPause === remotePause) NowPlaying.onPause = null
+            if (NowPlaying.onToggle === remoteToggle) NowPlaying.onToggle = null
+            if (NowPlaying.onNext === remoteNext) NowPlaying.onNext = null
+            if (NowPlaying.onPrevious === remotePrevious) NowPlaying.onPrevious = null
+            if (NowPlaying.onSeek === remoteSeek) NowPlaying.onSeek = null
+            NowPlaying.clear?.invoke()
+        }
         try { engine.release() } catch (_: Throwable) { }
     }
 
@@ -259,11 +325,14 @@ class PlayerController(
             vodDead = false
         }
         firstPlay = false
+        musicEnded = false
         generation++
         val gen = generation
         curIdx = idx
         epName = ep.name
         loadSubPrefForCurrent()
+        // 换歌先把锁屏信息换成新歌（解析直链期间也显示新歌名，进度从起播点算）
+        if (isMusic) pushNowPlaying(posMs = pos, durMs = 0L, isPlayingNow = false)
         if (force) lastPlayUrl = null
         resetWatch()
         // 0.4.30：本次尝试起播计时——超时还没首帧就进兜底链（先同源、再下一源）；首帧到达、手动换集/换线/离开播放页都会取消。
@@ -321,14 +390,18 @@ class PlayerController(
             lastPlayUrl = url
             currentUrl = url
             lastStartPos = pos
-            if (inBackground) return@launch
+            // 影视进后台已停流：不在后台起播，回前台重起；音乐不停流，后台切下一首照常走到这里
+            if (bgStreamStopped) return@launch
             // 解析/嗅探耗时不算进起播超时：引擎真正起播时重新计时
             armStartWatch(gen)
+            // 音频会话：音乐 .playback/.default、影视 .playback/.moviePlayback（iOS 实现，含重新 setActive）
+            NowPlaying.activateSession?.invoke(isMusic)
             engine.setSpeed(speed)
             engine.play(
                 PlayRequest(
                     url = url, headers = headers, startMs = pos, speed = speed,
-                    vod = true, adFilter = adFilterOn, newEpisode = newEpisode,
+                    // 音乐真传 audioOnly（引擎据此关看门狗/画面/去广告）；去广告对歌曲地址也直接关掉
+                    vod = true, adFilter = adFilterOn && !isMusic, audioOnly = isMusic, newEpisode = newEpisode,
                     externalSubtitles = externalSubtitle?.let { listOf(it) } ?: emptyList(),
                     subtitleFontScale = subtitleFontScale, subtitleOffsetMs = subtitleOffsetMs
                 )
@@ -343,7 +416,7 @@ class PlayerController(
         startWatchJob = scope.launch {
             delay(PlayerConfig.vodSwitchStartTimeoutMs)
             if (gen != generation) return@launch
-            if (!isVod || vodSwitching || vodDead || userPaused || inBackground) return@launch
+            if (!isVod || vodSwitching || vodDead || userPaused || bgStreamStopped) return@launch
             if (PlaybackGuard.startAttemptTimedOut(nowMs(), attemptStartMs, firstFrameMs != 0L)) {
                 scope.launch { tryAltSource() }
             }
@@ -425,13 +498,16 @@ class PlayerController(
                     userPaused = true
                     playing = false
                 }
+                if (isMusic) pushNowPlaying()
             }
             PlayerEvent.Paused -> {
                 userPaused = true
                 playing = false
+                if (isMusic) pushNowPlaying()
             }
             is PlayerEvent.Error -> {
                 playing = false
+                if (isMusic) pushNowPlaying(isPlayingNow = false)
                 if (isVod) onVodError() else autoLiveFallback()
             }
             PlayerEvent.Ended -> {
@@ -495,7 +571,11 @@ class PlayerController(
             val next = curIdx + 1
             if (next < playList.size) {
                 saveProgressNow()
+                // 音乐在后台播完也走这里切下一首（bgStreamStopped 恒 false，playAt 不被后台拦）
                 playAt(next, 0, force = true)
+            } else if (isMusic) {
+                musicEnded = true
+                pushNowPlaying(isPlayingNow = false)
             }
         } else if (!vodDead) {
             if (PlaybackGuard.startedOk) {
@@ -716,6 +796,7 @@ class PlayerController(
         // fix13：按用户意图切，状态以引擎的用户暂停标志为准
         userPaused = engine.togglePause()
         if (userPaused) playing = false
+        if (isMusic) pushNowPlaying(isPlayingNow = !userPaused)
     }
 
     /**
@@ -730,6 +811,7 @@ class PlayerController(
         seekHold.begin(target, now)
         engine.seekTo(target)
         positionMs = target
+        if (isMusic) pushNowPlaying(posMs = target)
     }
 
     fun seekTo(ms: Long) {
@@ -737,6 +819,7 @@ class PlayerController(
         seekHold.begin(target, nowMs())
         engine.seekTo(target)
         positionMs = target
+        if (isMusic) pushNowPlaying(posMs = target)
     }
 
     fun selectEpisode(i: Int) {
@@ -773,6 +856,7 @@ class PlayerController(
         speed = v
         engine.setSpeed(v)
         stores.savePlaySpeed(v)
+        if (isMusic) pushNowPlaying()
     }
 
     // ---------------- 0.4.9 播放内核 ----------------
@@ -921,7 +1005,8 @@ class PlayerController(
         subtitleOffsetMs = currentSubPref?.subtitleOffsetMs ?: 0L
         externalSubtitle = null
         pendingTrackApply = currentSubPref != null
-        if (inBackground) return
+        if (bgStreamStopped) return
+        NowPlaying.activateSession?.invoke(false)
         engine.play(PlayRequest(url = l.url, ua = l.ua, referer = l.referer, vod = false, adFilter = false, newEpisode = true, subtitleFontScale = subtitleFontScale, subtitleOffsetMs = subtitleOffsetMs))
     }
 
@@ -1011,7 +1096,9 @@ class PlayerController(
 
     private suspend fun pollLoop() {
         while (scope.isActive) {
-            if (!inBackground) tick()
+            // 只认「流已停」：影视后台停流不轮询；音乐后台照常 tick，进度/时长保持新鲜，
+            // 播完判定（onVodEnded 认 positionMs/durationMs）与锁屏进度才准
+            if (!bgStreamStopped) tick()
             delay(500)
         }
     }
@@ -1023,6 +1110,8 @@ class PlayerController(
         positionMs = seekHold.display(pos, now)
         durationMs = if (isVod) com.linas.zxys.data.ProgressMath.duration(engine.durationMs, 0L) else engine.durationMs
         bufferedMs = engine.bufferedMs
+        // 锁屏进度每 5 秒校准一次（系统按 rate 自己往前走，不用 500ms 刷）
+        if (isMusic && now - lastNowPlayingPushMs >= 5_000L) pushNowPlaying()
         if (isVod && !userPaused && firstFrameMs != 0L) maybePreloadNext()
         if (!isVod && !userPaused && firstFrameMs != 0L) maybePreloadAdjacentLive()
         val engPlaying = engine.isPlaying
@@ -1187,7 +1276,34 @@ class PlayerController(
         }
     }
 
-    /** 审查第 1 条：进后台存断点、停流（不在后台出声跑流量、不判卡死）。 */
+    /** 审查第 1 条：影视/直播进后台存断点、停流（不在后台出声跑流量、不判卡死）；音乐只存断点，不停流。 */
+    /** 把当前歌曲信息推给锁屏（歌名/歌手/专辑/封面/进度/时长/上下首可用性）；非音乐或平台未注入时为空操作。 */
+    private fun pushNowPlaying(
+        posMs: Long? = null,
+        durMs: Long? = null,
+        isPlayingNow: Boolean? = null,
+    ) {
+        if (!isMusic) return
+        val ep = playList.getOrNull(curIdx) ?: return
+        val track = com.linas.zxys.ui.library.LazyPlay.parseMusic(ep.url)
+        val dur = durMs ?: durationMs
+        lastNowPlayingPushMs = nowMs()
+        NowPlaying.update?.invoke(
+            NowPlayingInfo(
+                title = track?.title?.takeIf { it.isNotBlank() } ?: ep.name.ifBlank { title },
+                artist = track?.artist.orEmpty(),
+                album = track?.album.orEmpty(),
+                coverUrl = track?.cover?.takeIf { it.isNotBlank() } ?: vodArgs?.pic.orEmpty(),
+                positionMs = (posMs ?: positionMs).coerceAtLeast(0L),
+                durationMs = if (dur > 0L) dur else (track?.durationSec ?: 0) * 1000L,
+                playing = isPlayingNow ?: (playing && !userPaused),
+                rate = speed,
+                hasNext = curIdx < playList.lastIndex,
+                hasPrevious = curIdx > 0,
+            )
+        )
+    }
+
     private fun onBackground() {
         if (inBackground) return
         inBackground = true
@@ -1196,14 +1312,25 @@ class PlayerController(
         saveProgressNow()
         bgPos = if (isVod) pos.coerceAtLeast(0) else 0L
         bgWasPaused = userPaused
+        if (isMusic) {
+            // 只豁免音乐：不停流、不改 playing，锁屏刷一次当前进度；后台播完由 onVodEnded 切下一首
+            pushNowPlaying()
+            return
+        }
+        bgStreamStopped = true
         playing = false
         try { engine.stop() } catch (_: Throwable) { }
     }
 
-    /** 回前台从记下的位置重起（surface 重建后重起最可靠），之前暂停的出首帧后再暂停住。 */
+    /** 回前台从记下的位置重起（surface 重建后重起最可靠），之前暂停的出首帧后再暂停住。音乐没停过流，不重起。 */
     private fun onForeground() {
         if (!inBackground) return
         inBackground = false
+        if (isMusic) {
+            pushNowPlaying()
+            return
+        }
+        bgStreamStopped = false
         pauseOnNextPlaying = bgWasPaused
         if (isVod) playAt(curIdx, bgPos, force = true) else playLive(curCh, lineIdx, force = true)
     }

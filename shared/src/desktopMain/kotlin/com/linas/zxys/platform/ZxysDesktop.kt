@@ -50,6 +50,7 @@ object ZxysDesktop {
             ?: (System.getProperty("os.name") + " 电脑")
         FilePicker.pickApk = { pickApkDesktop() }
         FilePicker.pickWallpaperFile = { pickFileDesktop("选择要上传到电视壁纸的图片或 mp4", listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4")) }
+        FilePicker.pickScriptFiles = { pickScriptFilesDesktop() }
         ImageSaver.save = { bytes, name ->
             runCatching {
                 val dir = java.io.File(System.getProperty("user.home"), "Pictures/ZXYS").apply { mkdirs() }
@@ -82,6 +83,40 @@ private suspend fun pickFileDesktop(title: String, exts: List<String>): com.lina
     } ?: return null
     return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         com.linas.zxys.adb.TvToolbox.fromFile(path.toPath())
+    }
+}
+
+/**
+ * 本地文件导入音源脚本：AWT 文件对话框多选 .js / .json，逐个读成文本；
+ * 取消回 null；读不出来 / 太大 / 扩展名不对只记那一个的 error、不中断其余
+ * （Windows 的 AWT 对话框不认文件名过滤器，扩展名靠这里代码验）。
+ */
+private suspend fun pickScriptFilesDesktop(): List<PickedScriptFile>? {
+    val files = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+        val fd = java.awt.FileDialog(null as java.awt.Frame?, "选择音源脚本（.js / .json，可多选）", java.awt.FileDialog.LOAD)
+        fd.isMultipleMode = true
+        fd.setFilenameFilter { _, n -> n.endsWith(".js", true) || n.endsWith(".json", true) }
+        fd.isVisible = true
+        fd.files?.toList().orEmpty()
+    }
+    if (files.isEmpty()) return null
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        files.map { f ->
+            val name = f.name.ifBlank { "未命名文件" }
+            val ext = name.substringAfterLast('.', "").lowercase()
+            if (ext != "js" && ext != "json") {
+                return@map PickedScriptFile(name, error = "跳过，不是 .js / .json 文件")
+            }
+            try {
+                if (f.length() > 10L * 1024 * 1024) {
+                    PickedScriptFile(name, error = "文件太大（超过 10MB），不像音源脚本")
+                } else {
+                    PickedScriptFile(name, com.linas.zxys.data.decodeText(f.readBytes()))
+                }
+            } catch (e: Throwable) {
+                PickedScriptFile(name, error = "读不出来：${(e.message ?: "").take(60)}")
+            }
+        }
     }
 }
 

@@ -151,7 +151,8 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         startJob = scope.launch {
             val ua = request.ua.ifBlank { request.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: "" }
             val ref = request.referer.ifBlank { request.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "" }
-            val url = if (request.vod && request.adFilter) AdFilter.prepare(request.url, ua, ref) else request.url
+            // 音乐（audioOnly）不去广告：歌曲地址过 AdFilter 只会白等一轮预取
+            val url = if (request.vod && !request.audioOnly && request.adFilter) AdFilter.prepare(request.url, ua, ref) else request.url
             playUrl = url
             openUrl(request, url, request.startMs)
         }
@@ -187,7 +188,8 @@ class AvPlayerEngine(private val live: Boolean) : PlayerEngine, WatchdogTarget {
         // 0.4.10「卡 / 断」：不限码率上限（0 = 不限），让它能升到最高清（系统 ABR 自行升降）
         // 0.4.11 预缓存：点播往前缓冲 60 秒（内存里；AVPlayer 的 HLS 不能接磁盘缓存，见 notes）——
         // 0.4.25 核对发现代码实际只设了 10.0 与注释不符，慢源几秒一抖就转圈，改回注释承诺的 60 秒。
-        if (!live && !req.audioOnly) itm.preferredForwardBufferDuration = 60.0
+        // 音乐预缓冲 15 秒（照旧版 AudioPlayer：音源出声慢，默认缓冲太小一卡就断，后台更不能断）
+        if (!live) itm.preferredForwardBufferDuration = if (req.audioOnly) 15.0 else 60.0
         itm.preferredPeakBitRate = 0.0
         item = itm
         val p = player ?: AVPlayer().also { np -> player = np; host.playerLayer.player = np }

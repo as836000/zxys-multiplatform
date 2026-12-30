@@ -93,7 +93,11 @@ internal fun MusicPlayerUi(ctl: PlayerController, fallbackCover: String, onBack:
     val track = remember(ep?.url) { ep?.let { com.linas.zxys.ui.library.LazyPlay.parseMusic(it.url) } }
     val title = track?.title?.takeIf { it.isNotBlank() } ?: ep?.name ?: ctl.title
     val artist = track?.artist.orEmpty()
-    val cover = track?.cover?.takeIf { it.isNotBlank() } ?: fallbackCover
+    // 兜底补到的封面（酷我搜索顺带）：随当前曲目走，切歌就清掉，不串到下一首
+    var extraCover by remember(ep?.url) { mutableStateOf("") }
+    val cover = track?.cover?.takeIf { it.isNotBlank() }
+        ?: extraCover.takeIf { it.isNotBlank() }
+        ?: fallbackCover
     val durMs = if (ctl.durationMs > 0) ctl.durationMs else (track?.durationSec ?: 0) * 1000L
 
     var lines by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
@@ -103,7 +107,9 @@ internal fun MusicPlayerUi(ctl: PlayerController, fallbackCover: String, onBack:
         val url = ep?.url ?: return@LaunchedEffect
         lyricLoading = true
         try {
-            lines = MusicLyrics.parse(com.linas.zxys.ui.library.LazyPlay.lyric(app, url))
+            val (lyric, fetchedCover) = com.linas.zxys.ui.library.LazyPlay.lyricAndCover(app, url)
+            lines = MusicLyrics.parse(lyric)
+            if (fetchedCover.isNotBlank()) extraCover = fetchedCover
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {

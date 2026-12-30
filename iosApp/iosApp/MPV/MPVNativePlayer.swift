@@ -31,6 +31,8 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
     private var listener: NativeVideoListener?
     private var observers: [NSObjectProtocol] = []
     private var destroyed = false
+    /// 纯音频（音乐，Kotlin 按 PlayRequest.audioOnly 下发）：进后台只停 GL/displayLink，不 pause 音频。
+    private var audioOnly = false
     private var gotPicture = false
     private var lastError = ""
     private var initError = ""
@@ -51,11 +53,14 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
         if destroyed { return false }
         if core != nil { return true }
         if !initError.isEmpty { return false }
+        // 后台切歌/换内核时在后台建核（纯音频）：vo=null 且不建 GL 视图——后台碰 OpenGL ES 会被系统杀进程，
+        // 音乐也不需要画面。回前台后本实例仍只播音乐（音乐页界面盖住画面层），不需要补建 GL。
+        let noVideo = audioOnly && UIApplication.shared.applicationState == .background
         let c = MPVCoreLite()
         do {
             try c.create()
-            c.setOption("vo", "libmpv")
-            c.setOption("opengl-es", "yes")
+            c.setOption("vo", noVideo ? "null" : "libmpv")
+            if !noVideo { c.setOption("opengl-es", "yes") }
             // 旧项目实机：hwdec=auto 在部分片源绿屏/黑屏，软解最稳
             c.setOption("hwdec", "no")
             // 0.4.1：照旧 iOS MPVLiveView/MPVFileView——demuxer=lavf 是关键：mpv 原生 HLS 解析会卡在咪咕这类列表上一直打不开，
@@ -84,6 +89,14 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
             c.destroy()
             return false
         }
+        if noVideo {
+            c.onEvent = { [weak self] event in
+                self?.handle(event)
+            }
+            core = c
+            installLifecycleObservers()
+            return true
+        }
         guard let gl = MPVGLViewLite(core: c) else {
             initError = "设备不支持 OpenGL ES 3"
             c.destroy()
@@ -110,24 +123,31 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
         let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.tick))
         link.add(to: .main, forMode: .common)
         displayLink = link
-        // 进后台：停绘制（后台碰 GL 会被系统杀）；共享层的播放页同时会存断点并停流
+        installLifecycleObservers()
+        if UIApplication.shared.applicationState == .background {
+            displayLink?.isPaused = true
+            glView?.setRenderingAllowed(false)
+        }
+        return true
+    }
+
+    private func installLifecycleObservers() {
+        // 进后台：停绘制（后台碰 GL 会被系统杀）。影视共享层同时存断点并停流，这里再 pause 一道；
+        // 音乐（audioOnly）只停 GL/displayLink，音频继续播。
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.displayLink?.isPaused = true
             self.glView?.setRenderingAllowed(false)
-            _ = self.core?.setProperty("pause", "yes")
+            if !self.audioOnly {
+                _ = self.core?.setProperty("pause", "yes")
+            }
         })
         observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.glView?.setRenderingAllowed(true)
             self.displayLink?.isPaused = false
         })
-        if UIApplication.shared.applicationState == .background {
-            displayLink?.isPaused = true
-            glView?.setRenderingAllowed(false)
-        }
-        return true
     }
 
     fileprivate func tick() {
@@ -143,6 +163,12 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
         switch event {
         case .fileLoaded:
             emit("loaded")
+            // 纯音频没有画面事件可等：文件读到就算起播（vo=null 后台建核时更只有这一路信号），
+            // 否则共享层一直当没首帧，播完判定/锁屏状态都对不上
+            if audioOnly && !gotPicture {
+                gotPicture = true
+                emit("playing")
+            }
         case .videoReconfig, .playbackRestart:
             if !gotPicture {
                 gotPicture = true
@@ -193,6 +219,8 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
         }
         c.setProperty("start", startSec > 0 ? String(format: "%.3f", startSec) : "none")
         c.setProperty("speed", String(format: "%.2f", speed > 0 ? speed : 1.0))
+        // 纯音频不选视频轨（封面图轨也不解码，后台 GL 已停、帧没处去）；影视恢复自动选轨
+        c.setProperty("vid", audioOnly ? "no" : "auto")
         c.setProperty("pause", "no")
         // loadfile 必须异步（旧项目实证：同步版在慢源 + 大缓存时卡死主线程）
         c.commandAsync(["loadfile", url, "replace"])
@@ -200,6 +228,10 @@ final class MPVNativePlayer: NSObject, NativeVideoPlayer {
 
     func pauseVideo(paused: Bool) {
         core?.setProperty("pause", paused ? "yes" : "no")
+    }
+
+    func setAudioOnly(audioOnly: Bool) {
+        self.audioOnly = audioOnly
     }
 
     func seekTo(sec: Double) {

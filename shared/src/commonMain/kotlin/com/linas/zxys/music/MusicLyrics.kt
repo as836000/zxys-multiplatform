@@ -4,9 +4,12 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** 脚本 / 插件回的歌词原文：[lyric] 主歌词（多为 LRC 时间轴文本），[tlyric] 翻译（可空）。 */
-data class MusicLyricText(val lyric: String = "", val tlyric: String = "") {
-    val isEmpty: Boolean get() = lyric.isBlank() && tlyric.isBlank()
+/**
+ * 脚本 / 插件回的歌词原文：[lyric] 主歌词（多为 LRC 时间轴文本），[tlyric] 翻译（可空），
+ * [link] 是歌词外链（插件只回 lrc 文件地址时），宿主下载成文本后才显示，链接本身绝不当歌词行。
+ */
+data class MusicLyricText(val lyric: String = "", val tlyric: String = "", val link: String = "") {
+    val isEmpty: Boolean get() = lyric.isBlank() && tlyric.isBlank() && link.isBlank()
 }
 
 /** 解析好的一行歌词。[timeMs] 为 -1 表示没时间轴（纯文本歌词，整段静态显示）。 */
@@ -15,17 +18,33 @@ data class LyricLine(val timeMs: Long, val text: String, val translation: String
 /**
  * 歌词容错解析（纯函数，单测锁住）：
  * - LX 脚本 lyric 动作常见回 { lyric, tlyric }，也有直接回字符串、或把歌词塞在 data / result 里；
- * - MF 插件 getLyric 常见回 { rawLrc, translation }，也有 { lyric } / { lrc }；
+ * - MF 插件 getLyric 常见回 { rawLrc, translation }，也有 { lrcText } / { lyric } / { lrc }（lrc 可能是外链）；
  * - LRC 时间轴认 [分:秒.厘]、[分:秒.毫秒]、[分:秒]、一行多个时间戳、offset 标签；
  * - 拿不到 / 格式怪就回空，播放页显示「暂无歌词」，不崩。
  */
 object MusicLyrics {
 
-    /** 从脚本回的 JSON 里抠歌词（字段名容错、嵌套 data / result 容错）。 */
+    /** 一整串就是 http 链接（没换行、没 LRC 时间戳）才算歌词外链。 */
+    fun isLyricLink(raw: String): Boolean {
+        val s = raw.trim()
+        return (s.startsWith("http://") || s.startsWith("https://")) &&
+            s.none { it.isWhitespace() } && !s.contains('[')
+    }
+
+    /**
+     * 从脚本回的 JSON 里抠歌词（字段名容错、嵌套 data / result 容错）。
+     * 对齐老 iOS MFEngine.lyric：文本键 rawLrc / lrcText 优先，其次 lyric / text / content；
+     * lrc / lrcUrl / lyricUrl 以及 lyric 本身是 http 链接时记成外链 [MusicLyricText.link]，
+     * 由宿主下载文本再解析。文本键里混着链接时先收下当备选，别的键有真文本就用真文本。
+     */
     fun fromJson(el: JsonElement?): MusicLyricText {
         when (el) {
             null -> return MusicLyricText()
-            is JsonPrimitive -> return if (el.isString) MusicLyricText(el.content) else MusicLyricText()
+            is JsonPrimitive -> {
+                if (!el.isString) return MusicLyricText()
+                val v = el.content.trim()
+                return if (isLyricLink(v)) MusicLyricText(link = v) else MusicLyricText(el.content)
+            }
             is JsonObject -> {
                 fun s(vararg keys: String): String {
                     for (k in keys) {
@@ -34,9 +53,28 @@ object MusicLyrics {
                     }
                     return ""
                 }
-                val lyric = s("lyric", "rawLrc", "lrc", "text", "content")
                 val tlyric = s("tlyric", "translation", "trans", "translate")
-                if (lyric.isNotEmpty() || tlyric.isNotEmpty()) return MusicLyricText(lyric, tlyric)
+                var link = ""
+                for (k in listOf("rawLrc", "lrcText", "lyric", "text", "content")) {
+                    val v = s(k)
+                    if (v.isEmpty()) continue
+                    if (isLyricLink(v)) {
+                        if (link.isEmpty()) link = v.trim()
+                    } else {
+                        return MusicLyricText(v, tlyric)
+                    }
+                }
+                for (k in listOf("lrc", "lrcUrl", "lyricUrl")) {
+                    val v = s(k)
+                    if (v.isEmpty()) continue
+                    // lrc 本身就是 LRC 文本（带时间戳）时直接当歌词，不下载
+                    if (isLyricLink(v)) {
+                        if (link.isEmpty()) link = v.trim()
+                    } else {
+                        return MusicLyricText(v, tlyric)
+                    }
+                }
+                if (link.isNotEmpty() || tlyric.isNotEmpty()) return MusicLyricText("", tlyric, link)
                 for (k in listOf("data", "result")) {
                     val inner = fromJson(el[k])
                     if (!inner.isEmpty) return inner
@@ -50,8 +88,10 @@ object MusicLyrics {
     /** 主歌词 + 翻译合并成行列表；翻译按时间戳对齐（容忍 500ms 内最近的一行）。 */
     fun parse(text: MusicLyricText?): List<LyricLine> {
         if (text == null || text.isEmpty) return emptyList()
-        val main = parseLrc(text.lyric.ifBlank { text.tlyric })
-        if (main.isEmpty() || text.lyric.isBlank() || text.tlyric.isBlank()) return main
+        // 外链还没下载成文本时别把链接当歌词行显示
+        val lyricBody = if (isLyricLink(text.lyric)) "" else text.lyric
+        val main = parseLrc(lyricBody.ifBlank { text.tlyric })
+        if (main.isEmpty() || lyricBody.isBlank() || text.tlyric.isBlank()) return main
         val trans = parseLrc(text.tlyric).filter { it.timeMs >= 0 }
         if (trans.isEmpty()) return main
         return main.map { line ->

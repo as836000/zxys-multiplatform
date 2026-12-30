@@ -33,7 +33,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +54,7 @@ import com.linas.zxys.music.MusicKind
 import com.linas.zxys.music.MusicStore
 import com.linas.zxys.music.MusicTopList
 import com.linas.zxys.music.MusicTrack
+import com.linas.zxys.platform.FilePicker
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.Route
@@ -185,6 +190,17 @@ fun MusicScreen(r: Route.Music) {
         scope.launch {
             try {
                 val tracks = MfEngine.topListTracks(store, top)
+                // 榜单卡本身没封面时，用打开后第一首有封面的歌回填卡片（回榜单列表时就有图了）
+                if (top.cover.isBlank()) {
+                    val firstCover = tracks.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
+                    if (firstCover.isNotBlank()) {
+                        topLists = topLists.map {
+                            if (it.pluginId == top.pluginId && it.group == top.group && it.title == top.title) {
+                                it.copy(cover = firstCover)
+                            } else it
+                        }
+                    }
+                }
                 results = tracks
                 status = if (tracks.isEmpty()) "榜单「${top.title}」没有返回歌曲" else "榜单「${top.title}」共 ${tracks.size} 首，点一下播放"
             } catch (e: CancellationException) {
@@ -355,8 +371,27 @@ private fun TopListCard(top: MusicTopList, onClick: () -> Unit) {
             .padding(if (tv) 16.dp else 12.dp)
     ) {
         Box(Modifier.fillMaxWidth().height(if (tv) 150.dp else 100.dp).clip(RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-            if (top.cover.isNotBlank()) ZxImage(top.cover, Modifier.fillMaxSize(), placeholderText = top.title)
-            else Icon(Icons.Outlined.MusicNote, null, tint = c.accent2, modifier = Modifier.size(if (tv) 44.dp else 34.dp))
+            if (top.cover.isNotBlank()) {
+                ZxImage(top.cover, Modifier.fillMaxSize(), placeholderText = top.title)
+            } else {
+                // 无封面占位：同 ZxImage 的渐变底 + 榜名大字（打开榜单后会用第一首封面回填）
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.linearGradient(listOf(Color(0xFF2A2418), Color(0xFF111217)))
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 12.dp)) {
+                        Icon(Icons.Outlined.MusicNote, null, tint = c.accent.copy(alpha = 0.55f), modifier = Modifier.size(if (tv) 34.dp else 26.dp))
+                        Text(
+                            top.title, color = c.accent.copy(alpha = 0.85f),
+                            fontSize = if (tv) 26.sp else 19.sp, fontWeight = FontWeight.Black,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         Text(top.title, color = c.text, fontSize = if (tv) 21.sp else 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -423,7 +458,8 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
                     "已导入「${s.name}」" + init.fold({ "，支持：" + it.keys.joinToString("、") { p -> LxPlatforms.name(p) }.ifEmpty { "（未声明平台）" } }, { "，但初始化失败：" + (it.message ?: "").take(60) })
                 } else {
                     if (t.startsWith("http://") || t.startsWith("https://")) MfEngine.importAuto(store, t).joinToString("；")
-                    else MfEngine.importPlugin(store, t).let { "${it.name}：已安装 v${it.version}" }
+                    else MfEngine.importSubscriptionText(store, t)?.joinToString("；")
+                        ?: MfEngine.importPlugin(store, t).let { "${it.name}：已安装 v${it.version}" }
                 }
                 importText = ""
             } catch (e: CancellationException) {
@@ -437,6 +473,101 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
         }
     }
 
+    // 本地文件导入（老版方法）：多选逐个导，哪个坏了只记那一行、不中断其余；导完初始化（洛雪）并刷新列表。
+    fun doImportFromFiles() {
+        if (importing) return
+        val picker = FilePicker.pickScriptFiles
+        if (picker == null) {
+            msg = "此平台暂不支持从文件导入，请粘贴链接或脚本"
+            return
+        }
+        importing = true
+        msg = "正在打开文件选择器…"
+        scope.launch {
+            try {
+                val files = picker()
+                if (files.isNullOrEmpty()) {
+                    msg = ""
+                    return@launch
+                }
+                msg = "正在导入 ${files.size} 个文件…"
+                var ok = 0
+                val lines = ArrayList<String>()
+                val failed = ArrayList<String>()
+                for (f in files) {
+                    val name = f.name.ifBlank { "未命名文件" }
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (f.error.isNotEmpty()) {
+                        failed += "$name：${f.error}"
+                        continue
+                    }
+                    if (f.text.isBlank()) {
+                        failed += "$name：读不出来（内容为空）"
+                        continue
+                    }
+                    try {
+                        if (kind == MusicKind.LX) {
+                            if (ext != "js") {
+                                failed += "$name：跳过，洛雪只认 .js 文件"
+                                continue
+                            }
+                            val s = LxEngine.importScript(store, f.text, name)
+                            try {
+                                val sup = LxEngine.initialize(store, s.id)
+                                ok++
+                                lines += "${s.name}：已导入，支持：" +
+                                    sup.keys.joinToString("、") { p -> LxPlatforms.name(p) }.ifEmpty { "（未声明平台）" }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                failed += "$name（${s.name}）：已导入但初始化失败：${(e.message ?: "").take(60)}"
+                            }
+                        } else {
+                            when (ext) {
+                                "js" -> {
+                                    val m = MfEngine.importPlugin(store, f.text)
+                                    ok++
+                                    lines += "${m.name}：已安装 v${m.version}（$name）"
+                                }
+                                "json" -> {
+                                    val results = MfEngine.importSubscriptionText(store, f.text)
+                                        ?: throw IllegalArgumentException("不是订阅 JSON（要含 plugins 数组或插件数组）")
+                                    for (line in results) {
+                                        if (line.contains("：已安装 v")) {
+                                            ok++
+                                            lines += line
+                                        } else {
+                                            failed += "$name → $line"
+                                        }
+                                    }
+                                }
+                                else -> failed += "$name：跳过，MusicFree 只认 .js / .json 文件"
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        failed += "$name：导入失败，${(e.message ?: "").take(80)}"
+                    }
+                }
+                msg = buildString {
+                    if (ok == 0) append("都没导进来")
+                    else append("导进来 $ok 个")
+                    if (failed.isNotEmpty()) append("，失败 ${failed.size} 个")
+                    for (line in lines) append("\n").append(line)
+                    for (line in failed) append("\n").append(line)
+                }
+                changed()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                msg = "从文件导入失败：" + (e.message ?: "").take(120)
+            } finally {
+                importing = false
+            }
+        }
+    }
+
     com.linas.zxys.ui.cast.SheetFrame(onClose, widthTv = 0.72f) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -445,8 +576,8 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
                     color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black,
                 )
                 Text(
-                    if (kind == MusicKind.LX) "洛雪音乐自定义源（.js）：链接导入；启用、测试、删除"
-                    else "MusicFree 插件（.js / 订阅 JSON）：链接导入；启用、测试、删除",
+                    if (kind == MusicKind.LX) "洛雪音乐自定义源（.js）：链接 / 文件导入；启用、测试、删除"
+                    else "MusicFree 插件（.js / 订阅 JSON）：链接 / 文件导入；启用、测试、删除",
                     color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(top = 6.dp),
                 )
             }
@@ -460,11 +591,22 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
             )
             ZxButton(if (importing) "导入中…" else "导入", Icons.Outlined.Add, primary = true, onClick = { doImport() }, modifier = Modifier.padding(bottom = 5.dp))
         }
+        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ZxButton(
+                if (importing) "导入中…" else if (kind == MusicKind.LX) "从文件导入（.js，可多选）" else "从文件导入（.js / .json，可多选）",
+                Icons.Outlined.Add, primary = false, onClick = { doImportFromFiles() },
+            )
+            Text(
+                if (kind == MusicKind.LX) "一次可多选，只认 .js，其他的跳过"
+                else ".js 当插件、.json 当订阅逐条导入，单条失败不中断其余",
+                color = c.text3, fontSize = if (tv) 15.sp else 12.sp,
+            )
+        }
         if (msg.isNotEmpty()) Text(msg, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(top = 10.dp))
         Spacer(Modifier.height(if (tv) 20.dp else 14.dp))
         if (kind == MusicKind.LX) {
             val list = store.lxAll().let { l -> if (tick >= 0) l else l }
-            if (list.isEmpty()) Text("还没有洛雪音源。导入 LX Music 自定义源脚本（.js 链接）。", color = c.text3, fontSize = if (tv) 15.sp else 12.sp)
+            if (list.isEmpty()) Text("还没有洛雪音源。导入 LX Music 自定义源脚本（.js 链接或文件）。", color = c.text3, fontSize = if (tv) 15.sp else 12.sp)
             list.forEach { s ->
                 SourceRow(
                     title = s.name + (if (s.version.isNotEmpty()) " v${s.version}" else ""),
@@ -489,7 +631,7 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
             }
         } else {
             val list = store.mfAll().let { l -> if (tick >= 0) l else l }
-            if (list.isEmpty()) Text("还没有 MusicFree 插件。导入插件（.js 链接或订阅 JSON）。", color = c.text3, fontSize = if (tv) 15.sp else 12.sp)
+            if (list.isEmpty()) Text("还没有 MusicFree 插件。导入插件（.js / 订阅 JSON 链接或文件）。", color = c.text3, fontSize = if (tv) 15.sp else 12.sp)
             list.forEach { p ->
                 SourceRow(
                     title = p.name + " v${p.version}",

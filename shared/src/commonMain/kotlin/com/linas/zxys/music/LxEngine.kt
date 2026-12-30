@@ -190,9 +190,9 @@ class LxRuntime(private val src: LxSource, private val raw: String) {
         }
         try {
             callJsNow("request", payload.toString())
-            return withTimeoutOrNull(15_000) { d.await() } ?: run {
+            return withTimeoutOrNull(6_000) { d.await() } ?: run {
                 callJs("__cancel_music_request__", JsBox.lit(rk))
-                throw MusicException("音源脚本 15 秒没返回歌词")
+                throw MusicException("音源脚本 6 秒没返回歌词")
             }
         } catch (e: CancellationException) {
             // 切歌 / 离开播放页：通知脚本丢弃迟到回包
@@ -375,7 +375,7 @@ class LxRuntime(private val src: LxSource, private val raw: String) {
                     "source" to JsonPrimitive(platform),
                 )
             )
-            return MusicTrack(MusicKind.LX, platform, LxPlatforms.name(platform), title, s("singer"), s("album"), dur, s("img"), info.toString())
+            return MusicTrack(MusicKind.LX, platform, LxPlatforms.name(platform), title, s("singer"), s("album"), dur, MusicCover.from(d, MusicCover.LX_KEYS), info.toString())
         }
     }
 }
@@ -468,20 +468,34 @@ object LxEngine {
         throw last
     }
 
-    /** 取歌词：支持该平台的已启用源挨个试；全拿不到回 null（播放页显示暂无歌词，不报错打扰）。 */
+    /**
+     * 取歌词：支持该平台的已启用源挨个试，单源 6 秒、总预算 12 秒封顶；
+     * 脚本只回外链时宿主下载文本。全拿不到回 null（调用方走设备端兜底，不报错打扰）。
+     */
     suspend fun lyric(store: MusicStore, t: MusicTrack): MusicLyricText? {
         val info = parseJsonOrNull(t.raw) as? JsonObject ?: return null
-        for (s in store.lxSupporting(t.source)) {
-            try {
-                val text = ready(store, s.id).lyric(t.source, info)
-                if (!text.isEmpty) return text
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // 这个源没歌词 / 没实现 lyric，试下一个
+        return withTimeoutOrNull(12_000) {
+            for (s in store.lxSupporting(t.source)) {
+                try {
+                    val text = ready(store, s.id).lyric(t.source, info)
+                    if (text.lyric.isNotBlank()) return@withTimeoutOrNull text
+                    if (text.link.isNotBlank()) {
+                        val downloaded = MusicLyricFallback.downloadLink(text.link)
+                        if (downloaded != null) {
+                            return@withTimeoutOrNull downloaded.copy(
+                                tlyric = downloaded.tlyric.ifBlank { text.tlyric }
+                            )
+                        }
+                    }
+                    if (text.tlyric.isNotBlank()) return@withTimeoutOrNull text
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // 这个源没歌词 / 没实现 lyric，试下一个
+                }
             }
+            null
         }
-        return null
     }
 
     /** 一键测试：临时运行时初始化 + 每个声明的平台搜一首（不影响正在用的）。 */

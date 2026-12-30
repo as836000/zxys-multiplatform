@@ -23,6 +23,12 @@ interface NativeVideoPlayer {
     fun load(url: String, userAgent: String, referrer: String, headerFields: String, startSec: Double, speed: Double)
 
     fun pauseVideo(paused: Boolean)
+
+    /**
+     * 纯音频（音乐）：进后台只停 GL 绘制/displayLink，不 pause 音频；影视传 false，进后台照旧 pause。
+     * 每次 load 前由 MpvPlayerEngine 按 PlayRequest.audioOnly 下发。
+     */
+    fun setAudioOnly(audioOnly: Boolean)
     fun seekTo(sec: Double)
     fun seekBy(sec: Double)
     fun changeSpeed(speed: Double)

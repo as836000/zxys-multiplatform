@@ -43,19 +43,19 @@ fun SyncSettings() {
     LaunchedEffect(Unit) { app.refreshSyncTrusted() }
     SettingRow(
         "接收同步",
-        "开接收显示配对码，手机输码把导入的源同步过来（同一个 WiFi）",
+        "开接收显示配对码，手机输码把导入的源和音乐音源同步过来（同一个 WiFi）",
         "接收"
     ) { showReceive = true }
     SettingRow(
         "同步到电视",
-        "输入接收页的 6 位配对码，把本机源地址直连发过去（只地址，不含凭据）",
+        "输入接收页的 6 位配对码，把本机源地址和音乐音源脚本直连发过去（不含账号凭据和插件变量）",
         if (app.syncBusy) "…" else "同步"
     ) { showSend = true }
     // 已记住的发送设备：确认过的手机之后一键推免确认；删了下次要重新确认。
     app.syncTrusted.forEach { (id, name) ->
         SettingRow(
             "已记住：${name.ifBlank { "手机" }}",
-            "这台设备同步过来免确认",
+            "这台设备同步过来免确认（带音乐脚本时仍会问一次）",
             "删除"
         ) { app.removeSyncTrusted(id) }
     }
@@ -229,22 +229,40 @@ private fun SyncSendDialog(onClose: () -> Unit) {
     }
 }
 
-/** 接收端首次同步确认：允许后记住这台手机，之后一键推免确认（设置里可删）。 */
+/**
+ * 接收端同步确认：首次允许后记住这台手机，之后一键推免确认（设置里可删）；
+ * 带音乐音源脚本的包记住过的也要问一次，文案写明脚本个数，确认只管这一包。
+ */
 @Composable
 fun SyncConfirmDialog(prompt: com.linas.zxys.ui.SyncConfirmPrompt) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val allow = remember { FocusRequester() }
+    val hasMusic = prompt.lxCount + prompt.mfCount > 0
     ZxBackHandler(enabled = true) { prompt.answer.complete(false) }
     SheetFrame(onClose = { prompt.answer.complete(false) }, widthTv = 0.56f) {
-        SheetTitle("同步源地址", "「${prompt.deviceName}」想把它的点播源和直播订阅同步到这台电视")
-        Text(
-            "只同步源地址，不含账号凭据。允许后会记住这台设备，之后它同步过来不用再确认（设置 → 多端同步 可删除）。",
-            color = c.text2, fontSize = if (tv) 16.sp else 12.sp
-        )
+        if (hasMusic) {
+            SheetTitle("同步源和音乐音源", "「${prompt.deviceName}」想把它的点播源、直播订阅和音乐音源同步到这台电视")
+            Text(
+                "含音乐音源脚本：洛雪音源 ${prompt.lxCount} 个、MusicFree 插件 ${prompt.mfCount} 个，脚本会在这台上运行，只允许你信任的设备。" +
+                    "MusicFree 插件的变量（可能含 cookie/令牌）不会同步，同步后变量为空，需要的话在这台重新填。" +
+                    if (prompt.rememberDevice) "允许后会记住这台设备，之后不带脚本的同步不用再确认（设置 → 多端同步 可删除）；带脚本的还会再问。"
+                    else "这次确认只管这一包，之后带脚本的同步还会再问。",
+                color = c.text2, fontSize = if (tv) 16.sp else 12.sp
+            )
+        } else {
+            SheetTitle("同步源地址", "「${prompt.deviceName}」想把它的点播源和直播订阅同步到这台电视")
+            Text(
+                "只同步源地址，不含账号凭据。允许后会记住这台设备，之后它同步过来不用再确认（带音乐脚本时仍会问一次，设置 → 多端同步 可删除）。",
+                color = c.text2, fontSize = if (tv) 16.sp else 12.sp
+            )
+        }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ZxButton("允许并记住", primary = true, focusRequester = allow, onClick = { prompt.answer.complete(true) })
+            ZxButton(
+                if (prompt.rememberDevice) "允许并记住" else "允许这一次",
+                primary = true, focusRequester = allow, onClick = { prompt.answer.complete(true) }
+            )
             ZxButton("拒绝", primary = false, onClick = { prompt.answer.complete(false) })
         }
     }

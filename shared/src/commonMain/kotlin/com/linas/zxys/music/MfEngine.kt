@@ -86,14 +86,14 @@ class MfRuntime(private val id: String, private val js: String, private val allo
 
     suspend fun hasMethod(m: String): Boolean = box.evalString("__mf_has_method(" + JsBox.lit(m) + ")") == "true"
 
-    suspend fun invoke(method: String, args: JsonArray, displayName: String): String {
+    suspend fun invoke(method: String, args: JsonArray, displayName: String, timeoutMs: Long = 30_000): String {
         if (!hasMethod(method)) throw MusicException("插件「$displayName」没有实现 $method 方法")
         val d = CompletableDeferred<Pair<Boolean, String>>()
         val cid = lock.withLock { val c = nextCall++; results[c] = d; c }
         box.exec("__mf_call($cid, " + JsBox.lit(method) + ", " + JsBox.lit(args.toString()) + ")")
-        val (ok, payload) = withTimeoutOrNull(30_000) { d.await() } ?: run {
+        val (ok, payload) = withTimeoutOrNull(timeoutMs) { d.await() } ?: run {
             lock.withLock { results.remove(cid) }
-            throw MusicException("插件「$displayName」的 $method 超时（30 秒没有返回结果）")
+            throw MusicException("插件「$displayName」的 $method 超时（${timeoutMs / 1000} 秒没有返回结果）")
         }
         if (!ok) throw MusicException(payload.take(200))
         return payload
@@ -252,7 +252,7 @@ object MfEngine {
             artist = first(info, "artist", "artists", "author", "singer").ifEmpty { "未知歌手" },
             album = first(info, "album", "albumName"),
             durationSec = dur.toInt(),
-            cover = first(info, "artwork", "cover", "pic", "img", "coverImg"),
+            cover = MusicCover.from(info, MusicCover.MF_KEYS),
             raw = info.toString(),
         )
     }
@@ -287,13 +287,25 @@ object MfEngine {
         throw last
     }
 
-    /** 取歌词：插件没实现 getLyric / 回空 / 出错都回 null（播放页显示暂无歌词）。 */
+    /**
+     * 取歌词：插件没实现 getLyric / 回空 / 出错都回 null（调用方走设备端兜底）。
+     * 对齐老 iOS：rawLrc / lrcText 文本优先；只回 lrc / lrcUrl / lyricUrl 外链时宿主下载文本。
+     * 插件调用 8 秒封顶、外链下载 6 秒封顶，不让歌词加载中拖太久。
+     */
     suspend fun lyric(store: MusicStore, t: MusicTrack): MusicLyricText? {
         return try {
             val rt = runtime(store, t.source)
+            if (!rt.hasMethod("getLyric")) return null
             val item = parseJsonOrNull(t.raw) ?: JsonObject(emptyMap())
-            val raw = rt.invoke("getLyric", JsonArray(listOf(item)), displayName(store, t.source))
-            MusicLyrics.fromJson(parseJsonOrNull(raw)).takeIf { !it.isEmpty }
+            val raw = rt.invoke("getLyric", JsonArray(listOf(item)), displayName(store, t.source), timeoutMs = 8_000)
+            val text = MusicLyrics.fromJson(parseJsonOrNull(raw))
+            when {
+                text.lyric.isNotBlank() -> text
+                text.link.isNotBlank() -> MusicLyricFallback.downloadLink(text.link)
+                    ?.let { it.copy(tlyric = it.tlyric.ifBlank { text.tlyric }) }
+                text.tlyric.isNotBlank() -> text
+                else -> null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -342,7 +354,7 @@ object MfEngine {
     private fun topListOf(pluginId: String, pluginName: String, group: String, sheet: JsonObject): MusicTopList? {
         val title = first(sheet, "title", "name")
         if (title.isEmpty()) return null
-        return MusicTopList(pluginId, pluginName, group, title, first(sheet, "artwork", "cover", "pic", "img"), sheet.toString())
+        return MusicTopList(pluginId, pluginName, group, title, MusicCover.from(sheet, MusicCover.MF_KEYS), sheet.toString())
     }
 
     /** 打开一张榜：getTopListDetail(榜单项, 页码) 常见回 { musicList: [...] }，也容错 data / list / 直接数组。 */
@@ -427,6 +439,17 @@ object MfEngine {
         else -> null
     }
 
+    /**
+     * 订阅 JSON 文本导入（本地 .json 文件 / 粘贴的订阅）：形状与链接订阅同一套
+     * （{plugins:[{name,url,version}]}、{plugin:[...]} 或裸数组，见 subscriptionEntries），
+     * 逐条下载安装、单条失败只记那一行不中断其余。不是订阅形状回 null，调用方自己报错 / 当脚本。
+     */
+    suspend fun importSubscriptionText(store: MusicStore, text: String): List<String>? {
+        val entries = subscriptionEntries(text) ?: return null
+        if (entries.isEmpty()) throw MusicException("订阅里没有插件条目")
+        return importSubscriptionEntries(store, entries)
+    }
+
     /** 链接导入：订阅 JSON（{plugins:[{name,url,version}]} 或数组）就逐个装，否则当单个插件脚本。 */
     suspend fun importAuto(store: MusicStore, url: String): List<String> {
         val text = download(url)
@@ -434,6 +457,11 @@ object MfEngine {
             val m = importPlugin(store, text)
             return listOf("${m.name}：已安装 v${m.version}")
         }
+        if (entries.isEmpty()) throw MusicException("订阅里没有插件条目")
+        return importSubscriptionEntries(store, entries)
+    }
+
+    private suspend fun importSubscriptionEntries(store: MusicStore, entries: List<JsonObject>): List<String> {
         return withTimeoutOrNull(120_000) {
             coroutineScope {
                 entries.map { e ->

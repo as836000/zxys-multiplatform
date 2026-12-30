@@ -5,8 +5,9 @@ import Shared
 /// 把 Kotlin 的 ComposeUIViewController 包成 SwiftUI 视图
 struct ComposeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        // 3期：把 MPV 播放器工厂交给共享层（Kotlin MpvPlayerEngine 通过它建 mpv）
-        MainViewControllerKt.MainViewController(factory: MPVPlayerFactory())
+        // 3期：把 MPV 播放器工厂交给共享层（Kotlin MpvPlayerEngine 通过它建 mpv）；
+        // 音乐后台播放的锁屏实现一并注入（NowPlayingCenter 单例）
+        MainViewControllerKt.MainViewController(factory: MPVPlayerFactory(), nowPlaying: NowPlayingCenter.shared)
     }
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }

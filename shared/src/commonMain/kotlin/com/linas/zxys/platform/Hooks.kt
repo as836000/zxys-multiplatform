@@ -53,6 +53,41 @@ object DeviceControls {
     var toggleFullscreen: (() -> Unit)? = null
 }
 
+/** 锁屏 / 控制中心正在播放信息（音乐专用；影视直播不写）。 */
+data class NowPlayingInfo(
+    val title: String,
+    val artist: String = "",
+    val album: String = "",
+    val coverUrl: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playing: Boolean = false,
+    val rate: Float = 1f,
+    val hasNext: Boolean = false,
+    val hasPrevious: Boolean = false,
+)
+
+/**
+ * 音乐后台播放钩子（照本文件既有注入模式，不走 expect/actual）：
+ * - iOS 在 MainViewController 注入 Swift 实现（NowPlayingCenter：MPNowPlayingInfoCenter + MPRemoteCommandCenter
+ *   + AVAudioSession 会话切换），并把远程命令回调到下面 onPlay 等字段；
+ * - 安卓 / 桌面不注入，update/clear/activateSession 为空实现（音乐进后台不被共享层 stop，但无锁屏信息；
+ *   安卓缺前台服务/媒体会话，见交付说明）。
+ * 远程命令回调由 PlayerController 在音乐会话 start 时登记、dispose 时按身份清掉；返回 false = 命令不适用。
+ */
+object NowPlaying {
+    var update: ((NowPlayingInfo) -> Unit)? = null
+    var clear: (() -> Unit)? = null
+    /** 起播时切音频会话：music=true 用 .playback/.default，false 用 .playback/.moviePlayback（iOS 实现，两者都重新 setActive）。 */
+    var activateSession: ((music: Boolean) -> Unit)? = null
+    var onPlay: (() -> Boolean)? = null
+    var onPause: (() -> Boolean)? = null
+    var onToggle: (() -> Boolean)? = null
+    var onNext: (() -> Boolean)? = null
+    var onPrevious: (() -> Boolean)? = null
+    var onSeek: ((positionMs: Long) -> Boolean)? = null
+}
+
 /** 前后台（安卓 onStart/onStop 写）：播放页进后台存断点+停流，回前台从原进度重起（旧版审查第 1 条）。 */
 object BackBridge {
     /** 0.4.2：App 根部登记的返回分发（桌面窗口级 Esc / 鼠标后退键调它）；返回 false = 已经没有可返回的了。 */
@@ -133,12 +168,24 @@ object DeviceInfo {
 /** 本期：系统文件选择器选中的文件（uri/path 不透明、显示名）。 */
 data class PickedFile(val uri: String, val name: String = "")
 
+/**
+ * 音源脚本文件（本地文件导入）：文件名 + 已读出的文本。
+ * 读不出来 / 太大 / 扩展名不对时 [error] 写原因、[text] 为空，调用方逐条回显、不中断其余文件。
+ */
+data class PickedScriptFile(val name: String, val text: String = "", val error: String = "")
+
 object FilePicker {
     var pickApk: (suspend () -> com.linas.zxys.adb.ApkSource?)? = null
     /** 0.4.29：选壁纸文件（图片或 mp4）推到电视桌面壁纸目录；未注入 = 该平台本期不支持。 */
     var pickWallpaperFile: (suspend () -> com.linas.zxys.adb.ApkSource?)? = null
     /** 本期：选外挂字幕文件（srt/ass/vtt 等；安卓系统选择器，未注入 = 该平台本期不支持）。 */
     var pickSubtitleFile: (suspend () -> PickedFile?)? = null
+    /**
+     * 本地文件导入音源脚本：多选 .js / .json，逐个读成文本回（扩展名由平台端先验一遍、
+     * 调用方按洛雪 / MusicFree 再验）。取消回 null（与上面单选钩子一致）；
+     * 未注入 = 该平台不支持；盒子没有系统选择器时平台端抛带文案的异常，调用方显示。
+     */
+    var pickScriptFiles: (suspend () -> List<PickedScriptFile>?)? = null
     /** 0.4.9：桌面把 .apk / .zip 拖进窗口 → 工具箱页登记的接收者（不在工具箱页时为 null，拖进来不处理）。 */
     var onDropped: ((suspend () -> com.linas.zxys.adb.ApkSource?) -> Unit)? = null
 }

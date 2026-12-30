@@ -86,8 +86,17 @@ class RouteKeyTracker {
 /** 0.4.34：导航入口里「收藏」换成「资源库」；Fav 保留（收藏页代码与数据不删，只是不再作为导航入口）。 */
 enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Fav("收藏"), Library("资源库"), Mine("我的") }
 
-/** 同步首次确认弹窗：某台手机第一次直推过来，电视上点允许才收并记住它。 */
-class SyncConfirmPrompt(val deviceName: String, val answer: CompletableDeferred<Boolean>)
+/**
+ * 同步确认弹窗：某台手机第一次直推过来，电视上点允许才收并记住它；
+ * 包里带音乐音源脚本时记住过的设备也要再问一次（lxCount/mfCount > 0，rememberDevice=false 只管这一包）。
+ */
+class SyncConfirmPrompt(
+    val deviceName: String,
+    val answer: CompletableDeferred<Boolean>,
+    val lxCount: Int = 0,
+    val mfCount: Int = 0,
+    val rememberDevice: Boolean = true
+)
 
 /** 首页「继续观看」一条（来自断点 watch_progress.json）。 */
 data class ContinueEntry(val p: WatchProgress, val pic: String, val src: VodSource?)
@@ -380,20 +389,47 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         syncReceive = null
     }
 
-    /** 收到手机同步包：合并导入、刷新列表、弹窗报条数，返回给手机的结果 JSON。 */
-    private suspend fun onSyncPayload(payload: String, fromPush: Boolean = false): String {
+    /** 弹窗问一次同步确认，等最长 55 秒（手机等 65 秒），超时/拒绝返 false。 */
+    private suspend fun askSyncConfirm(device: String, lxCount: Int, mfCount: Int, rememberDevice: Boolean): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        withContext(Dispatchers.Main) {
+            syncConfirm?.answer?.complete(false)
+            syncConfirm = SyncConfirmPrompt(device.ifBlank { "手机" }, answer, lxCount, mfCount, rememberDevice)
+        }
+        val allowed = withTimeoutOrNull(55_000) { answer.await() } ?: false
+        withContext(Dispatchers.Main) {
+            if (syncConfirm?.answer === answer) syncConfirm = null
+        }
+        return allowed
+    }
+
+    /**
+     * 收到手机同步包：合并导入、刷新列表、弹窗报条数，返回给手机的结果 JSON。
+     * 带音乐脚本的包没确认过（令牌路直达这里）先弹窗问，确认才装；直推路已在 onSyncPush 问过。
+     */
+    private suspend fun onSyncPayload(payload: String, fromPush: Boolean = false, musicConfirmed: Boolean = false): String {
+        if (!musicConfirmed) {
+            val peek = com.linas.zxys.data.MultiSync.peek(payload)
+            if (peek != null && peek.hasMusic) {
+                if (!askSyncConfirm(peek.device, peek.lxCount, peek.mfCount, rememberDevice = false)) {
+                    syncStatus = "已拒绝${peek.device.ifBlank { "手机" }}的同步"
+                    return """{"ok":false,"msg":"电视上拒绝了这次同步"}"""
+                }
+            }
+        }
         return try {
             val r = com.linas.zxys.data.MultiSync.applyPayload(stores, payload)
             vod.refreshSources()
             if (r.addedLive > 0) liveState().reload()
             vod.ensureStarted()
             importTick++
-            syncStatus = "已收到${r.device.ifBlank { "手机" }}同步：点播源 ${r.totalVod} 个（新增 ${r.addedVod}）、直播订阅 ${r.totalLive} 个（新增 ${r.addedLive}）"
+            syncStatus = "已收到${r.device.ifBlank { "手机" }}同步：点播源 ${r.totalVod} 个（新增 ${r.addedVod}）、直播订阅 ${r.totalLive} 个（新增 ${r.addedLive}）" +
+                if (r.totalLx + r.totalMf > 0) "、洛雪音源 ${r.totalLx} 个（新增 ${r.addedLx}）、MusicFree 插件 ${r.totalMf} 个（新增 ${r.addedMf}）" else ""
             toast(syncStatus)
             // 令牌路一次性，服务端收完自停，清掉接收状态关接收页；
             // 配对码直推路接收页还开着可继续收，不清。
             if (!fromPush) syncReceive = null
-            """{"ok":true,"addedVod":${r.addedVod},"addedLive":${r.addedLive}}"""
+            """{"ok":true,"addedVod":${r.addedVod},"addedLive":${r.addedLive},"addedLx":${r.addedLx},"addedMf":${r.addedMf}}"""
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -406,29 +442,26 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
 
     /**
      * 自动发现直推（无令牌）：记住过的手机直接收；第一次弹窗确认，允许才收并记住，
-     * 之后一键推免确认。确认等最长 55 秒（手机等 65 秒），超时/拒绝回失败 JSON。
+     * 之后一键推免确认。例外：包里带音乐音源脚本时记住过的也要弹窗确认一次——
+     * /sync-push 不验配对码、senderId 可伪造，不能凭记住就装脚本；无音乐的同步保持免确认。
+     * 确认等最长 55 秒（手机等 65 秒），超时/拒绝回失败 JSON。
      */
     private suspend fun onSyncPush(payload: String): String {
-        val (senderId, device) = com.linas.zxys.data.MultiSync.peekSender(payload)
+        val peek = com.linas.zxys.data.MultiSync.peek(payload)
             ?: return """{"ok":false,"msg":"收到的不是同步包"}"""
-        if (!stores.isSyncTrusted(senderId)) {
-            val answer = CompletableDeferred<Boolean>()
-            withContext(Dispatchers.Main) {
-                syncConfirm?.answer?.complete(false)
-                syncConfirm = SyncConfirmPrompt(device.ifBlank { "手机" }, answer)
-            }
-            val allowed = withTimeoutOrNull(55_000) { answer.await() } ?: false
-            withContext(Dispatchers.Main) {
-                if (syncConfirm?.answer === answer) syncConfirm = null
-            }
+        val trusted = stores.isSyncTrusted(peek.senderId)
+        if (!trusted || peek.hasMusic) {
+            val allowed = askSyncConfirm(peek.device, peek.lxCount, peek.mfCount, rememberDevice = !trusted)
             if (!allowed) {
-                syncStatus = "已拒绝${device.ifBlank { "手机" }}的同步"
+                syncStatus = "已拒绝${peek.device.ifBlank { "手机" }}的同步"
                 return """{"ok":false,"msg":"电视上拒绝了这次同步"}"""
             }
-            stores.addSyncTrusted(senderId, device.ifBlank { "手机" })
-            withContext(Dispatchers.Main) { refreshSyncTrusted() }
+            if (!trusted) {
+                stores.addSyncTrusted(peek.senderId, peek.device.ifBlank { "手机" })
+                withContext(Dispatchers.Main) { refreshSyncTrusted() }
+            }
         }
-        return onSyncPayload(payload, fromPush = true)
+        return onSyncPayload(payload, fromPush = true, musicConfirmed = true)
     }
 
     /**
@@ -485,12 +518,13 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     fun sendSyncToTv(tv: com.linas.zxys.platform.SyncTvDevice, onDone: (Boolean) -> Unit = {}) {
         if (syncBusy) return
         syncBusy = true
-        syncStatus = "正在同步到「${tv.name}」，第一次要在电视上点允许…"
+        syncStatus = "正在同步到「${tv.name}」，第一次或带音乐脚本要在电视上点允许…"
         scope.launch {
             try {
                 val r = com.linas.zxys.data.MultiSync.sendToDiscovered(stores, tv.host, tv.port, syncDeviceName())
                 stores.saveSyncTarget("${tv.host}:${tv.port}")
-                syncStatus = "已同步到「${tv.name}」：点播源 ${r.sentVod} 个（电视新增 ${r.addedVod}）、直播订阅 ${r.sentLive} 个（新增 ${r.addedLive}）"
+                syncStatus = "已同步到「${tv.name}」：点播源 ${r.sentVod} 个（电视新增 ${r.addedVod}）、直播订阅 ${r.sentLive} 个（新增 ${r.addedLive}）" +
+                    if (r.sentLx + r.sentMf > 0) "、洛雪音源 ${r.sentLx} 个（新增 ${r.addedLx}）、MusicFree 插件 ${r.sentMf} 个（新增 ${r.addedMf}）" else ""
                 toast("已同步到电视")
                 onDone(true)
             } catch (e: CancellationException) {
@@ -517,7 +551,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             try {
                 val r = com.linas.zxys.data.MultiSync.sendTo(stores, target, syncDeviceName())
                 stores.saveSyncTarget("${target.host}:${target.port}")
-                syncStatus = "已同步到电视：点播源 ${r.sentVod} 个（电视新增 ${r.addedVod}）、直播订阅 ${r.sentLive} 个（新增 ${r.addedLive}）"
+                syncStatus = "已同步到电视：点播源 ${r.sentVod} 个（电视新增 ${r.addedVod}）、直播订阅 ${r.sentLive} 个（新增 ${r.addedLive}）" +
+                    if (r.sentLx + r.sentMf > 0) "、洛雪音源 ${r.sentLx} 个（新增 ${r.addedLx}）、MusicFree 插件 ${r.sentMf} 个（新增 ${r.addedMf}）" else ""
                 toast("已同步到电视")
                 onDone(true)
             } catch (e: kotlinx.coroutines.CancellationException) {

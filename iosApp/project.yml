@@ -31,6 +31,9 @@ targets:
         UILaunchScreen: {}
         # Compose Multiplatform 在 ProMotion 屏上需要这个键，否则启动时报错
         CADisableMinimumFrameDurationOnPhone: true
+        # 音乐后台播放：只豁免音乐，影视/直播进后台仍由共享层停流（PlayerController 按 zxmusic 区分）
+        UIBackgroundModes:
+          - audio
         UIRequiresFullScreen: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

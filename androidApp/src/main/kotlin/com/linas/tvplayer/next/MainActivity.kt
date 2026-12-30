@@ -33,6 +33,11 @@ class MainActivity : ComponentActivity() {
     private val wallpaperLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         wallpaperWaiter?.complete(uri); wallpaperWaiter = null
     }
+    // 本地文件导入音源脚本（.js / .json 多选，系统选择器；取消回空列表）
+    private var scriptWaiter: kotlinx.coroutines.CompletableDeferred<List<android.net.Uri>>? = null
+    private val scriptLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        scriptWaiter?.complete(uris); scriptWaiter = null
+    }
     private fun displayName(uri: android.net.Uri): String = runCatching {
         contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
@@ -58,6 +63,7 @@ class MainActivity : ComponentActivity() {
         installFilePicker()
         installWallpaperPicker()
         installSubtitlePicker()
+        installScriptPicker()
         installSelfUpdate()
         handleIntent(intent)
         setContent { App(isTv = isTv) }
@@ -182,6 +188,64 @@ class MainActivity : ComponentActivity() {
             if (!ok) return@pickSub null
             val uri = waiter.await() ?: return@pickSub null
             com.linas.zxys.platform.PickedFile(uri.toString(), displayName(uri))
+        }
+    }
+
+    /**
+     * 本地文件导入音源脚本：系统选择器多选（MIME 放行全部、扩展名在代码里验，
+     * .js 的 MIME 各家文件管理器报得五花八门、按 MIME 过滤会把脚本藏掉）。
+     * 逐个读成文本，读不出来 / 太大 / 扩展名不对只记那一个的 error、不中断其余；
+     * 取消回 null；盒子没有系统选择器抛带文案的异常，管理弹窗直接显示。
+     */
+    private fun installScriptPicker() {
+        com.linas.zxys.platform.FilePicker.pickScriptFiles = pickScript@{
+            val waiter = kotlinx.coroutines.CompletableDeferred<List<android.net.Uri>>()
+            var noPicker = false
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                scriptWaiter?.complete(emptyList())
+                scriptWaiter = waiter
+                try {
+                    scriptLauncher.launch(arrayOf("*/*"))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    noPicker = true
+                    waiter.complete(emptyList())
+                } catch (_: Throwable) {
+                    noPicker = true
+                    waiter.complete(emptyList())
+                }
+            }
+            if (noPicker) throw IllegalStateException("这台设备没有系统文件选择器（电视盒子常见），请在手机或电脑上从文件导入，或粘贴链接 / 脚本")
+            val uris = waiter.await()
+            if (uris.isEmpty()) return@pickScript null
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                uris.map { uri ->
+                    val name = displayName(uri).ifBlank { uri.lastPathSegment?.substringAfterLast('/') ?: "未命名文件" }
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (ext != "js" && ext != "json") {
+                        return@map com.linas.zxys.platform.PickedScriptFile(name, error = "跳过，不是 .js / .json 文件")
+                    }
+                    try {
+                        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                if (out.size() > 10 * 1024 * 1024) break
+                            }
+                            out.toByteArray()
+                        } ?: throw IllegalStateException("读不了这个文件（权限已失效，请重新选择）")
+                        if (bytes.size > 10 * 1024 * 1024) {
+                            com.linas.zxys.platform.PickedScriptFile(name, error = "文件太大（超过 10MB），不像音源脚本")
+                        } else {
+                            com.linas.zxys.platform.PickedScriptFile(name, com.linas.zxys.data.decodeText(bytes))
+                        }
+                    } catch (e: Throwable) {
+                        com.linas.zxys.platform.PickedScriptFile(name, error = "读不出来：${(e.message ?: "").take(60)}")
+                    }
+                }
+            }
         }
     }
 

@@ -257,7 +257,13 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         else ZxImage((args as? VodArgs)?.pic.orEmpty(), Modifier.fillMaxSize())
         if (isMusic) {
             Box(Modifier.fillMaxSize().onFocusChanged { childFocused = it.hasFocus && !it.isFocused }) {
-                MusicPlayerUi(ctl, (args as? VodArgs)?.pic.orEmpty()) { app.pop() }
+                MusicPlayerUi(
+                    ctl,
+                    // fallbackCover 随当前曲目走，别固定首点那首的封面（args.pic 是点进来那首）
+                    ctl.playList.getOrNull(ctl.curIdx)
+                        ?.let { com.linas.zxys.ui.library.LazyPlay.parseMusic(it.url)?.cover }
+                        .orEmpty(),
+                ) { app.pop() }
             }
         }
         if (!isMusic) GestureLayer(ctl, onTap = {
