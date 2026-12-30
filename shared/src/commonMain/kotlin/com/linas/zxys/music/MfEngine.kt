@@ -186,6 +186,17 @@ class MfRuntime(private val id: String, private val js: String, private val allo
     }
 }
 
+/** MF 插件榜单里的一张榜（getTopLists 回的歌单项）。[raw] 是原样交还 getTopListDetail 的 JSON 文本。 */
+data class MusicTopList(
+    val pluginId: String,
+    val pluginName: String,
+    /** 分组名（如「官方榜」），插件没分组时为空。 */
+    val group: String,
+    val title: String,
+    val cover: String = "",
+    val raw: String,
+)
+
 /** MusicFree 引擎（旧 MFEngine / MFPluginStore）。 */
 object MfEngine {
     private val runtimes = HashMap<String, MfRuntime>()
@@ -274,6 +285,78 @@ object MfEngine {
             }
         }
         throw last
+    }
+
+    /** 取歌词：插件没实现 getLyric / 回空 / 出错都回 null（播放页显示暂无歌词）。 */
+    suspend fun lyric(store: MusicStore, t: MusicTrack): MusicLyricText? {
+        return try {
+            val rt = runtime(store, t.source)
+            val item = parseJsonOrNull(t.raw) ?: JsonObject(emptyMap())
+            val raw = rt.invoke("getLyric", JsonArray(listOf(item)), displayName(store, t.source))
+            MusicLyrics.fromJson(parseJsonOrNull(raw)).takeIf { !it.isEmpty }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 榜单探测：插件实现了 getTopLists 才有榜单（常见回 [{ title: 分组, data: [榜单项] }]，
+     * 也有直接回榜单项数组、或包一层 data）。没实现 / 出错回空，音乐页走「推荐」兜底，不冒充榜单。
+     */
+    suspend fun topLists(store: MusicStore, id: String): List<MusicTopList> {
+        return try {
+            val rt = runtime(store, id)
+            if (!rt.hasMethod("getTopLists")) return emptyList()
+            val raw = rt.invoke("getTopLists", JsonArray(emptyList()), displayName(store, id))
+            val parsed = parseJsonOrNull(raw)
+            val groups: List<JsonObject> = when (parsed) {
+                is JsonArray -> parsed.mapNotNull { it as? JsonObject }
+                is JsonObject -> (parsed.optJSONArray("data") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+                else -> emptyList()
+            }
+            val name = displayName(store, id)
+            val out = ArrayList<MusicTopList>()
+            for (g in groups) {
+                val sheets = g.optJSONArray("data")
+                if (sheets != null) {
+                    val groupTitle = first(g, "title", "name")
+                    for (e in sheets) {
+                        val sheet = e as? JsonObject ?: continue
+                        topListOf(id, name, groupTitle, sheet)?.let { out += it }
+                    }
+                } else {
+                    topListOf(id, name, "", g)?.let { out += it }
+                }
+                if (out.size >= 60) break
+            }
+            out.take(60)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun topListOf(pluginId: String, pluginName: String, group: String, sheet: JsonObject): MusicTopList? {
+        val title = first(sheet, "title", "name")
+        if (title.isEmpty()) return null
+        return MusicTopList(pluginId, pluginName, group, title, first(sheet, "artwork", "cover", "pic", "img"), sheet.toString())
+    }
+
+    /** 打开一张榜：getTopListDetail(榜单项, 页码) 常见回 { musicList: [...] }，也容错 data / list / 直接数组。 */
+    suspend fun topListTracks(store: MusicStore, top: MusicTopList, page: Int = 1): List<MusicTrack> {
+        val rt = runtime(store, top.pluginId)
+        val item = parseJsonOrNull(top.raw) ?: JsonObject(emptyMap())
+        val raw = rt.invoke("getTopListDetail", JsonArray(listOf(item, JsonPrimitive(page))), top.pluginName)
+        val parsed = parseJsonOrNull(raw) ?: throw MusicException("榜单返回的不是合法 JSON")
+        val list = when (parsed) {
+            is JsonObject -> parsed.optJSONArray("musicList") ?: parsed.optJSONArray("data") ?: parsed.optJSONArray("list") ?: JsonArray(emptyList())
+            is JsonArray -> parsed
+            else -> JsonArray(emptyList())
+        }
+        return list.mapIndexedNotNull { i, e -> (e as? JsonObject)?.let { toTrack(it, top.pluginId, top.pluginName, i) } }
     }
 
     suspend fun test(store: MusicStore, id: String): String {

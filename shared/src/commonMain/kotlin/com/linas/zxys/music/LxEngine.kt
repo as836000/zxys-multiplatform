@@ -76,6 +76,7 @@ class LxRuntime(private val src: LxSource, private val raw: String) {
     private var initD: CompletableDeferred<Map<String, List<String>>>? = null
     private val musicReqs = HashMap<String, CompletableDeferred<String>>()
     private val searchReqs = HashMap<String, Pair<CompletableDeferred<List<MusicTrack>>, String>>()
+    private val lyricReqs = HashMap<String, CompletableDeferred<MusicLyricText>>()
     private val http = HashMap<String, Job>()
     private val lock = kotlinx.atomicfu.locks.reentrantLock()
     var supported: Map<String, List<String>> = emptyMap()
@@ -172,12 +173,43 @@ class LxRuntime(private val src: LxSource, private val raw: String) {
         }
     }
 
+    /**
+     * 取歌词：action=lyric，info 只带 musicInfo（洛雪自定义源协议）。
+     * 脚本没实现 lyric 会回错误 / 超时，调用方按「暂无歌词」处理，不影响播放。
+     */
+    suspend fun lyric(platform: String, musicInfo: JsonObject): MusicLyricText {
+        val rk = com.linas.zxys.data.randomId()
+        val d = CompletableDeferred<MusicLyricText>()
+        locked { lyricReqs[rk] = d }
+        val payload = buildJsonObject {
+            put("requestKey", rk)
+            putJsonObject("data") {
+                put("source", platform); put("action", "lyric")
+                putJsonObject("info") { put("musicInfo", musicInfo) }
+            }
+        }
+        try {
+            callJsNow("request", payload.toString())
+            return withTimeoutOrNull(15_000) { d.await() } ?: run {
+                callJs("__cancel_music_request__", JsBox.lit(rk))
+                throw MusicException("音源脚本 15 秒没返回歌词")
+            }
+        } catch (e: CancellationException) {
+            // 切歌 / 离开播放页：通知脚本丢弃迟到回包
+            callJs("__cancel_music_request__", JsBox.lit(rk))
+            throw e
+        } finally {
+            locked { lyricReqs.remove(rk) }
+        }
+    }
+
     fun teardown() {
         initD?.completeExceptionally(MusicException("音源已卸载"))
         locked {
             musicReqs.values.forEach { it.completeExceptionally(MusicException("音源已卸载")) }
             searchReqs.values.forEach { it.first.completeExceptionally(MusicException("音源已卸载")) }
-            musicReqs.clear(); searchReqs.clear()
+            lyricReqs.values.forEach { it.completeExceptionally(MusicException("音源已卸载")) }
+            musicReqs.clear(); searchReqs.clear(); lyricReqs.clear()
             http.values.forEach { it.cancel() }; http.clear()
         }
         box.close()
@@ -192,8 +224,12 @@ class LxRuntime(private val src: LxSource, private val raw: String) {
             "response" -> {
                 val k = o.optString("requestKey")
                 val search = locked { searchReqs.remove(k) }
-                if (search != null) handleSearchResponse(o, search.first, search.second)
-                else locked { musicReqs.remove(k) }?.let { handleMusicResponse(o, it) }
+                val lyric = if (search == null) locked { lyricReqs.remove(k) } else null
+                when {
+                    search != null -> handleSearchResponse(o, search.first, search.second)
+                    lyric != null -> handleLyricResponse(o, lyric)
+                    else -> locked { musicReqs.remove(k) }?.let { handleMusicResponse(o, it) }
+                }
             }
         }
     }
@@ -219,6 +255,17 @@ class LxRuntime(private val src: LxSource, private val raw: String) {
         val url = o.optJSONObject("result")?.optJSONObject("data")?.optString("url").orEmpty()
         if (url.startsWith("http://") || url.startsWith("https://")) d.complete(url)
         else d.completeExceptionally(MusicException("脚本返回的不是有效的播放地址"))
+    }
+
+    private fun handleLyricResponse(o: JsonObject, d: CompletableDeferred<MusicLyricText>) {
+        if (!o.optBoolean("status", false)) {
+            d.completeExceptionally(MusicException(o.optString("errorMessage").ifBlank { "脚本未返回歌词" })); return
+        }
+        // 常见形状 result.data = { lyric, tlyric }；也有脚本直接回字符串、或把歌词字段放在 result 层，MusicLyrics.fromJson 容错抠
+        val data = o.optJSONObject("result")?.get("data")
+        val text = MusicLyrics.fromJson(data).takeIf { !it.isEmpty } ?: MusicLyrics.fromJson(o.optJSONObject("result"))
+        if (text.isEmpty) d.completeExceptionally(MusicException("脚本返回的歌词是空的"))
+        else d.complete(text)
     }
 
     private fun handleSearchResponse(o: JsonObject, d: CompletableDeferred<List<MusicTrack>>, platform: String) {
@@ -320,10 +367,14 @@ class LxRuntime(private val src: LxSource, private val raw: String) {
             val iv = s("interval")
             var dur = (iv.toDoubleOrNull() ?: 0.0).toInt() / 1000
             if (dur == 0 && iv.contains(':')) dur = iv.split(':').fold(0) { acc, p -> acc * 60 + (p.trim().toIntOrNull() ?: 0) }
-            val info = buildJsonObject {
-                put("songmid", songmid); put("hash", hash.ifEmpty { songmid }); put("source", platform)
-                put("name", title); put("singer", s("singer")); put("album", s("album"))
-            }
+            // 原始条目整份留作 musicInfo 交还脚本：取地址 / 歌词常要 albumId、types 等搜索时给的字段，只留几个字段会取不到
+            val info = JsonObject(
+                d + mapOf(
+                    "songmid" to JsonPrimitive(songmid),
+                    "hash" to JsonPrimitive(hash.ifEmpty { songmid }),
+                    "source" to JsonPrimitive(platform),
+                )
+            )
             return MusicTrack(MusicKind.LX, platform, LxPlatforms.name(platform), title, s("singer"), s("album"), dur, s("img"), info.toString())
         }
     }
@@ -415,6 +466,22 @@ object LxEngine {
             }
         }
         throw last
+    }
+
+    /** 取歌词：支持该平台的已启用源挨个试；全拿不到回 null（播放页显示暂无歌词，不报错打扰）。 */
+    suspend fun lyric(store: MusicStore, t: MusicTrack): MusicLyricText? {
+        val info = parseJsonOrNull(t.raw) as? JsonObject ?: return null
+        for (s in store.lxSupporting(t.source)) {
+            try {
+                val text = ready(store, s.id).lyric(t.source, info)
+                if (!text.isEmpty) return text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 这个源没歌词 / 没实现 lyric，试下一个
+            }
+        }
+        return null
     }
 
     /** 一键测试：临时运行时初始化 + 每个声明的平台搜一首（不影响正在用的）。 */

@@ -207,6 +207,7 @@ object SearchFilter {
 
     fun findSourceFor(item: VodItem, sources: List<VodSource>): VodSource? {
         if (item.sourceId == BiliDirect.SOURCE.id) return BiliDirect.SOURCE
+        if (item.sourceId == JuchangDirect.SOURCE.id) return JuchangDirect.SOURCE
         val tag = item.sourceId.ifBlank { null }
         if (tag != null) {
             sources.firstOrNull { it.id == tag }?.let { return it }

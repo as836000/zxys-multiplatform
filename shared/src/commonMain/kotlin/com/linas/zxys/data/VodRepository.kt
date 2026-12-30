@@ -47,6 +47,7 @@ class VodRepository(
 
     suspend fun detail(src: VodSource, vodId: String): Result<VodDetail> {
         if (src.id == BiliDirect.SOURCE.id) return BiliDirect.detail(vodId)
+        if (src.id == JuchangDirect.SOURCE.id) return JuchangDirect.detail(vodId)
         val engine = engineFor(src)
         return engine?.detail(src, vodId) ?: VodClient.detail(src.api, vodId, src.isXmlCms)
     }
@@ -75,12 +76,22 @@ class VodRepository(
         val all = mutableListOf<VodItem>()
         val errs = mutableListOf<String>()
         val deferreds = targets.map { src -> src to async { searchOne(src, wd) } }
-        // B站设备端直连（家里网络搜，采集站机房出口被风控采不到）：聚合搜索时并行带上，失败静默不报错行。
-        if (includeBili) launch {
-            val bili = try { BiliDirect.search(wd) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-            if (bili.isNotEmpty()) {
-                all += bili
-                onUpdate(SearchFilter.aggregate(all.toList()), errs.toList())
+        // B站/剧场TV设备端直连（家里网络搜，采集站机房出口被风控/人机验证拦）：聚合搜索时并行带上，
+        // 各自超时封顶、失败静默不报错行，不拖慢其他源。includeBili 是聚合直连总开关（界面聚合开关）。
+        if (includeBili) {
+            launch {
+                val bili = try { BiliDirect.search(wd) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                if (bili.isNotEmpty()) {
+                    all += bili
+                    onUpdate(SearchFilter.aggregate(all.toList()), errs.toList())
+                }
+            }
+            launch {
+                val juchang = try { JuchangDirect.search(wd) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                if (juchang.isNotEmpty()) {
+                    all += juchang
+                    onUpdate(SearchFilter.aggregate(all.toList()), errs.toList())
+                }
             }
         }
         deferreds.map { (src, d) ->
@@ -112,7 +123,8 @@ class VodRepository(
     suspend fun resolveAltSourceLineEpisodes(source: VodSource, vodId: String, epName: String, fallbackIndex: Int = -1): List<AltSourceEp> =
         withTimeoutOrNull(PlayerConfig.resolveTimeoutMs) {
             val engine = engineFor(source)
-            val d = (engine?.detail(source, vodId) ?: VodClient.detail(source.api, vodId, source.isXmlCms)).getOrNull()
+            // 统一走 detail() 分发：备选源可能是 B站/剧场TV合成直连源，直接打 CMS 接口拿不到详情
+            val d = detail(source, vodId).getOrNull()
                 ?: return@withTimeoutOrNull emptyList()
             val out = mutableListOf<AltSourceEp>()
             for (line in d.lines) {

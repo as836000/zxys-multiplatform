@@ -165,12 +165,12 @@ globalThis.lx_setup = (key, id, name, description, version, author, homepage, ra
     local: [],
   };
   const supportActions = {
-    kw: ['musicUrl'],
-    kg: ['musicUrl'],
-    tx: ['musicUrl'],
-    wy: ['musicUrl'],
-    mg: ['musicUrl'],
-    xm: ['musicUrl'],
+    kw: ['musicUrl', 'lyric'],
+    kg: ['musicUrl', 'lyric'],
+    tx: ['musicUrl', 'lyric'],
+    wy: ['musicUrl', 'lyric'],
+    mg: ['musicUrl', 'lyric'],
+    xm: ['musicUrl', 'lyric'],
     local: ['musicUrl', 'lyric', 'pic'],
   };
 
@@ -237,6 +237,15 @@ globalThis.lx_setup = (key, id, name, description, version, author, homepage, ra
                 url: response,
               },
             };
+          } else if (data.action === 'lyric') {
+            // 脚本回 {lyric, tlyric}（也有只回歌词字符串的）；原样回传，原生侧容错抠字段。
+            if (typeof response === 'string') {
+              result = { source: data.source, action: data.action, data: { lyric: response } };
+            } else if (typeof response === 'object' && response !== null) {
+              result = { source: data.source, action: data.action, data: response };
+            } else {
+              throw new Error('脚本未返回歌词');
+            }
           } else if (data.action === 'search') {
             // 脚本回 {list,total,limit,page,source}，原样回传；原生侧做字段映射。
             // search 不在 init 声明的 actions 里，但分发认，不看声明。

@@ -85,6 +85,10 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
     val scope = rememberCoroutineScope()
     val engine = remember { previewEngine ?: PlayerEngines.create(live = args is LiveArgs) }
     val ctl = remember { PlayerController(args, app, engine, scope) }
+    // 音乐（zxmusic://）：同一引擎 / 控制器，只换界面（封面 + 歌词），不再黑屏走视频控制层
+    val isMusic = remember(args) {
+        (args as? VodArgs)?.episodes?.any { com.linas.zxys.ui.library.LazyPlay.isMusic(it.url) } == true
+    }
     // 0.2.8：遥控长按左右加速快进（10 秒 → 30 秒 → 60 秒），松开再按从 10 秒起
     val seekStep = remember { SeekAccel() }
 
@@ -108,7 +112,8 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         // 等一帧让画面（VLCVideoLayout）挂好再起播
         withFrameNanos { }
         if (previewEngine == null) ctl.start() else ctl.preview()
-        runCatching { rootFocus.requestFocus() }
+        // 音乐页焦点落在播放钮上（MusicPlayerUi 自己请求），根节点别抢
+        if (!isMusic) runCatching { rootFocus.requestFocus() }
     }
     DisposableEffect(Unit) {
         // 4期：电视端遥控 / 状态回传找当前播放页
@@ -128,7 +133,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
             controls = false
         }
     }
-    LaunchedEffect(controls) { if (!controls) pillSel = -1; if (!controls && panel == null) runCatching { rootFocus.requestFocus() } }
+    LaunchedEffect(controls) { if (!controls) pillSel = -1; if (!controls && panel == null && !isMusic) runCatching { rootFocus.requestFocus() } }
 
     fun closePanel() { panel = null; runCatching { rootFocus.requestFocus() } }
     ZxBackHandler(enabled = panel != null) { closePanel() }
@@ -151,6 +156,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
         val k = e.key
         if (k == Key.MediaPlayPause || k == Key.MediaPlay || k == Key.MediaPause) { ctl.togglePause(); poke(); return true }
         if (k == Key.Menu) {
+            if (isMusic) return true // 音乐页没有胶囊行 / 面板，按钮本身可聚焦
             if (ctl.isVod) { poke(); pillSel = 0 } else panel = Panel.Channels
             return true
         }
@@ -199,6 +205,15 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
                 poke(); pillSel = 0; return true
             }
             Key.DirectionUp, Key.DirectionDown, Key.ChannelUp, Key.ChannelDown -> {
+                if (isMusic) {
+                    // 焦点不在按钮上时的兜底：上 = 上一首，下 = 下一首
+                    if (k == Key.DirectionUp || k == Key.ChannelUp) {
+                        if (ctl.curIdx > 0) ctl.playAt(ctl.curIdx - 1, 0, force = true)
+                    } else if (ctl.curIdx < ctl.playList.lastIndex) {
+                        ctl.playAt(ctl.curIdx + 1, 0, force = true)
+                    }
+                    return true
+                }
                 if (!ctl.isVod) {
                     // 审查第 4 条：长按连发不连续换台（共享层读不到 repeatCount，按 450ms 节流）
                     val now = com.linas.zxys.data.nowMs()
@@ -240,24 +255,29 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
     ) {
         if (previewEngine == null) PlayerSurface(engine, Modifier.fillMaxSize())
         else ZxImage((args as? VodArgs)?.pic.orEmpty(), Modifier.fillMaxSize())
-        GestureLayer(ctl, onTap = {
+        if (isMusic) {
+            Box(Modifier.fillMaxSize().onFocusChanged { childFocused = it.hasFocus && !it.isFocused }) {
+                MusicPlayerUi(ctl, (args as? VodArgs)?.pic.orEmpty()) { app.pop() }
+            }
+        }
+        if (!isMusic) GestureLayer(ctl, onTap = {
             // 0.4.2：只有真电视（遥控器）点画面开台单；电脑 / 手机横屏（宽屏也算 tv 布局）点画面是显隐控制层，
             // 以前 Windows 直播点画面只会弹台单、控制层里又没有返回钮 → 退不出直播
             if (layout.isTvDevice && !ctl.isVod && panel == null) panel = Panel.Channels
             else { controls = !controls; tick++ }
         })
 
-        // 中央：缓冲转圈 / 暂停大图标（12.49）
-        if (ctl.buffering && !ctl.userPaused) CircularProgressIndicator(
+        // 中央：缓冲转圈 / 暂停大图标（12.49；音乐页自带加载提示）
+        if (!isMusic && ctl.buffering && !ctl.userPaused) CircularProgressIndicator(
             color = c.accent, strokeWidth = 4.dp, modifier = Modifier.align(Alignment.Center).size(if (tv) 64.dp else 44.dp)
         )
-        if (ctl.userPaused && !controls && panel == null) Box(
+        if (!isMusic && ctl.userPaused && !controls && panel == null) Box(
             Modifier.align(Alignment.Center).size(if (tv) 120.dp else 76.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
             contentAlignment = Alignment.Center
         ) { Icon(Icons.Filled.Pause, null, tint = c.text, modifier = Modifier.size(if (tv) 64.dp else 40.dp)) }
 
         // 面板开着时藏控制层：台名/胶囊透过面板和台单文字叠在一起（Lin 2026-12-17 实机）
-        AnimatedVisibility(controls && panel == null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(!isMusic && controls && panel == null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().onFocusChanged { childFocused = it.hasFocus && !it.isFocused }) {
                 ControlsOverlay(ctl, tv, playFocus, pillFocus, seekStep, pillSel, { pillActions = it }, onPanel = { panel = it; tick++ }, onPoke = { tick++ })
             }

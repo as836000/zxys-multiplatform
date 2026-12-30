@@ -33,6 +33,8 @@ object PlatformDirect {
             host.contains("youku") || host.contains("tudou") -> "https://v.youku.com/"
             // B站页面 bilibili.com、直链 CDN bilivideo.com 都认（2026-12-27 实测：不带 Referer 回 403、带了 206）
             host.contains("bilibili") || host.contains("bilivideo") -> return BiliDirect.headers()
+            // 剧场TV播放页/直链带浏览器 UA + 站内 Referer（防盗链 CDN 常见要求）
+            host.contains("juchangtv.cc") -> return JuchangDirect.headers()
             else -> return emptyMap()
         }
         return mapOf("User-Agent" to BROWSER_UA, "Referer" to ref)
@@ -47,6 +49,7 @@ object PlatformDirect {
             host.contains("iqiyi.com") || host.contains("pps.tv") -> "爱奇艺"
             host.contains("youku.com") || host.contains("tudou.com") -> "优酷"
             host.contains("bilibili.com") -> "B站"
+            host.contains("juchangtv.cc") -> "剧场TV"
             else -> return null
         }
         return try {
@@ -54,6 +57,7 @@ object PlatformDirect {
                 when (kind) {
                     "爱奇艺" -> iqiyi(pageUrl)
                     "优酷" -> youku(pageUrl)
+                    "剧场TV" -> JuchangDirect.resolve(pageUrl)
                     else -> BiliDirect.resolve(pageUrl)
                 }
             }
