@@ -501,7 +501,7 @@ private fun SeekBar(ctl: PlayerController, tv: Boolean, modifier: Modifier, onPo
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             Box(
                 Modifier.offset(x = (maxWidth - knob) * frac).size(knob).clip(CircleShape).background(Color.White)
-                    .border(if (focused) 3.dp else 0.dp, c.accent, CircleShape)
+                    .border(if (dragFrac != null) 3.dp else 0.dp, ZxTheme.colors.accent, CircleShape)
             )
         }
     }

@@ -182,8 +182,10 @@ fun ZxHideImeOnChange(key: Any?, ime: ZxIme = rememberZxIme()) {
 }
 
 /** 内容垫到键盘上方（imePadding 基础件）：挂在页面根 / 弹窗卡上，键盘开时内容整体上移不被盖。 */
+@Composable
 fun Modifier.zxImePadding(): Modifier = this.imePadding()
 
 /** 键盘与导航栏取大者垫底（底部按钮行用，避免键盘开时和导航栏叠两份高度）。 */
+@Composable
 fun Modifier.zxImeOrNavPadding(): Modifier =
     this.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))

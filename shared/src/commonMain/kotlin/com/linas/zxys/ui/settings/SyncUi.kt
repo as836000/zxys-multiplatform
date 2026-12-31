@@ -105,7 +105,7 @@ private fun SyncReceiveSheet(onClose: () -> Unit) {
                 val fit = (maxWidth.value / (handle.pairCode.length.coerceAtLeast(1) * 0.86f)).sp
                 Text(
                     handle.pairCode, color = c.accent, maxLines = 1, softWrap = false,
-                    fontSize = minOf(if (tv) 76.sp else 52.sp, fit), fontWeight = FontWeight.Black,
+                    fontSize = (if (tv) 76f else 52f).coerceAtMost(fit.value).sp, fontWeight = FontWeight.Black,
                     letterSpacing = if (tv) 14.sp else 8.sp,
                 )
             }

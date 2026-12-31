@@ -267,7 +267,7 @@ fun SearchScreen(route: Route.Search) {
                     if (suggestions.isNotEmpty()) {
                         SectionTitle(if (query.isBlank()) "热门搜索" else "建议")
                         Spacer(Modifier.height(12.dp))
-                        FlowChips(suggestions) { doSearch(it) }
+                        FlowChips(suggestions, onPick = { doSearch(it) })
                     } else if (query.isBlank() && history.isEmpty()) {
                         Text("输入片名或演员开始搜索", color = c.text3, fontSize = if (tv) 17.sp else 13.sp)
                     }

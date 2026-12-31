@@ -298,8 +298,8 @@ fun Modifier.navEnterSelected(target: () -> FocusRequester?): Modifier = this
  */
 suspend fun FocusRequester.requestFocusWhenReady(maxFrames: Int = 90): Boolean {
     repeat(maxFrames) {
-        val ok = runCatching { requestFocus() }.getOrDefault(false)
-        if (ok || FocusMemory.last === this) return true
+        runCatching { requestFocus() }
+        if (FocusMemory.last === this) return true
         withFrameNanos { }
     }
     return FocusMemory.last === this
