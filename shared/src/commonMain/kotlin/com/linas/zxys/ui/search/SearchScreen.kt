@@ -3,6 +3,9 @@ package com.linas.zxys.ui.search
 import com.linas.zxys.data.forThisPlatform
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -104,6 +108,14 @@ fun SearchScreen(route: Route.Search) {
         searched = true
         results = emptyList()
         errors = emptyList()
+        noSource = ""
+        targetCount = 0
+        searching = false
+        // 第二次搜索状态重置：不串上次选的源 / 打开过的卡 / 焦点已落标记，结果格子回顶（Results 里按 focusAsked 判）
+        session.picked = null
+        session.lastSel = null
+        session.lastOpenedKey = ""
+        session.focusAsked = false
         job?.cancel()
         val targets0 = SearchFilter.searchTargets(sources, app.stores.loadAggSearch(), app.stores.loadLastVod().first)
             .filter { app.repo.isRunnable(it) }
@@ -148,7 +160,7 @@ fun SearchScreen(route: Route.Search) {
     LaunchedEffect(Unit) {
         route.origin?.let { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
     }
-    // 进页：预填（海报 / 收藏跳过来）直接搜；拉热搜 + 各源首屏片名进词池（整体 5 秒封顶）。
+    // 进页：预填（海报跳过来）直接搜；拉热搜 + 各源首屏片名进词池（整体 5 秒封顶）。
     // 只在这一层搜索第一次进来时跑，从详情返回不重搜、不清结果。
     LaunchedEffect(Unit) {
         if (session.started) return@LaunchedEffect
@@ -168,19 +180,20 @@ fun SearchScreen(route: Route.Search) {
     }
     // 建议：本地拼音首字母匹配，300ms 防抖后拉联想
     val candidate = remember(pool, hot, history) { SearchFilter.candidatePool(pool, hot, history) }
-    LaunchedEffect(query, candidate, searched) {
+    LaunchedEffect(query, candidate, hot, searched) {
         if (searched) return@LaunchedEffect
+        // 空输入只出真热门词（腾讯热搜，拉不到用内置热门词表），不再拿首页片名冒充「大家在搜 / 热门」
+        if (query.isBlank()) { suggestions = hot.distinct().take(12); return@LaunchedEffect }
         val local = SearchFilter.localMatches(query, candidate)
         suggestions = local
-        if (query.isBlank()) return@LaunchedEffect
         delay(300)
         val remote = try { VodClient.suggestTitles(query).titles } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
         suggestions = SearchFilter.mergeSuggestions(local, remote)
     }
-    // 0.4.20：点片子跳过来的搜索（首页推荐 / 收藏 / 详情没这部 → 按片名搜）：结果页不显示顶部搜索栏，返回直接回上一页
+    // 0.4.20：点片子跳过来的搜索（首页推荐 / 详情没这部 → 按片名搜）：结果页不显示顶部搜索栏，返回直接回上一页
     val fromFilm = route.prefill.isNotBlank() && searched && query == route.prefill
     // 12.23：结果页按返回先回输入
-    ZxBackHandler(enabled = searched && !fromFilm) { stopSearch(); searched = false }
+    ZxBackHandler(enabled = searched && !fromFilm) { hideKeyboard(); stopSearch(); searched = false }
 
     val openItem: (AggResult, VodItem) -> Unit = { agg, item ->
         val src = SearchFilter.findSourceFor(item, sources)
@@ -195,15 +208,16 @@ fun SearchScreen(route: Route.Search) {
     Column(
         Modifier.fillMaxSize().background(c.page)
             .then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
+            .then(if (!keypad) Modifier.imePadding() else Modifier)
             .padding(top = if (tv) 44.dp else 4.dp)
     ) {
         // ---- 顶栏：返回 + 搜索框（0.4.20：点片子跳来的结果页不显示；触屏端只留返回圆钮，iPhone 没有返回键） ----
         if (fromFilm) {
             if (!layout.isTvDevice) Row(Modifier.fillMaxWidth().padding(horizontal = if (tv) 96.dp else 14.dp)) {
-                IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() })
+                IconCircle(Icons.Outlined.ArrowBackIosNew, { hideKeyboard(); app.pop() })
             }
         } else Row(Modifier.fillMaxWidth().padding(horizontal = if (tv) 96.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() })
+            IconCircle(Icons.Outlined.ArrowBackIosNew, { hideKeyboard(); app.pop() })
             Spacer(Modifier.width(if (tv) 24.dp else 10.dp))
             SearchField(query, editable = !keypad, tv = tv, modifier = Modifier.weight(1f), autoFocus = !keypad && route.prefill.isBlank(),
                 onChange = { query = it; if (searched) { stopSearch(); searched = false } },
@@ -226,25 +240,38 @@ fun SearchScreen(route: Route.Search) {
                     onClear = { query = "" },
                     onSubmit = { submit() },
                     onPick = { doSearch(it) },
-                    onDeleteHistory = { app.stores.saveSearchHistory(history - it); history = app.stores.loadSearchHistory() },
+                    onDeleteHistory = { app.stores.saveSearchHistory(history - it); history = app.stores.loadSearchHistory(); app.toast("已删除「$it」") },
                 )
             } else {
-                Column(Modifier.weight(1f).padding(horizontal = if (tv) 96.dp else 18.dp)) {
+                // 历史 + 建议可滚（键盘垫起后不被裁）；点空白收键盘（点胶囊走胶囊自己的点击，不误收）
+                Column(
+                    Modifier.weight(1f).fillMaxWidth()
+                        .pointerInput(Unit) { detectTapGestures { hideKeyboard() } }
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = if (tv) 96.dp else 18.dp, vertical = 4.dp)
+                ) {
                     if (history.isNotEmpty()) {
-                        SectionTitle("搜索历史", "", trailing = {
+                        SectionTitle("搜索历史", "长按删一条", trailing = {
                             Text("清空", color = c.text2, fontSize = if (tv) 16.sp else 13.sp,
-                                modifier = Modifier.zxFocusable(RoundedCornerShape(50), { app.stores.saveSearchHistory(emptyList()); history = emptyList() }, glow = false)
+                                modifier = Modifier.zxFocusable(RoundedCornerShape(50), {
+                                    app.stores.saveSearchHistory(emptyList()); history = emptyList(); app.toast("搜索历史已清空")
+                                }, glow = false)
                                     .heightIn(min = 40.dp).wrapContentHeight().padding(horizontal = 12.dp))
                         })
                         Spacer(Modifier.height(12.dp))
-                        FlowChips(history) { doSearch(it) }
+                        FlowChips(history, onPick = { doSearch(it) }, onLongPick = { h ->
+                            app.stores.saveSearchHistory(history - h); history = app.stores.loadSearchHistory(); app.toast("已删除「$h」")
+                        })
                         Spacer(Modifier.height(if (tv) 28.dp else 18.dp))
                     }
                     if (suggestions.isNotEmpty()) {
-                        SectionTitle(if (query.isBlank()) "大家在搜" else "建议")
+                        SectionTitle(if (query.isBlank()) "热门搜索" else "建议")
                         Spacer(Modifier.height(12.dp))
                         FlowChips(suggestions) { doSearch(it) }
+                    } else if (query.isBlank() && history.isEmpty()) {
+                        Text("输入片名或演员开始搜索", color = c.text3, fontSize = if (tv) 17.sp else 13.sp)
                     }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         } else {
@@ -256,17 +283,33 @@ fun SearchScreen(route: Route.Search) {
                 errors.isNotEmpty() && errors.size >= targetCount -> "搜索出错，没拿到结果"
                 else -> "没搜到相关影片"
             }
-            Results(session, query, searching, results, if (noSource.isNotBlank()) listOf(noSource) else errors, tv, Modifier.weight(1f), openItem, emptyTitle,
+            Results(session, query, searching, results, if (noSource.isNotBlank()) listOf(noSource) else errors, tv, Modifier.weight(1f).then(if (!keypad) Modifier.pointerInput(Unit) { detectTapGestures { hideKeyboard() } } else Modifier), openItem, emptyTitle, onStop = { stopSearch(); if (fromFilm) app.pop() else searched = false }, emptyActionLabel = if (fromFilm) "返回" else "换个词重新搜",
                 fallback = if (origin != null && originSrc != null) ({ fr -> ZxButton("直接打开「${originSrc.name}」里的这部", primary = true, focusRequester = fr, onClick = { app.push(Route.Detail(originSrc, origin)) }) }) else null)
         }
     }
 }
 
 @Composable
-private fun FlowChips(items: List<String>, onPick: (String) -> Unit) {
+private fun FlowChips(items: List<String>, onPick: (String) -> Unit, onLongPick: ((String) -> Unit)? = null) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
     @OptIn(ExperimentalLayoutApi::class)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items.forEach { ZxChip(it, false, { onPick(it) }) }
+        items.forEach { item ->
+            if (onLongPick == null) {
+                ZxChip(item, false, { onPick(item) })
+            } else {
+                val shape = RoundedCornerShape(50)
+                Text(
+                    item, color = c.text2, fontSize = if (tv) 19.sp else 14.sp, maxLines = 1,
+                    modifier = Modifier.zxFocusable(shape, { onPick(item) }, BUTTON_FOCUS_SCALE, glow = false, onLongClick = { onLongPick(item) })
+                        .clip(shape).liquidGlass(shape, GlassLevel.Clear)
+                        .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp))
+                        .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 11.dp else 8.dp)
+                        .wrapContentHeight(),
+                )
+            }
+        }
     }
 }
 
@@ -329,11 +372,11 @@ private fun TvInputArea(
     Row(modifier.fillMaxWidth().padding(horizontal = 96.dp), horizontalArrangement = Arrangement.spacedBy(48.dp)) {
         // 历史
         Column(Modifier.weight(0.8f).fillMaxHeight()) {
-            Text("搜索历史", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("搜索历史（长按删一条）", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             if (history.isEmpty()) Text("还没有搜过", color = c.text3, fontSize = 16.sp)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(10.dp)) {
-                itemsIndexed(history.take(12)) { _, h ->
+                itemsIndexed(history.take(12), key = { _, h -> "h:$h" }) { _, h ->
                     val shape = RoundedCornerShape(12.dp)
                     Text(
                         h, color = c.text, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -363,10 +406,10 @@ private fun TvInputArea(
         }
         // 建议
         Column(Modifier.weight(1f).fillMaxHeight()) {
-            Text(if (query.isBlank()) "热门" else "建议", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(if (query.isBlank()) "热门搜索" else "建议", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                itemsIndexed(suggestions) { _, s ->
+                itemsIndexed(suggestions, key = { _, s -> "s:$s" }) { _, s ->
                     val shape = RoundedCornerShape(12.dp)
                     Text(
                         s, color = c.text, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -398,6 +441,8 @@ private fun Results(
     query: String, searching: Boolean, results: List<AggResult>, errors: List<String>, tv: Boolean, modifier: Modifier,
     open: (AggResult, VodItem) -> Unit,
     emptyTitle: String = "没搜到相关影片",
+    onStop: () -> Unit = {},
+    emptyActionLabel: String = "换个词重新搜",
     fallback: (@Composable (FocusRequester) -> Unit)? = null,
 ) {
     val c = ZxTheme.colors
@@ -426,7 +471,11 @@ private fun Results(
             delay(200); runCatching { restoreFocus.requestFocus() }
         }
     }
-    LaunchedEffect(shown.firstOrNull()?.second?.id, shown.isNotEmpty()) {
+    // 新一轮搜索（doSearch 已清 focusAsked / lastOpenedKey）：格子回顶；从详情返回 focusAsked 已是 true，不动滚动
+    LaunchedEffect(query) {
+        if (!focusAsked && session.lastOpenedKey.isBlank()) runCatching { session.gridState.scrollToItem(0) }
+    }
+    LaunchedEffect(query, shown.firstOrNull()?.second?.id, shown.isNotEmpty()) {
         shown.firstOrNull()?.let { (agg, it) ->
             app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) })
         }
@@ -436,29 +485,47 @@ private fun Results(
         }
     }
     Column(modifier.fillMaxWidth()) {
-        if (searching) Row(Modifier.padding(horizontal = if (tv) 96.dp else 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(if (tv) 22.dp else 16.dp))
-            Text("正在搜索…已出 ${results.size} 部", color = c.text3, fontSize = if (tv) 17.sp else 13.sp, modifier = Modifier.padding(start = 12.dp))
+        // 状态行定高占位：搜索中 / 搜完高度不变，结果出来不跳版
+        Row(
+            Modifier.fillMaxWidth().height(if (tv) 40.dp else 32.dp).padding(horizontal = if (tv) 96.dp else 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (searching) {
+                CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(if (tv) 22.dp else 16.dp))
+                Text("正在搜索…已出 ${results.size} 部", color = c.text3, fontSize = if (tv) 17.sp else 13.sp, modifier = Modifier.padding(start = 12.dp))
+            } else if (results.isNotEmpty()) {
+                Text("共 ${results.size} 部", color = c.text3, fontSize = if (tv) 17.sp else 13.sp)
+            }
         }
         if (results.isEmpty()) {
-            if (!searching) Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            if (searching) Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                // 搜索中不空白：转圈 + 停止钮，电视焦点有落点（结果一出焦点转首卡）
+                Loading(Modifier, "正在搜索「$query」…")
+                Spacer(Modifier.height(20.dp))
+                val stopFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { stopFocus.requestFocus() } } }
+                ZxButton("停止搜索", primary = false, onClick = onStop, focusRequester = stopFocus)
+            } else Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 EmptyHint(emptyTitle, Modifier.fillMaxWidth(), errors.take(8).joinToString("\n"))
+                LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { firstFocus.requestFocus() } } }
                 if (fallback != null) {
-                    LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { firstFocus.requestFocus() } } }
                     fallback.invoke(firstFocus)
+                } else {
+                    // 无结果也有焦点落点：电视遥控能直接回去换词，不用摸黑按返回
+                    ZxButton(emptyActionLabel, primary = false, onClick = onStop, focusRequester = firstFocus)
                 }
             }
             return@Column
         }
         fun label(n: String) = if (n == ALL) "全部结果" else n
         fun count(n: String) = if (n == ALL) exact.size else results.count { r -> r.items.any { it.sourceName == n } }
+        // 换源才回顶部（手机与电视一致）；从详情返回 sel 没变，不动滚动位置
+        LaunchedEffect(sel) {
+            if (session.lastSel != null && session.lastSel != sel) runCatching { session.gridState.scrollToItem(0) }
+            session.lastSel = sel
+        }
         if (tv) {
             val grid = session.gridState
-            // 换源才回顶部；从详情返回 sel 没变，不动滚动位置
-            LaunchedEffect(sel) {
-                if (session.lastSel != null && session.lastSel != sel) runCatching { grid.scrollToItem(0) }
-                session.lastSel = sel
-            }
             Row(Modifier.weight(1f).padding(start = 96.dp, end = 96.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
                 LazyColumn(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp, start = 8.dp, end = 8.dp)) {
                     // 0.4.32：key 不带下标（源名本来就不重复），结果流式进来时焦点不丢

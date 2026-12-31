@@ -4,9 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -74,14 +77,16 @@ import com.linas.zxys.ui.kit.IconCircle
 import com.linas.zxys.ui.kit.LocalZxLayout
 import com.linas.zxys.ui.kit.ZxImage
 import com.linas.zxys.ui.kit.formatTime
+import com.linas.zxys.ui.kit.gentleWheel
 import com.linas.zxys.ui.kit.liquidGlass
 import com.linas.zxys.ui.kit.zxFocusable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
- * 音乐播放页（点歌不再进视频页黑屏）：封面铺底 + 大封面、歌名歌手、歌词同步滚动、
- * 可拖进度条、上一首 / 播放暂停 / 下一首、返回。播放本身仍走 PlayerController + 现有引擎，
+ * 音乐播放页（点歌不再进视频页黑屏）：大封面为主、封面铺底只留一层淡氛围、歌名歌手、
+ * 歌词同步滚动（可手动滚，停手几秒后恢复跟唱）、可拖进度条、上一首 / 播放暂停 / 下一首、返回。
+ * 矮屏时封面自适应缩小，控制区不被挤出屏幕。播放本身仍走 PlayerController + 现有引擎，
  * 这里只换界面；PlayerSurface 仍挂在底下（引擎行为不变），本层不透明盖住。
  */
 @Composable
@@ -125,10 +130,11 @@ internal fun MusicPlayerUi(ctl: PlayerController, fallbackCover: String, onBack:
 
     val padH = if (tv) 96.dp else 20.dp
     Box(Modifier.fillMaxSize().background(c.bg)) {
-        if (cover.isNotBlank()) ZxImage(cover, Modifier.fillMaxSize(), alpha = 0.30f, placeholderText = title)
+        // 背景封面只留淡氛围，大封面是主角，两处不重复抢眼
+        if (cover.isNotBlank()) ZxImage(cover, Modifier.fillMaxSize(), alpha = 0.12f, placeholderText = title)
         Box(
             Modifier.fillMaxSize().background(
-                Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.72f)))
+                Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Black.copy(alpha = 0.88f)))
             )
         )
         Column(
@@ -151,32 +157,48 @@ internal fun MusicPlayerUi(ctl: PlayerController, fallbackCover: String, onBack:
                 }
             }
             Spacer(Modifier.height(if (tv) 28.dp else 14.dp))
-            if (tv) {
-                Row(Modifier.weight(1f).fillMaxWidth()) {
-                    Column(Modifier.width(460.dp)) {
-                        MusicCover(cover, title, Modifier.fillMaxWidth().aspectRatio(1f))
-                        Spacer(Modifier.height(26.dp))
-                        Text(title, color = c.text, fontSize = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (artist.isNotBlank()) Text(
-                            artist + (track?.album?.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""),
-                            color = c.text2, fontSize = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 10.dp),
-                        )
+            // 矮屏（横屏手机 / 小窗口）封面自适应缩小，歌词区保底、控制区不被挤出屏幕
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val compact = maxHeight < if (tv) 560.dp else 540.dp
+                if (tv) {
+                    Row(Modifier.fillMaxSize()) {
+                        Column(Modifier.width(if (compact) 300.dp else 460.dp)) {
+                            MusicCover(cover, title, Modifier.fillMaxWidth().aspectRatio(1f))
+                            Spacer(Modifier.height(if (compact) 16.dp else 26.dp))
+                            Text(
+                                title, color = c.text, fontSize = if (compact) 30.sp else 38.sp,
+                                fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                            if (artist.isNotBlank()) Text(
+                                artist + (track?.album?.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""),
+                                color = c.text2, fontSize = if (compact) 18.sp else 21.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(if (compact) 40.dp else 64.dp))
+                        MusicLyricsPane(lines, current, lyricLoading, tv, Modifier.weight(1f).fillMaxHeight())
                     }
-                    Spacer(Modifier.width(64.dp))
-                    MusicLyricsPane(lines, current, lyricLoading, tv, Modifier.weight(1f).fillMaxHeight())
-                }
-            } else {
-                Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    MusicCover(cover, title, Modifier.size(210.dp))
-                    Spacer(Modifier.height(16.dp))
-                    Text(title, color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    if (artist.isNotBlank()) Text(
-                        artist, color = c.text2, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    MusicLyricsPane(lines, current, lyricLoading, tv, Modifier.weight(1f).fillMaxWidth())
+                } else {
+                    val coverSize = when {
+                        maxHeight < 420.dp -> 104.dp
+                        compact -> 148.dp
+                        else -> 210.dp
+                    }
+                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        MusicCover(cover, title, Modifier.size(coverSize))
+                        Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
+                        Text(
+                            title, color = c.text, fontSize = if (compact) 19.sp else 22.sp,
+                            fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (artist.isNotBlank()) Text(
+                            artist, color = c.text2, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp),
+                        )
+                        Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
+                        MusicLyricsPane(lines, current, lyricLoading, tv, Modifier.weight(1f).fillMaxWidth())
+                    }
                 }
             }
             ctl.hint?.let { hint ->
@@ -195,11 +217,16 @@ internal fun MusicPlayerUi(ctl: PlayerController, fallbackCover: String, onBack:
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // 上一首永远可按：播过 3 秒先回本首开头，第一首也回开头，其余去上一首（与图标一致，不灰着装死）
                 MusicRoundButton(
                     Icons.Outlined.SkipPrevious, tv, big = false,
-                    enabled = ctl.curIdx > 0 || ctl.positionMs > 3000,
+                    enabled = ctl.playList.isNotEmpty(),
                 ) {
-                    if (ctl.positionMs > 3000) ctl.seekTo(0) else if (ctl.curIdx > 0) ctl.playAt(ctl.curIdx - 1, 0, force = true)
+                    when {
+                        ctl.positionMs > 3000 -> ctl.seekTo(0)
+                        ctl.curIdx > 0 -> ctl.playAt(ctl.curIdx - 1, 0, force = true)
+                        else -> ctl.seekTo(0)
+                    }
                 }
                 Spacer(Modifier.width(if (tv) 36.dp else 24.dp))
                 MusicRoundButton(
@@ -231,7 +258,10 @@ private fun MusicCover(cover: String, title: String, modifier: Modifier) {
     }
 }
 
-/** 歌词区：有时间轴时当前行高亮并自动滚到中间附近；没歌词显示暂无歌词。 */
+/**
+ * 歌词区：有时间轴时当前行高亮并自动滚到中间附近；没歌词显示暂无歌词。
+ * 手动滚动随时可用（触摸 / 鼠标滚轮）：手动滚后自动跟唱暂停，停手 4 秒再恢复并滚回当前行。
+ */
 @Composable
 private fun MusicLyricsPane(lines: List<LyricLine>, current: Int, loading: Boolean, tv: Boolean, modifier: Modifier) {
     val c = ZxTheme.colors
@@ -246,13 +276,37 @@ private fun MusicLyricsPane(lines: List<LyricLine>, current: Int, loading: Boole
     }
     val synced = lines.any { it.timeMs >= 0 }
     val state = rememberLazyListState()
-    LaunchedEffect(current) {
-        if (synced && current >= 0) {
-            runCatching { state.animateScrollToItem((current - 2).coerceAtLeast(0)) }
+    var manualHold by remember { mutableStateOf(false) }
+    var programmatic by remember { mutableStateOf(false) }
+    val dragged by state.interactionSource.collectIsDraggedAsState()
+    // 自动滚期间用户抓取拖拽也算手动，立刻暂停跟唱
+    LaunchedEffect(dragged) { if (dragged) manualHold = true }
+    // 区分手动滚与自动滚：自动滚期间不算手动；手动停下 4 秒解除暂停（再滚会取消这次计时）
+    LaunchedEffect(state.isScrollInProgress) {
+        if (state.isScrollInProgress) {
+            if (!programmatic) manualHold = true
+        } else if (manualHold) {
+            delay(4_000)
+            manualHold = false
+        }
+    }
+    LaunchedEffect(current, manualHold) {
+        if (synced && current >= 0 && !manualHold) {
+            programmatic = true
+            try {
+                state.animateScrollToItem((current - 2).coerceAtLeast(0))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 列表还没量好时滚不动，下次当前行变化再滚
+            } finally {
+                programmatic = false
+            }
         }
     }
     LazyColumn(
-        modifier, state = state, userScrollEnabled = !synced,
+        modifier.gentleWheel(state), state = state, userScrollEnabled = true,
+        contentPadding = PaddingValues(vertical = if (tv) 24.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp),
     ) {
         itemsIndexed(lines, key = { i, l -> "$i:${l.timeMs}" }) { i, line ->

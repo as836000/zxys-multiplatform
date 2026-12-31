@@ -4,11 +4,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/*
- * 来源：android app/src/main/java/com/linas/tvplayer/data/Models.kt（fix16）。
- * 字段名、JSON 键名与旧版完全一致——盘上的 vod_sources.json / favorites.json 等可直接读，
- * 首启迁移（androidMain LegacyMigration）就是原样拷文件。
- */
+// 来源：android app/src/main/java/com/linas/tvplayer/data/Models.kt（fix16）。
+// 字段名、JSON 键名与旧版完全一致——盘上的 vod_sources.json 等可直接读，
+// 首启迁移（androidMain LegacyMigration）就是原样拷文件。
 
 /** 点播源：接口源（api.php）/ 网站源（website）/ py 爬虫（spider）/ jar 爬虫（jar）。 */
 /** 0.4.34 资源库播放用的虚拟源 kind（不进 vod_sources.json）。 */
@@ -182,38 +180,6 @@ data class SavedLink(val id: String, val title: String, val url: String) {
     fun toJson() = buildJsonObject { put("id", id); put("title", title); put("url", url) }
     companion object {
         fun fromJson(o: JsonObject) = SavedLink(o.optString("id"), o.optString("title"), o.optString("url"))
-    }
-}
-
-/** 点播收藏：按源 api + vodId 定位 */
-data class FavoriteVod(val sourceApi: String, val vodId: String, val title: String, val pic: String = "") {
-    fun toJson() = buildJsonObject {
-        put("sourceApi", sourceApi); put("vodId", vodId); put("title", title); put("pic", pic)
-    }
-    companion object {
-        fun fromJson(o: JsonObject) = FavoriteVod(
-            o.optString("sourceApi"), o.optString("vodId"), o.optString("title"), o.optString("pic")
-        )
-    }
-}
-
-/** 直播收藏：按 url 定位，带台单的 ua/referer（12.5） */
-data class FavoriteLive(
-    val name: String,
-    val url: String,
-    val group: String = "",
-    val ua: String = "",
-    val referer: String = ""
-) {
-    fun toJson() = buildJsonObject {
-        put("name", name); put("url", url); put("group", group)
-        put("ua", ua); put("referer", referer)
-    }
-    companion object {
-        fun fromJson(o: JsonObject) = FavoriteLive(
-            o.optString("name"), o.optString("url"), o.optString("group"),
-            o.optString("ua"), o.optString("referer")
-        )
     }
 }
 

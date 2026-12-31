@@ -22,6 +22,9 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -32,13 +35,11 @@ import kotlin.math.exp
 import kotlin.math.abs
 import kotlin.math.sign
 
-/*
- * 0.2.8：滚动手感统一。
- *  - 手机甩动（fling）：初速打 7 折并封顶，长列表不再“一甩飞出去好几屏”；
- *  - 鼠标滚轮 / 触控板（蓝叠、桌面）：每格固定步长 + 短动画；纵向滚轮由外层列表接住，横向行不再抢纵向滚轮；
- *  - TV 焦点滚动（bringIntoView）：安卓 TV 上 Compose 默认是「焦点钉在 30% 处、125ms 快速跳」，横向行每按一下都整行猛跳。
- *    改成「看得见就不动、要动就留边距、300ms 缓动」；首页纵向行改成「整行对齐到顶」，一次一行、位置固定。
- */
+// 0.2.8：滚动手感统一。
+//  - 手机甩动（fling）：初速打 7 折并封顶，长列表不再“一甩飞出去好几屏”；
+//  - 鼠标滚轮 / 触控板（蓝叠、桌面）：每格固定步长 + 短动画；纵向滚轮由外层列表接住，横向行不再抢纵向滚轮；
+//  - TV 焦点滚动（bringIntoView）：安卓 TV 上 Compose 默认是「焦点钉在 30% 处、125ms 快速跳」，横向行每按一下都整行猛跳。
+//    改成「看得见就不动、要动就留边距、300ms 缓动」；首页纵向行改成「整行对齐到顶」，一次一行、位置固定。
 
 /**
  * 0.4.4：滚动调参（各端启动时可改）。用户：滑动速度有点慢。
@@ -224,13 +225,29 @@ fun ZxLazyRow(
     flingBehavior: FlingBehavior = rememberZxFling(),
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
+    // 12-31：横向行四边至少留出焦点框外沿（琥珀框在控件外约 6.5dp，放大后更多），
+    // 不然首尾项和上下边的焦点框被 LazyRow 裁掉一半。调用方给了更大的边距就按调用方的。
+    val dir = LocalLayoutDirection.current
+    val padded = PaddingValues(
+        start = maxOf(contentPadding.calculateLeftPadding(dir), FocusRingSpec.OUTER.dp + 2.dp),
+        top = maxOf(contentPadding.calculateTopPadding(), FocusRingSpec.OUTER.dp + 4.dp),
+        end = maxOf(contentPadding.calculateRightPadding(dir), FocusRingSpec.OUTER.dp + 2.dp),
+        bottom = maxOf(contentPadding.calculateBottomPadding(), FocusRingSpec.OUTER.dp + 4.dp),
+    )
     androidx.compose.foundation.lazy.LazyRow(
         modifier = if (ScrollTuning.rowWheelEnabled) modifier.rowWheel(state) else modifier,
         state = state,
-        contentPadding = contentPadding,
+        contentPadding = padded,
         horizontalArrangement = horizontalArrangement,
         verticalAlignment = verticalAlignment,
         flingBehavior = flingBehavior,
         content = content,
     )
 }
+
+/**
+ * 非 Lazy 的横向滚动行（播放页胶囊行等）焦点框留边：滚动容器会裁掉画在控件外的焦点框，
+ * 行内先垫出外沿再滚动。挂在 Row 上、horizontalScroll 之前。
+ */
+fun Modifier.zxRowFocusPadding(): Modifier =
+    this.padding(horizontal = FocusRingSpec.OUTER.dp + 2.dp, vertical = FocusRingSpec.OUTER.dp + 4.dp)

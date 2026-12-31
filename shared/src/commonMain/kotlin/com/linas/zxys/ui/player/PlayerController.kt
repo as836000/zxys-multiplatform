@@ -11,7 +11,6 @@ import com.linas.zxys.data.AutoSwitchPlan
 import com.linas.zxys.data.EpgProg
 import com.linas.zxys.data.EpgStore
 import com.linas.zxys.data.Episode
-import com.linas.zxys.data.FavoriteLive
 import com.linas.zxys.data.LiveChannel
 import com.linas.zxys.data.MediaUrls
 import com.linas.zxys.data.MergedChannel
@@ -1046,20 +1045,6 @@ class PlayerController(
         if (idx >= 0) curCh = idx
     }
 
-    fun isLiveFav(): Boolean {
-        val ch = currentChannel ?: return false
-        val url = ch.lines.getOrNull(lineIdx)?.url ?: return false
-        return stores.loadFavLives().any { it.url == url }
-    }
-
-    fun toggleLiveFav(): Boolean {
-        val ch = currentChannel ?: return false
-        val l = ch.lines.getOrNull(lineIdx) ?: return false
-        val cur = stores.loadFavLives()
-        val exists = cur.any { it.url == l.url }
-        stores.saveFavLives(if (exists) cur.filter { it.url != l.url } else cur + FavoriteLive(ch.name, l.url, ch.group, l.ua, l.referer))
-        return !exists
-    }
 
     /**
      * 12.33/12.38/12.42：直播播不了自动兜底——先试同台没试过的线路，再切下一台（到头绕回）；

@@ -34,7 +34,7 @@ fun main(args: Array<String>) {
     val handler = CoroutineExceptionHandler { _, e -> errors += e; println("COROUTINE CRASH: $e"); e.printStackTrace() }
     val only = System.getProperty("repro.tabs")?.split(',')?.map { HomeTab.valueOf(it) }
     for ((tv, w, h) in listOf(Triple(true, 1920, 1080), Triple(false, 400, 860))) {
-        for (tab in only ?: listOf(HomeTab.Home, HomeTab.Vod, HomeTab.Live, HomeTab.Fav, HomeTab.Mine)) {
+        for (tab in only ?: listOf(HomeTab.Home, HomeTab.Vod, HomeTab.Live, HomeTab.Mine)) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + handler)
             val app = AppModel(isTv = tv, scope = scope, toaster = Toaster(scope))
             app.tab = tab

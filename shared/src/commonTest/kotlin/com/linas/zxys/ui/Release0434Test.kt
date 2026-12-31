@@ -16,10 +16,10 @@ import kotlin.test.assertTrue
 /** 0.4.34：导航「收藏」入口换「资源库」；资源库第一步（WebDAV/SMB/FTP/Emby/Jellyfin）。 */
 class Release0434Test {
     @Test
-    fun libraryTabExistsAndFavoritesKept() {
+    fun libraryTabExistsAndFavoritesGone() {
         assertEquals("资源库", HomeTab.Library.label)
-        // 收藏页与数据保留（只是不再作为导航入口）
-        assertEquals("收藏", HomeTab.Fav.label)
+        // 2026-12-31 Lin 令收藏全删：导航里不再有收藏入口
+        assertTrue(HomeTab.entries.none { it.label == "收藏" })
     }
 
     @Test

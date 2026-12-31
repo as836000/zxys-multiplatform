@@ -25,16 +25,13 @@ import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.cast.SheetFrame
 import com.linas.zxys.ui.cast.SheetTitle
 import com.linas.zxys.ui.kit.*
-import kotlinx.coroutines.delay
 
-/*
- * 0.4.20 多端同步（Lin 定局域网直连，不依附外部服务；实测后定别二维码了、直接配对码）：
- * 接收端「接收同步」大字显示 6 位配对码，并只在这页开着时 UDP 广播自己（带配对码标识，
- * 关页即停，不常驻广播）；手机（含 iPhone）「同步到电视」输入配对码，广播查询匹配的
- * 接收端，找到直连推送，手动填地址保留作兜底。首次推接收端弹窗确认，记住后免确认。
- * TV 焦点：行和按钮都走 zxFocusable（遥控上下左右+OK），输码/输地址弹窗照导入弹窗规矩——
- * 焦点落输入框不弹输入法，按 OK 才弹，方向下直达「确定」。
- */
+// 0.4.20 多端同步（Lin 定局域网直连，不依附外部服务；实测后定别二维码了、直接配对码）：
+// 接收端「接收同步」大字显示 6 位配对码，并只在这页开着时 UDP 广播自己（带配对码标识，
+// 关页即停，不常驻广播）；手机（含 iPhone）「同步到电视」输入配对码，广播查询匹配的
+// 接收端，找到直连推送，手动填地址保留作兜底。首次推接收端弹窗确认，记住后免确认。
+// TV 焦点：行和按钮都走 zxFocusable（遥控上下左右+OK），输码/输地址弹窗照导入弹窗规矩——
+// 焦点落输入框不弹输入法，按 OK 才弹，方向下直达「确定」。
 @Composable
 fun SyncSettings() {
     val app = LocalApp.current
@@ -51,19 +48,29 @@ fun SyncSettings() {
         "输入接收页的 6 位配对码，把本机源地址和音乐音源脚本直连发过去（不含账号凭据和插件变量）",
         if (app.syncBusy) "…" else "同步"
     ) { showSend = true }
-    // 已记住的发送设备：确认过的手机之后一键推免确认；删了下次要重新确认。
+    // 已记住的发送设备：确认过的手机之后一键推免确认；删了下次要重新确认。删除要再点一次确认，防遥控误按。
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingDelete) {
+        if (pendingDelete != null) { kotlinx.coroutines.delay(4000); pendingDelete = null }
+    }
     app.syncTrusted.forEach { (id, name) ->
+        val confirming = pendingDelete == id
         SettingRow(
             "已记住：${name.ifBlank { "手机" }}",
-            "这台设备同步过来免确认（带音乐脚本时仍会问一次）",
-            "删除"
-        ) { app.removeSyncTrusted(id) }
+            if (confirming) "再点一次确认删除，删了下次它同步过来要重新确认"
+            else "这台设备同步过来免确认（带音乐脚本时仍会问一次）",
+            if (confirming) "确认删除" else "删除"
+        ) {
+            if (confirming) { pendingDelete = null; app.removeSyncTrusted(id) } else pendingDelete = id
+        }
     }
     if (app.syncStatus.isNotBlank()) {
         val c = ZxTheme.colors
         val tv = LocalZxLayout.current.tv
         Text(app.syncStatus, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
     }
+    // 页内弹窗：关掉后焦点送回打开它的那一行（弹窗内另有焦点锁）
+    rememberDialogFocusReturn(showReceive || showSend, enabled = LocalZxLayout.current.tv)
     if (showReceive) SyncReceiveSheet { showReceive = false }
     if (showSend) SyncSendDialog { showSend = false }
 }
@@ -75,20 +82,33 @@ private fun SyncReceiveSheet(onClose: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val close = remember { FocusRequester() }
-    LaunchedEffect(Unit) { app.startSyncReceive() }
+    // 先显示「正在开启」，服务真起不来才报错（以前首帧 handle 还没赋值就报起不来，是假报错）
+    var attempted by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { app.startSyncReceive(); attempted = true }
     DisposableEffect(Unit) { onDispose { app.stopSyncReceive() } }
     val handle = app.syncReceive
     ZxBackHandler(enabled = true) { onClose() }
     SheetFrame(onClose, widthTv = 0.56f) {
+      Column(Modifier.fillMaxWidth().zxFocusTrap()) {
         SheetTitle("接收同步", "手机「设置 → 多端同步 → 同步到电视」输入下面配对码，就能把源同步到这台")
-        if (handle == null || handle.pairCode.isBlank()) {
-            Text("接收服务起不来，确认连着 WiFi 后关掉重开", color = c.text2, fontSize = if (tv) 18.sp else 14.sp)
+        if (!attempted) {
+            Text("正在开启接收…", color = c.text2, fontSize = if (tv) 18.sp else 14.sp)
+        } else if (handle == null || handle.pairCode.isBlank()) {
+            Text(
+                app.syncStatus.ifBlank { "接收服务起不来，确认连着 WiFi 后关掉重开" },
+                color = c.text2, fontSize = if (tv) 18.sp else 14.sp,
+            )
         } else {
             Text("配对码", color = c.text3, fontSize = if (tv) 16.sp else 12.sp)
-            Text(
-                handle.pairCode, color = c.accent,
-                fontSize = if (tv) 76.sp else 52.sp, fontWeight = FontWeight.Black, letterSpacing = 14.sp
-            )
+            // 配对码按可用宽度缩字号，小屏不溢出（6 位数字 + 字距估宽）
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val fit = (maxWidth.value / (handle.pairCode.length.coerceAtLeast(1) * 0.86f)).sp
+                Text(
+                    handle.pairCode, color = c.accent, maxLines = 1, softWrap = false,
+                    fontSize = minOf(if (tv) 76.sp else 52.sp, fit), fontWeight = FontWeight.Black,
+                    letterSpacing = if (tv) 14.sp else 8.sp,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Text(
                 "同一个 WiFi。这页关掉就不再被发现，配对码也作废。",
@@ -102,8 +122,9 @@ private fun SyncReceiveSheet(onClose: () -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
         ZxButton("关闭", primary = true, onClick = onClose, focusRequester = close)
+      }
     }
-    LaunchedEffect(Unit) { delay(150); runCatching { close.requestFocus() } }
+    ZxInitialFocus(close, enabled = tv)
 }
 
 /** 手机端同步：输入接收页的 6 位配对码查找并推送；手动填地址作兜底。 */
@@ -119,18 +140,20 @@ private fun SyncSendDialog(onClose: () -> Unit) {
     val codeFocus = remember { FocusRequester() }
     val confirmFocus = remember { FocusRequester() }
     val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val ime = rememberZxIme()
     ZxBackHandler(enabled = true) { onClose() }
 
     fun confirmCode() {
-        if (!tv) kb?.hide()
+        if (!tv) ime.hide()
         app.syncByPairCode(code) { ok -> if (ok) onClose() }
     }
     fun confirmAddress() {
-        if (!tv) kb?.hide()
+        if (!tv) ime.hide()
         app.sendSyncTo(input) { ok -> if (ok) onClose() }
     }
 
     SheetFrame(onClose, widthTv = 0.62f) {
+      Column(Modifier.fillMaxWidth().zxFocusTrap()) {
         SheetTitle("同步到电视", "电视/电脑先打开「接收同步」，输入它显示的 6 位配对码")
         BasicTextField(
             code, { code = it.filter { ch -> ch.isDigit() }.take(6) },
@@ -221,12 +244,10 @@ private fun SyncSendDialog(onClose: () -> Unit) {
         )
         Spacer(Modifier.height(12.dp))
         ZxButton("按地址同步", primary = false, onClick = { confirmAddress() })
+      }
     }
     // TV 初始焦点落配对码输入框（不自动弹输入法，按 OK 才弹——导入弹窗同款规矩）
-    LaunchedEffect(Unit) {
-        delay(200)
-        runCatching { codeFocus.requestFocus() }
-    }
+    ZxInitialFocus(codeFocus, enabled = tv)
 }
 
 /**
@@ -237,10 +258,11 @@ private fun SyncSendDialog(onClose: () -> Unit) {
 fun SyncConfirmDialog(prompt: com.linas.zxys.ui.SyncConfirmPrompt) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
-    val allow = remember { FocusRequester() }
+    val deny = remember { FocusRequester() }
     val hasMusic = prompt.lxCount + prompt.mfCount > 0
     ZxBackHandler(enabled = true) { prompt.answer.complete(false) }
     SheetFrame(onClose = { prompt.answer.complete(false) }, widthTv = 0.56f) {
+      Column(Modifier.fillMaxWidth().zxFocusTrap()) {
         if (hasMusic) {
             SheetTitle("同步源和音乐音源", "「${prompt.deviceName}」想把它的点播源、直播订阅和音乐音源同步到这台电视")
             Text(
@@ -261,13 +283,12 @@ fun SyncConfirmDialog(prompt: com.linas.zxys.ui.SyncConfirmPrompt) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ZxButton(
                 if (prompt.rememberDevice) "允许并记住" else "允许这一次",
-                primary = true, focusRequester = allow, onClick = { prompt.answer.complete(true) }
+                primary = true, onClick = { prompt.answer.complete(true) }
             )
-            ZxButton("拒绝", primary = false, onClick = { prompt.answer.complete(false) })
+            // 初始焦点落「拒绝」：遥控误按 OK 不会把陌生设备放进来，要允许得先移到左边
+            ZxButton("拒绝", primary = false, focusRequester = deny, onClick = { prompt.answer.complete(false) })
         }
+      }
     }
-    LaunchedEffect(prompt) {
-        delay(150)
-        runCatching { allow.requestFocus() }
-    }
+    ZxInitialFocus(deny, enabled = tv, key = prompt)
 }

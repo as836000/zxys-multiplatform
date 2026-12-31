@@ -1,21 +1,32 @@
 package com.linas.zxys.ui.library
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowBackIosNew
@@ -25,6 +36,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,8 +50,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +77,7 @@ import com.linas.zxys.data.PlayLine
 import com.linas.zxys.data.VodSource
 import com.linas.zxys.music.LxEngine
 import com.linas.zxys.music.LxPlatforms
+import com.linas.zxys.music.LxSearch
 import com.linas.zxys.music.MfEngine
 import com.linas.zxys.music.MusicKind
 import com.linas.zxys.music.MusicStore
@@ -61,6 +90,7 @@ import com.linas.zxys.ui.Route
 import com.linas.zxys.ui.home.requestFocusSafely
 import com.linas.zxys.ui.kit.GlassLevel
 import com.linas.zxys.ui.kit.IconCircle
+import com.linas.zxys.ui.kit.ZxFocusAmber
 import com.linas.zxys.ui.kit.LocalZxLayout
 import com.linas.zxys.ui.kit.SectionTitle
 import com.linas.zxys.ui.kit.ZxBackHandler
@@ -73,6 +103,7 @@ import com.linas.zxys.ui.kit.liquidGlass
 import com.linas.zxys.ui.kit.rememberZxFling
 import com.linas.zxys.ui.kit.zxFocusable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -81,7 +112,8 @@ import kotlinx.coroutines.launch
 /**
  * 资源库「音乐」：洛雪音乐 / MusicFree 一页。
  * 主页面只留搜索 + 榜单 / 推荐 + 结果；音源 / 插件管理收进右上角「＋」弹窗。
- * 榜单只认 MF 插件真实现的 getTopLists；洛雪源没有榜单接口、插件没榜单时，
+ * 洛雪搜歌走播放器内置五平台（LxSearch，脚本只管取流），平台胶囊只出已启用脚本声明支持的；
+ * MF 搜歌仍走插件本身。榜单只认 MF 插件真实现的 getTopLists；洛雪源没有榜单接口、插件没榜单时，
  * 只出标明「推荐」的热门关键词 / 歌手卡（点一下自动搜索），不拿假数据冒充榜单。
  */
 @Composable
@@ -101,12 +133,38 @@ fun MusicScreen(r: Route.Music) {
     var manageOpen by remember { mutableStateOf(false) }
     var topLists by remember { mutableStateOf<List<MusicTopList>>(emptyList()) }
     var topLoading by remember { mutableStateOf(false) }
-    val first = remember { FocusRequester() }
+    // 搜索代次 + 任务：新搜索取消旧的，旧结果绝不冒充新搜索（状态文案带关键词）
+    var searchGen by remember { mutableStateOf(0) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var focusFirstResult by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val searchFocus = remember { FocusRequester() }
+    val resultFocus = remember { FocusRequester() }
     val plusFocus = remember { FocusRequester() }
+    val isTvDevice = LocalZxLayout.current.isTvDevice
+    val kb = LocalSoftwareKeyboardController.current
+    val focusMgr = LocalFocusManager.current
+    val density = LocalDensity.current
+    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    // 电视真机不清焦点（遥控焦点会被收走找不到落点），其余平台收键盘一并清焦点
+    fun hideKeyboard() { if (!isTvDevice) { kb?.hide(); focusMgr.clearFocus() } }
+    // 键盘开着时按返回先收键盘，不直接离开页面（管理弹窗的返回登记更晚、优先级更高，不受影响）
+    ZxBackHandler(enabled = imeOpen && !isTvDevice) { hideKeyboard() }
+    // 切页 / 离开页面收键盘，回来不自动弹
+    DisposableEffect(Unit) { onDispose { if (!isTvDevice) kb?.hide() } }
     LaunchedEffect(Unit) { app.updatePosterBg("") }
     // 采集订阅 music 段自动跟新：进音乐页查一次（限频 6 小时，有变化弹窗确认，拉不到静默不挡页面）
     LaunchedEffect(Unit) { app.maybeCheckMusicSubscription() }
-    LaunchedEffect(Unit) { if (tv) { kotlinx.coroutines.delay(150); requestFocusSafely(first) } }
+    // 电视进页初始焦点落「搜索」按钮，不落文本框（免得一进来就陷在输入框里）
+    LaunchedEffect(Unit) { if (tv) { kotlinx.coroutines.delay(150); requestFocusSafely(searchFocus) } }
+    // 新结果出来电视焦点落首条（只在刚搜完 / 刚打开榜单时，从播放页返回不抢）
+    LaunchedEffect(results) {
+        if (tv && focusFirstResult && results.isNotEmpty()) {
+            focusFirstResult = false
+            kotlinx.coroutines.delay(150)
+            requestFocusSafely(resultFocus)
+        }
+    }
     // 洛雪：进页先把启用的源初始化一遍，平台胶囊才出得来（订阅新装的源靠 musicTick 重跑）
     LaunchedEffect(kind, app.musicTick) {
         if (kind == MusicKind.LX && store.lxEnabled().any { it.initState != "initialized" }) {
@@ -144,52 +202,98 @@ fun MusicScreen(r: Route.Music) {
 
     fun doSearch(q0: String? = null) {
         val q = (q0 ?: query).trim()
-        if (q.isEmpty() || searching) return
+        if (q.isEmpty()) return
+        hideKeyboard()
         if (q0 != null) query = q
+        // 新搜索顶掉旧的：取消旧任务、清掉旧结果，状态带关键词，旧结果不冒充新搜索
+        searchGen += 1
+        val gen = searchGen
+        searchJob?.cancel()
         searching = true
-        status = "搜索中…"
-        scope.launch {
+        results = emptyList()
+        status = "正在搜「$q」…"
+        scope.launch { runCatching { listState.scrollToItem(0) } }
+        searchJob = scope.launch {
             val errors = ArrayList<String>()
             val tracks = ArrayList<MusicTrack>()
             try {
                 if (kind == MusicKind.LX) {
-                    var platforms = store.lxAvailablePlatforms().filter { it !in off }
-                    if (platforms.isEmpty() && store.lxEnabled().isNotEmpty()) {
-                        LxEngine.initializeAllEnabled(store); tick++
-                        platforms = store.lxAvailablePlatforms().filter { it !in off }
+                    // 搜歌走播放器内置五平台（脚本只管取流）；只搜已启用脚本声明支持的平台，搜到的才播得了
+                    if (store.lxEnabled().isEmpty()) {
+                        status = "请先点右上角 ＋ 导入并启用洛雪音源脚本"
+                        return@launch
                     }
-                    if (platforms.isEmpty()) { status = "请先点右上角 ＋ 导入并启用洛雪音源脚本"; return@launch }
+                    var available = store.lxAvailablePlatforms()
+                    if (available.isEmpty()) {
+                        LxEngine.initializeAllEnabled(store); tick++
+                        available = store.lxAvailablePlatforms()
+                    }
+                    if (available.isEmpty()) {
+                        status = "已启用的音源还没声明支持的平台，请到右上角 ＋ 测试一下或换个音源"
+                        return@launch
+                    }
+                    val platforms = available.filter { it !in off }
+                    if (platforms.isEmpty()) {
+                        status = "平台都关了，点上面的平台胶囊打开至少一个再搜"
+                        return@launch
+                    }
                     coroutineScope {
-                        platforms.map { p -> async { p to runCatching { LxEngine.searchPlatform(store, p, q) } } }.awaitAll()
+                        platforms.map { p -> async { p to runCatching { LxSearch.search(p, q) } } }.awaitAll()
                     }.forEach { (p, res) ->
-                        res.onSuccess { tracks += it }.onFailure { if (it is CancellationException) throw it; errors += "${LxPlatforms.name(p)}：${(it.message ?: "").take(40)}" }
+                        res.onSuccess { tracks += it }.onFailure {
+                            if (it is CancellationException) throw it
+                            errors += "${LxPlatforms.name(p)}：${(it.message ?: "").take(40)}"
+                        }
                     }
                 } else {
-                    val plugins = store.mfEnabled().filter { it.hasSearch && it.id !in off }
-                    if (plugins.isEmpty()) { status = "请先点右上角 ＋ 导入并启用 MusicFree 插件"; return@launch }
+                    val enabled = store.mfEnabled()
+                    if (enabled.isEmpty()) {
+                        status = "请先点右上角 ＋ 导入并启用 MusicFree 插件"
+                        return@launch
+                    }
+                    val searchable = enabled.filter { it.hasSearch }
+                    if (searchable.isEmpty()) {
+                        status = "已启用的插件都不支持搜索，请到右上角 ＋ 换个插件"
+                        return@launch
+                    }
+                    val plugins = searchable.filter { it.id !in off }
+                    if (plugins.isEmpty()) {
+                        status = "插件都关了，点上面的胶囊打开至少一个再搜"
+                        return@launch
+                    }
                     coroutineScope {
                         plugins.map { p -> async { p to runCatching { MfEngine.search(store, p.id, q) } } }.awaitAll()
                     }.forEach { (p, res) ->
-                        res.onSuccess { tracks += it }.onFailure { if (it is CancellationException) throw it; errors += "${p.name}：${(it.message ?: "").take(40)}" }
+                        res.onSuccess { tracks += it }.onFailure {
+                            if (it is CancellationException) throw it
+                            errors += "${p.name}：${(it.message ?: "").take(40)}"
+                        }
                     }
                 }
+                if (gen != searchGen) return@launch
+                focusFirstResult = tracks.isNotEmpty()
                 results = tracks
                 status = when {
-                    tracks.isEmpty() && errors.isNotEmpty() -> "搜索出错：" + errors.joinToString("；")
+                    tracks.isEmpty() && errors.isNotEmpty() -> "搜「$q」出错：" + errors.joinToString("；")
                     tracks.isEmpty() -> "没有搜到「$q」"
-                    else -> "搜到 ${tracks.size} 首，点一下播放" + (if (errors.isNotEmpty()) "（部分失败：" + errors.joinToString("；") + "）" else "")
+                    else -> "「$q」搜到 ${tracks.size} 首，点一下播放" + (if (errors.isNotEmpty()) "（部分失败：" + errors.joinToString("；") + "）" else "")
                 }
             } finally {
-                searching = false
+                if (gen == searchGen) searching = false
             }
         }
     }
 
     fun openTop(top: MusicTopList) {
-        if (searching) return
+        hideKeyboard()
+        searchGen += 1
+        val gen = searchGen
+        searchJob?.cancel()
         searching = true
+        results = emptyList()
         status = "正在打开榜单「${top.title}」…"
-        scope.launch {
+        scope.launch { runCatching { listState.scrollToItem(0) } }
+        searchJob = scope.launch {
             try {
                 val tracks = MfEngine.topListTracks(store, top)
                 // 榜单卡本身没封面时，用打开后第一首有封面的歌回填卡片（回榜单列表时就有图了）
@@ -203,14 +307,16 @@ fun MusicScreen(r: Route.Music) {
                         }
                     }
                 }
+                if (gen != searchGen) return@launch
+                focusFirstResult = tracks.isNotEmpty()
                 results = tracks
                 status = if (tracks.isEmpty()) "榜单「${top.title}」没有返回歌曲" else "榜单「${top.title}」共 ${tracks.size} 首，点一下播放"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                status = "打开榜单失败：" + (e.message ?: "").take(80)
+                if (gen == searchGen) status = "打开榜单失败：" + (e.message ?: "").take(80)
             } finally {
-                searching = false
+                if (gen == searchGen) searching = false
             }
         }
     }
@@ -231,8 +337,12 @@ fun MusicScreen(r: Route.Music) {
     }
 
     val pad = if (tv) 96.dp else 16.dp
-    val listState = rememberLazyListState()
-    Column(Modifier.fillMaxSize().padding(top = if (tv) 48.dp else 0.dp)) {
+    Column(
+        Modifier.fillMaxSize().imePadding()
+            // 点空白收键盘（只处理触摸、不进焦点链，电视遥控不受影响；子控件的点击会被它们自己消费）
+            .pointerInput(Unit) { detectTapGestures { hideKeyboard() } }
+            .padding(top = if (tv) 48.dp else 0.dp)
+    ) {
         Row(Modifier.fillMaxWidth().padding(start = pad, end = pad, top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!tv) { IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }); Spacer(Modifier.width(12.dp)) }
             Column(Modifier.weight(1f)) {
@@ -244,7 +354,7 @@ fun MusicScreen(r: Route.Music) {
                 )
             }
             Spacer(Modifier.width(12.dp))
-            IconCircle(Icons.Outlined.Add, { manageOpen = true }, size = if (tv) 60.dp else 44.dp, focusRequester = plusFocus)
+            IconCircle(Icons.Outlined.Add, { hideKeyboard(); manageOpen = true }, size = if (tv) 60.dp else 44.dp, focusRequester = plusFocus)
         }
         LazyColumn(
             Modifier.fillMaxSize().gentleWheel(listState), state = listState, flingBehavior = rememberZxFling(),
@@ -253,14 +363,17 @@ fun MusicScreen(r: Route.Music) {
         ) {
             item(key = "search") {
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LibField("歌名 / 歌手", query, { query = it }, Modifier.weight(1f), focusRequester = first)
-                    ZxButton(if (searching) "搜索中…" else "搜索", Icons.Outlined.Search, primary = true, onClick = { doSearch() }, modifier = Modifier.padding(bottom = 5.dp))
+                    LibField("歌名 / 歌手", query, { query = it }, Modifier.weight(1f))
+                    ZxButton(
+                        if (searching) "搜索中…" else "搜索", Icons.Outlined.Search, primary = true,
+                        onClick = { doSearch() }, modifier = Modifier.padding(bottom = 5.dp), focusRequester = searchFocus,
+                    )
                 }
             }
             if (chips.isNotEmpty()) item(key = "chips") {
                 ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(chips, key = { _, p -> p.first }) { _, (k, n) ->
-                        ZxChip(n, k !in off, { off = if (k in off) off - k else off + k }, check = true)
+                        ZxChip(n, k !in off, { hideKeyboard(); off = if (k in off) off - k else off + k }, check = true)
                     }
                 }
             }
@@ -268,14 +381,19 @@ fun MusicScreen(r: Route.Music) {
 
             if (results.isNotEmpty()) {
                 item(key = "back-rec") {
-                    ZxChip("← 榜单 / 推荐", false, { results = emptyList(); status = "" })
+                    ZxChip("← 榜单 / 推荐", false, {
+                        hideKeyboard(); results = emptyList(); status = ""
+                        if (tv) scope.launch { kotlinx.coroutines.delay(150); requestFocusSafely(searchFocus) }
+                    })
                 }
-                itemsIndexed(results, key = { i, t -> "r$i:${t.source}:${t.title}" }) { i, t -> TrackRow(t, onClick = { play(i) }) }
-            } else {
+                itemsIndexed(results, key = { i, t -> "r$i:${t.source}:${t.title}" }) { i, t ->
+                    TrackRow(t, onClick = { hideKeyboard(); play(i) }, focusRequester = if (i == 0) resultFocus else null)
+                }
+            } else if (!searching) {
                 if (!hasSource) item(key = "no-source") {
                     val shape = RoundedCornerShape(if (tv) 18.dp else 14.dp)
                     Column(
-                        Modifier.fillMaxWidth().zxFocusable(shape, { manageOpen = true }, 1.02f, null, glow = false)
+                        Modifier.fillMaxWidth().zxFocusable(shape, { hideKeyboard(); manageOpen = true }, 1.02f, null, glow = false)
                             .liquidGlass(shape, GlassLevel.Regular)
                             .padding(horizontal = if (tv) 22.dp else 16.dp, vertical = if (tv) 18.dp else 14.dp)
                     ) {
@@ -406,12 +524,12 @@ private fun TopListCard(top: MusicTopList, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TrackRow(t: MusicTrack, onClick: () -> Unit) {
+private fun TrackRow(t: MusicTrack, onClick: () -> Unit, focusRequester: FocusRequester? = null) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
     Row(
-        Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.02f, null, glow = false).liquidGlass(shape, GlassLevel.Regular)
+        Modifier.fillMaxWidth().zxFocusable(shape, onClick, 1.02f, focusRequester, glow = false).liquidGlass(shape, GlassLevel.Regular)
             .padding(horizontal = if (tv) 20.dp else 12.dp, vertical = if (tv) 12.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -442,6 +560,10 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
     var testMsg by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var confirmDel by remember { mutableStateOf("") }
     val firstFocus = remember { FocusRequester() }
+    val isTvDevice = LocalZxLayout.current.isTvDevice
+    val kb = LocalSoftwareKeyboardController.current
+    val focusMgr = LocalFocusManager.current
+    fun hideKeyboard() { if (!isTvDevice) { kb?.hide(); focusMgr.clearFocus() } }
     ZxBackHandler { onClose() }
     LaunchedEffect(Unit) { if (tv) { kotlinx.coroutines.delay(150); requestFocusSafely(firstFocus) } }
 
@@ -450,6 +572,7 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
     fun doImport() {
         val t = importText.trim()
         if (t.isEmpty() || importing) return
+        hideKeyboard()
         importing = true
         msg = "正在导入…"
         scope.launch {
@@ -478,6 +601,7 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
     // 本地文件导入（老版方法）：多选逐个导，哪个坏了只记那一行、不中断其余；导完初始化（洛雪）并刷新列表。
     fun doImportFromFiles() {
         if (importing) return
+        hideKeyboard()
         val picker = FilePicker.pickScriptFiles
         if (picker == null) {
             msg = "此平台暂不支持从文件导入，请粘贴链接或脚本"
@@ -587,8 +711,9 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
         }
         Spacer(Modifier.height(if (tv) 20.dp else 14.dp))
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            LibField(
-                if (kind == MusicKind.LX) "脚本链接（https://…/xxx.js）或粘贴脚本" else "插件 / 订阅链接（.js 或 JSON）或粘贴脚本",
+            // 多行粘贴框：整段脚本 / 订阅 JSON 直接粘进来（单行框粘长脚本看不见也改不了）
+            PasteField(
+                if (kind == MusicKind.LX) "脚本链接（https://…/xxx.js）或粘贴整段脚本" else "插件 / 订阅链接（.js 或 JSON）或粘贴整段脚本",
                 importText, { importText = it }, Modifier.weight(1f), focusRequester = firstFocus,
             )
             ZxButton(if (importing) "导入中…" else "导入", Icons.Outlined.Add, primary = true, onClick = { doImport() }, modifier = Modifier.padding(bottom = 5.dp))
@@ -653,6 +778,72 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
                 )
                 Spacer(Modifier.height(if (tv) 14.dp else 10.dp))
             }
+        }
+    }
+}
+
+/**
+ * 多行粘贴框（管理弹窗导入用）：链接一行、整段脚本多行都能粘，长文本在框内滚动。
+ * 电视规矩同 LibField：焦点经过不弹输入法，按 OK 才弹；上下键移焦点不陷在框里。
+ */
+@Composable
+private fun PasteField(
+    label: String, value: String, onChange: (String) -> Unit,
+    modifier: Modifier = Modifier, focusRequester: FocusRequester? = null,
+) {
+    val c = ZxTheme.colors
+    val tv = LocalZxLayout.current.tv
+    val remote = LocalZxLayout.current.isTvDevice
+    val kb = LocalSoftwareKeyboardController.current
+    val fm = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    Column(modifier.padding(vertical = 5.dp)) {
+        Text(label, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+        Box(
+            Modifier.fillMaxWidth()
+                .liquidGlass(shape, GlassLevel.Regular)
+                .then(if (focused) Modifier.border(3.dp, ZxFocusAmber, shape) else Modifier)
+                .padding(horizontal = 14.dp, vertical = if (tv) 14.dp else 11.dp)
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    "粘贴链接或整段脚本…", color = c.text3,
+                    fontSize = if (tv) 17.sp else 13.sp, maxLines = 1,
+                )
+            }
+            BasicTextField(
+                value, onChange, singleLine = false,
+                textStyle = TextStyle(
+                    color = c.text, fontSize = if (tv) 17.sp else 13.sp,
+                    fontFamily = androidx.compose.material3.LocalTextStyle.current.fontFamily,
+                ),
+                cursorBrush = SolidColor(c.accent),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Default,
+                    showKeyboardOnFocus = !remote,
+                    autoCorrectEnabled = false,
+                ),
+                keyboardActions = KeyboardActions(),
+                modifier = Modifier
+                    .onPreviewKeyEvent {
+                        when {
+                            tv && it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown -> fm.moveFocus(FocusDirection.Down)
+                            tv && it.type == KeyEventType.KeyDown && it.key == Key.DirectionUp -> fm.moveFocus(FocusDirection.Up)
+                            remote && (it.key == Key.DirectionCenter || it.key == Key.Enter || it.key == Key.NumPadEnter) -> {
+                                if (it.type == KeyEventType.KeyUp) kb?.show()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    .fillMaxWidth()
+                    .heightIn(min = if (tv) 96.dp else 72.dp, max = if (tv) 240.dp else 180.dp)
+                    .verticalScroll(rememberScrollState())
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                    .onFocusChanged { focused = it.isFocused },
+            )
         }
     }
 }

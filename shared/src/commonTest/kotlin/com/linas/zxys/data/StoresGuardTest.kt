@@ -35,9 +35,7 @@ class StoresGuardTest {
         repeat(25) { stores.saveProgress("k$it", "t", "u", 20_000, 0) }
         assertEquals(20, stores.loadProgress().size)
         assertEquals("k24", stores.loadProgress().first().key)
-        // 收藏/设置
-        assertTrue(stores.toggleFavVod(FavoriteVod("api", "1", "片")))
-        assertEquals(1, stores.loadFavVods().size)
+        // 设置
         stores.savePlaySpeed(1.7f)
         assertEquals(1.0f, stores.loadPlaySpeed())
         assertEquals(true, stores.loadAggSearch())

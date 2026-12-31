@@ -68,7 +68,8 @@ internal object MusicAssets {
 /**
  * 洛雪自定义源运行时（照旧 Windows LX.cs LXRuntime / iOS LXScriptRuntime）：
  * 预加载 lx-preload.js（原样照抄旧版）→ lx_setup → 跑用户脚本 → 等脚本 send(inited) 声明支持的平台 / 音质；
- * 搜歌、取地址都通过 __lx_native__(key, 'request', …) 发给脚本，脚本回 response。
+ * 取地址通过 __lx_native__(key, 'request', …) 发给脚本，脚本回 response。
+ * 搜歌走播放器内置的 LxSearch（脚本普遍只声明取流），这里的 search 只留作兼容。
  */
 class LxRuntime(private val src: LxSource, private val raw: String) {
     private val key = com.linas.zxys.data.randomId()
@@ -498,7 +499,10 @@ object LxEngine {
         }
     }
 
-    /** 一键测试：临时运行时初始化 + 每个声明的平台搜一首（不影响正在用的）。 */
+    /**
+     * 一键测试：临时运行时初始化 + 每个声明的平台用内置搜索搜一首，
+     * 再拿第一首真试一次脚本取流（脚本只管取流，搜歌是播放器内置的，不影响正在用的）。
+     */
     suspend fun test(store: MusicStore, src: LxSource): String {
         val raw = store.lxScript(src.id) ?: return "脚本文件缺失"
         val rt = LxRuntime(src, raw)
@@ -507,14 +511,31 @@ object LxEngine {
             if (sup.isEmpty()) return "初始化成功，但没声明任何平台"
             store.lxUpdate(src.id) { it.copy(initState = "initialized", initError = "", supported = sup) }
             val parts = ArrayList<String>()
+            var firstTrack: MusicTrack? = null
             for (p in sup.keys.sortedBy { LxPlatforms.ALL.indexOf(it) }) {
                 parts += try {
-                    val r = rt.search(p, "周杰伦 晴天", 1, 3)
+                    val r = LxSearch.search(p, "周杰伦 晴天", 3)
+                    if (firstTrack == null) firstTrack = r.firstOrNull()
                     "${LxPlatforms.name(p)} ${if (r.isNotEmpty()) "✓" else "✕ 搜不到"}"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
                     "${LxPlatforms.name(p)} ✕ ${(e.message ?: "").take(40)}"
+                }
+            }
+            firstTrack?.let { t ->
+                val info = parseJsonOrNull(t.raw) as? JsonObject ?: JsonObject(emptyMap())
+                val q = sup[t.source] ?: emptyList()
+                val quality = if ("320k" in q) "320k" else LxPlatforms.QUALITY_DESC.firstOrNull { it in q }
+                if (quality != null) {
+                    parts += try {
+                        rt.musicUrl(t.source, info, quality)
+                        "取流 ✓"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        "取流 ✕ ${(e.message ?: "").take(40)}"
+                    }
                 }
             }
             parts.joinToString("；")

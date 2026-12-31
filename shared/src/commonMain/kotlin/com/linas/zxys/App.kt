@@ -7,8 +7,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -73,7 +71,15 @@ fun AppRoot(app: AppModel) {
     val iosShell = remember { com.linas.zxys.data.platformIsIos() }
     ZxysTheme(ZxUiPrefs(focusOutline = app.focusOutline, backdrop = app.backdropLevel)) {
         CompositionLocalProvider(LocalApp provides app, LocalBack provides back, LocalToaster provides app.toaster) {
-            PlatformBackHandler(enabled = back.active) { back.dispatch() }
+            // 12-31 输入法全局收起：键盘开着时返回 / Esc 先收键盘，不退页（真电视的系统输入法自己吃返回，不拦）
+            val ime = rememberZxIme()
+            val imeOpen = zxImeOpen() && !app.isTv
+            val imeOpenNow by rememberUpdatedState(imeOpen)
+            // 切页收键盘（页内切标签由各页用 ZxHideImeOnChange）
+            ZxHideImeOnChange(app.stack.lastOrNull(), ime)
+            PlatformBackHandler(enabled = back.active || imeOpen) {
+                if (imeOpenNow) ime.hide() else back.dispatch()
+            }
             DisposableEffect(back) {
                 com.linas.zxys.platform.BackBridge.dispatch = { back.dispatch() }
                 onDispose { com.linas.zxys.platform.BackBridge.dispatch = null }
@@ -83,8 +89,10 @@ fun AppRoot(app: AppModel) {
                     .fillMaxSize()
                     .background(ZxTheme.colors.bg)
                     .onPreviewKeyEvent {
-                        // 桌面 Esc = 返回（安卓返回键 / 遥控返回走 PlatformBackHandler）
-                        if (it.type == KeyEventType.KeyUp && it.key == Key.Escape) back.dispatch() else false
+                        // 桌面 Esc = 返回（安卓返回键 / 遥控返回走 PlatformBackHandler）；键盘开着先收键盘
+                        if (it.type == KeyEventType.KeyUp && it.key == Key.Escape) {
+                            if (imeOpenNow) { ime.hide(); true } else back.dispatch()
+                        } else false
                     }
             ) {
                 val tvLayout = app.isTv || maxWidth >= 840.dp
@@ -120,7 +128,7 @@ fun AppRoot(app: AppModel) {
                             ) { pic ->
                                 Box(Modifier.fillMaxSize()) {
                                     if (pic.isNotBlank()) {
-                                        HeroImage(pic, Modifier.fillMaxSize(), alignment = Alignment.Center, alpha = 0.42f,
+                                        HeroImage(pic, Modifier.fillMaxSize(), alignment = Alignment.Center, alpha = 0.36f,
                                             fadeEnabled = false, maxUpscale = 6f)
                                         // 半透明海报上再压一层暗罩，保证文字可读
                                         Box(Modifier.fillMaxSize().background(
@@ -141,21 +149,17 @@ fun AppRoot(app: AppModel) {
                         val overlayOpen = app.castSheet != null || app.castPair != null || app.syncConfirm != null || app.musicConfirm != null ||
                             app.importSheet != null || app.crashText != null ||
                             (top0 !is Route.Player && app.updateOffer != null)
-                        // 弹窗关掉后把焦点送回页面（不然焦点丢了，遥控按方向键才有反应）；设置页自己的回焦在 150ms 后，会盖过这次
-                        // 0.4.32：先送回弹窗打开前遥控停的那一项（弹窗打开那一刻记下，弹窗里的项还没抢焦点）；那项没了才退回「往下找一个」
-                        val focusManager = LocalFocusManager.current
+                        // 弹窗关掉后把焦点送回打开前遥控停的那一项（明确记下的 FocusRequester，逐帧重试送达）。
+                        // 12-31：删掉以前「往下找一个」的几何兜底——落点不可预期，宁可等页面自己的初始焦点；
+                        // 叠弹窗（投屏里再弹配对）只记第一层打开前的那一项，不被弹窗里的项覆盖。
                         var wasOverlay by remember { mutableStateOf(false) }
-                        val focusBeforeOverlay = remember(overlayOpen) { if (overlayOpen) FocusMemory.last else null }
                         val pendingRestore = remember { arrayOfNulls<androidx.compose.ui.focus.FocusRequester>(1) }
-                        if (overlayOpen && focusBeforeOverlay != null) pendingRestore[0] = focusBeforeOverlay
+                        if (overlayOpen && !wasOverlay && pendingRestore[0] == null) pendingRestore[0] = FocusMemory.last
                         LaunchedEffect(overlayOpen) {
                             if (wasOverlay && !overlayOpen && tvLayout) {
-                                kotlinx.coroutines.delay(120)
                                 val back0 = pendingRestore[0]
                                 pendingRestore[0] = null
-                                var ok = back0 != null && runCatching { back0.requestFocus() }.isSuccess
-                                if (ok) { kotlinx.coroutines.delay(80); ok = FocusMemory.last != null }  // 有项拿到焦点就算（设置页 150ms 自己回焦也算）
-                                if (!ok) runCatching { focusManager.moveFocus(FocusDirection.Down) }
+                                back0?.requestFocusWhenReady()
                             }
                             wasOverlay = overlayOpen
                         }
@@ -166,6 +170,8 @@ fun AppRoot(app: AppModel) {
                                 if (iosShell && top0 !is Route.Player) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))
                                 else Modifier
                             )
+                                // 12-31：页面内容垫到键盘上方（播放页 / 真电视不垫）；页内再垫会被 insets 消费掉，不叠两份
+                                .then(if (!app.isTv && top0 !is Route.Player) Modifier.zxImePadding() else Modifier)
                         ) {
                         // 0.4.32：每层页面各存一份可保存状态（列表滚动位置、遥控最后停的海报）——从详情返回首页 / 影视 / 收藏，
                         // 列表回到原位置、焦点落回刚才那张卡（以前整页重建，滚动归零、焦点跳回第一张）。弹掉的层把存的状态删掉。

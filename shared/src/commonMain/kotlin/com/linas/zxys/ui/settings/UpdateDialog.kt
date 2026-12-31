@@ -20,7 +20,6 @@ import com.linas.zxys.platform.AppInfo
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.kit.*
-import kotlinx.coroutines.delay
 
 /**
  * 0.4.11「有新版本」弹窗（App 根部，播放页不弹）。
@@ -32,7 +31,7 @@ fun UpdateDialog(f: SelfUpdate.Found, onClose: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val uri = LocalUriHandler.current
-    val mainFocus = remember { FocusRequester() }
+    val laterFocus = remember { FocusRequester() }
     val canInstall = SelfUpdate.canSelfInstall && f.apk != null
     ZxBackHandler(enabled = true) { if (!app.updateBusy) onClose() }
     Box(
@@ -44,6 +43,7 @@ fun UpdateDialog(f: SelfUpdate.Found, onClose: () -> Unit) {
         Column(
             Modifier.fillMaxWidth(if (tv) 0.5f else 0.9f)
                 .liquidGlass(RoundedCornerShape(22.dp), GlassLevel.Thick, 0.94f)
+                .zxFocusTrap()
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(if (tv) 32.dp else 20.dp)
         ) {
@@ -65,11 +65,12 @@ fun UpdateDialog(f: SelfUpdate.Found, onClose: () -> Unit) {
             }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (canInstall) ZxButton(if (app.updateBusy) "下载中…" else "立即更新", primary = true, onClick = { if (!app.updateBusy) app.installUpdate(f) }, focusRequester = mainFocus)
-                else ZxButton("打开下载页", primary = true, onClick = { runCatching { uri.openUri(f.pageUrl) }; onClose() }, focusRequester = mainFocus)
-                ZxButton("以后再说", primary = false, onClick = { if (!app.updateBusy) { app.ignoreUpdate(f); onClose() } })
+                if (canInstall) ZxButton(if (app.updateBusy) "下载中…" else "立即更新", primary = true, onClick = { if (!app.updateBusy) app.installUpdate(f) })
+                else ZxButton("打开下载页", primary = true, onClick = { runCatching { uri.openUri(f.pageUrl) }; onClose() })
+                // 初始焦点落「以后再说」，遥控误按 OK 不会直接开始下载更新
+                ZxButton("以后再说", primary = false, focusRequester = laterFocus, onClick = { if (!app.updateBusy) { app.ignoreUpdate(f); onClose() } })
             }
         }
     }
-    LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { mainFocus.requestFocus() } } }
+    ZxInitialFocus(laterFocus, enabled = tv)
 }

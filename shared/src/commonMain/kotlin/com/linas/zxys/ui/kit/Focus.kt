@@ -12,6 +12,9 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -138,12 +141,14 @@ fun Modifier.zxFocusable(
     onLongClick: (() -> Unit)? = null,
     onHighlight: ((Boolean) -> Unit)? = null,
     onKeyFocus: (() -> Unit)? = null,
+    focusable: Boolean = true,
 ): Modifier = composed {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
-    val lit = focused || hovered
+    // focusable=false：虚拟光标接管高亮（如播放页胶囊行），这里只留点击，不抢真焦点、不画悬停框
+    val lit = focusable && (focused || hovered)
     val hl by rememberUpdatedState(onHighlight)
     LaunchedEffect(lit) { hl?.invoke(lit) }
     // 0.4.32：每个可聚焦项都带一个 FocusRequester（调用方给了就用它），获得焦点时登记，弹窗关掉能送回来
@@ -174,13 +179,12 @@ fun Modifier.zxFocusable(
         .graphicsLayer { scaleX = scale; scaleY = scale }
         .then(
             if (lit && glow && PerfFlags.shadows) Modifier
-                .shadow(30.dp, shape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
-                .shadow(22.dp, shape, clip = false, ambientColor = Color.White.copy(alpha = 0.55f), spotColor = Color.White.copy(alpha = 0.55f))
+                .shadow(20.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.55f), spotColor = Color.Black.copy(alpha = 0.55f))
+                .shadow(14.dp, shape, clip = false, ambientColor = Color.White.copy(alpha = 0.26f), spotColor = Color.White.copy(alpha = 0.26f))
             else Modifier
         )
-        .zxFocusRing(shape, ring)
-        .focusRequester(fr)
-        .hoverable(source)
+        .zxFocusRing(shape, focusable && ring)
+        .then(if (focusable) Modifier.focusRequester(fr).hoverable(source) else Modifier.focusProperties { canFocus = false })
         .then(
             if (onLongClick != null) Modifier.combinedClickable(
                 interactionSource = source, indication = null, enabled = enabled,
@@ -189,7 +193,7 @@ fun Modifier.zxFocusable(
         )
 }
 
-/* ---------------- 0.4.33：横向标签行「焦点到哪就切到哪」 ---------------- */
+// ---------------- 0.4.33：横向标签行「焦点到哪就切到哪」 ----------------
 
 /**
  * 0.4.33（用户 2026-12-29：电视顶部导航光标从「首页」移到「影视」，页面不跟过来，要再按 OK 才切）：
@@ -283,3 +287,60 @@ fun Modifier.focusFollowRow(row: FocusFollowRow, onHolding: ((Boolean) -> Unit)?
 fun Modifier.navEnterSelected(target: () -> FocusRequester?): Modifier = this
     .focusProperties { enter = { target() ?: FocusRequester.Default } }
     .focusGroup()
+
+
+// ---------------- 12-31：弹窗焦点统一机制（初始焦点 / 焦点锁 / 回焦） ----------------
+
+/**
+ * 把焦点送到 [this]，目标还没挂上组合时逐帧重试（弹窗进独立窗口、列表首帧未布局都要等几帧）。
+ * 代替以前各处「delay(150) 再 requestFocus」的固定延迟猜时：挂上了立刻落，慢机器也不落空。
+ * 返回是否送达（送达后 [FocusMemory.last] 会登记成它，可作判据）。
+ */
+suspend fun FocusRequester.requestFocusWhenReady(maxFrames: Int = 90): Boolean {
+    repeat(maxFrames) {
+        val ok = runCatching { requestFocus() }.getOrDefault(false)
+        if (ok || FocusMemory.last === this) return true
+        withFrameNanos { }
+    }
+    return FocusMemory.last === this
+}
+
+/**
+ * 弹窗 / 面板初始焦点：[enabled] 为真时把焦点送到 [requester]（逐帧重试，见 [requestFocusWhenReady]）。
+ * [key] 变了重新送（多仓列表出现、面板切换等）。电视 / 键盘端传 true，触屏传 false 免得弹键盘。
+ */
+@Composable
+fun ZxInitialFocus(requester: FocusRequester, enabled: Boolean = true, key: Any? = Unit) {
+    LaunchedEffect(requester, enabled, key) {
+        if (enabled) requester.requestFocusWhenReady()
+    }
+}
+
+/**
+ * 焦点锁：挂在弹窗 / 面板根容器上，遥控方向键出不了这一组（背景页拿不到焦点）。
+ * 真电视弹窗在独立窗口里天然锁住；桌面宽屏 / 手机同树叠层时靠它。返回键关闭不受影响。
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+fun Modifier.zxFocusTrap(): Modifier = this
+    .focusProperties { exit = { FocusRequester.Cancel } }
+    .focusGroup()
+
+/**
+ * 页面内弹窗回焦：[open] 变 true 的那一刻记下当时遥控停的那一项（明确的 FocusRequester），
+ * 变回 false 时把焦点送回那一项（逐帧重试）。记下的那项已不存在就放弃，不做几何猜测落点。
+ * 全局弹窗（App 根部叠层）由 App.kt 同款机制管；页内弹窗（同步接收 / 发送、扫码等）用这个。
+ */
+@Composable
+fun rememberDialogFocusReturn(open: Boolean, enabled: Boolean = true) {
+    var saved by remember { mutableStateOf<FocusRequester?>(null) }
+    var wasOpen by remember { mutableStateOf(false) }
+    if (open && !wasOpen && saved == null) saved = FocusMemory.last
+    LaunchedEffect(open, enabled) {
+        if (!open && wasOpen) {
+            val target = saved
+            saved = null
+            if (enabled) target?.requestFocusWhenReady()
+        }
+        wasOpen = open
+    }
+}

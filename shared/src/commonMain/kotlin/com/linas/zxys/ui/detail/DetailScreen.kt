@@ -5,24 +5,24 @@ import com.linas.zxys.data.forThisPlatform
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.ArrowBackIosNew
 import androidx.compose.material.icons.outlined.Cast
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linas.zxys.data.AltSource
 import com.linas.zxys.data.Episode
-import com.linas.zxys.data.FavoriteVod
 import com.linas.zxys.data.FetchError
 import com.linas.zxys.data.FetchException
 import com.linas.zxys.data.MediaPrefetch
@@ -85,7 +84,8 @@ fun DetailScreen(route: Route.Detail) {
     var resolving by remember { mutableStateOf(false) }
     var lineIdx by remember { mutableIntStateOf(0) }
     var reversed by remember { mutableStateOf(false) }
-    var fav by remember { mutableStateOf(app.stores.isFavVod(src.api, item.id)) }
+    var descExpanded by remember { mutableStateOf(false) }
+    var reloadTick by remember { mutableIntStateOf(0) }
     // 审查第 15 条：进度按（源 api, vodId, 集名）认；老记录没有 sourceApi 的按 vodId 兜底
     val progress = remember {
         try { app.stores.loadProgress() } catch (_: Throwable) { emptyList() }
@@ -98,7 +98,9 @@ fun DetailScreen(route: Route.Detail) {
     fun posOf(ep: String): Long = progress.firstOrNull { it.epName == ep }?.positionMs ?: if (ep == route.focusEp) route.focusPos else 0L
     fun fracOf(ep: String): Float = progress.firstOrNull { it.epName == ep }?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } ?: 0f
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadTick) {
+        loading = true
+        if (reloadTick > 0) error = ""
         val r = try { app.repo.detail(src, item.id) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
         r.onSuccess { d ->
             detail = d
@@ -382,8 +384,9 @@ fun DetailScreen(route: Route.Detail) {
                         val eps = d?.lines?.getOrNull(lineIdx)?.episodes?.size ?: 0
                         val meta = listOf(d?.year ?: item.year, d?.area.orEmpty(), item.typeName, if (eps > 1) "全 $eps 集" else "").filter { it.isNotBlank() }
                         meta.forEach { Text(it, color = c.text2, fontSize = if (tv) 20.sp else 13.sp, maxLines = 1) }
+                        // 备注只在头部出现这一处（选集标题不再重复带），日期收短展示
                         if (item.remarks.isNotBlank()) Text(
-                            item.remarks, color = c.text2, fontSize = if (tv) 14.sp else 12.sp, maxLines = 1,
+                            prettyBadge(item.remarks), color = c.text2, fontSize = if (tv) 14.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.border(1.dp, c.line, RoundedCornerShape(50)).background(c.surface, RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 3.dp)
                         )
                     }
@@ -391,10 +394,19 @@ fun DetailScreen(route: Route.Detail) {
                         "来源 " + stripSourceDomainPrefix(src.name), color = c.accent, fontSize = if (tv) 16.sp else 13.sp,
                         modifier = Modifier.padding(top = if (tv) 10.dp else 6.dp)
                     )
-                    if (!d?.content.isNullOrBlank()) Text(
-                        d!!.content, color = c.text2, fontSize = if (tv) 20.sp else 14.sp, lineHeight = if (tv) 34.sp else 22.sp,
-                        maxLines = if (tv) 2 else 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (tv) 18.dp else 12.dp).widthIn(max = 820.dp)
-                    )
+                    if (!d?.content.isNullOrBlank()) {
+                        Text(
+                            d!!.content, color = c.text2, fontSize = if (tv) 20.sp else 14.sp, lineHeight = if (tv) 34.sp else 22.sp,
+                            maxLines = if (descExpanded) Int.MAX_VALUE else if (tv) 2 else 4,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (tv) 18.dp else 12.dp).widthIn(max = 820.dp)
+                        )
+                        if (d!!.content.length > 90) Text(
+                            if (descExpanded) "收起简介" else "展开简介", color = c.accent,
+                            fontSize = if (tv) 16.sp else 13.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.zxFocusable(RoundedCornerShape(50), { descExpanded = !descExpanded }, 1.04f, glow = false)
+                                .heightIn(min = 44.dp).wrapContentHeight().padding(horizontal = 10.dp)
+                        )
+                    }
                     val crew = listOfNotNull(d?.director?.ifBlank { null }?.let { "导演 $it" }, d?.actor?.ifBlank { null }?.let { "主演 $it" }).joinToString("  ·  ")
                     if (crew.isNotBlank()) Text(crew, color = c.text3, fontSize = if (tv) 16.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).widthIn(max = 820.dp))
                     Spacer(Modifier.height(if (tv) 32.dp else 18.dp))
@@ -403,23 +415,28 @@ fun DetailScreen(route: Route.Detail) {
                     Row(Modifier.then(if (tv) Modifier else Modifier.fillMaxWidth()), horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         val line = d?.lines?.getOrNull(lineIdx)
                         val resumeEp = line?.let { SearchFilter.findSameEpisode(it.episodes, wantEp, -1) }?.takeIf { wantEp.isNotBlank() }
+                        val noLine = d != null && (line == null || line.episodes.isEmpty())
                         val label = when {
-                            d == null -> if (loading) "正在加载…" else "无法播放"
+                            d == null -> if (loading) "正在加载…" else "加载失败 · 点此重试"
                             resolving -> "正在解析…"
+                            noLine -> "暂无线路 · 点此重试"
                             resumeEp != null && wantPos > 0 -> "继续 ${resumeEp.name} · ${formatTime(posOf(resumeEp.name).takeIf { it > 0 } ?: wantPos)}"
                             line?.episodes?.isNotEmpty() == true -> "播放 " + line.episodes.first().name
                             else -> "暂无可播放的集"
                         }
-                        ZxButton(label, Icons.Filled.PlayArrow, primary = true, focusRequester = primaryFocus, modifier = if (tv) Modifier else Modifier.weight(1f), onClick = {
-                            val dd = d ?: return@ZxButton
-                            val l = dd.lines.getOrNull(lineIdx) ?: return@ZxButton
-                            val ep = resumeEp ?: l.episodes.firstOrNull() ?: return@ZxButton
-                            play(dd, l, ep, if (resumeEp != null) posOf(ep.name).takeIf { it > 0 } ?: wantPos else 0L)
-                        })
-                        ZxButton(if (fav) "已收藏" else "收藏", if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, primary = false, onClick = {
-                            fav = app.stores.toggleFavVod(FavoriteVod(src.api, item.id, d?.name?.ifBlank { null } ?: item.name, pic))
-                            app.toast(if (fav) "已收藏" else "已取消收藏")
-                        })
+                        // 解析中/加载中主按钮压暗表忙（点了也不重复触发，play 里有 resolving 闸）
+                        ZxButton(
+                            label, Icons.Filled.PlayArrow, primary = true, focusRequester = primaryFocus,
+                            modifier = (if (tv) Modifier else Modifier.weight(1f)).then(if (resolving || loading) Modifier.alpha(0.55f) else Modifier),
+                            onClick = {
+                                if (loading || resolving) return@ZxButton
+                                val dd = d
+                                if (dd == null || noLine) { reloadTick++; return@ZxButton }
+                                val l = dd.lines.getOrNull(lineIdx) ?: return@ZxButton
+                                val ep = resumeEp ?: l.episodes.firstOrNull() ?: return@ZxButton
+                                play(dd, l, ep, if (resumeEp != null) posOf(ep.name).takeIf { it > 0 } ?: wantPos else 0L)
+                            }
+                        )
                         // 4期：ZXYS Cast（手机上是图标按钮，省位置）
                         val castReq = {
                             val dd = d
@@ -439,8 +456,8 @@ fun DetailScreen(route: Route.Detail) {
                                 }))
                             }
                         }
-                        if (tv) ZxButton("投到电视", Icons.Outlined.Cast, primary = false, onClick = castReq)
-                        else IconCircle(Icons.Outlined.Cast, castReq)
+                        // 电视本身就是大屏，不显示「投到电视」；手机保留投屏图标
+                        if (!tv) IconCircle(Icons.Outlined.Cast, castReq)
                     }
                 }
             }
@@ -449,17 +466,30 @@ fun DetailScreen(route: Route.Detail) {
             LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { primaryFocus.requestFocus() } } }
 
             when {
-                loading -> Loading(Modifier.fillMaxWidth().padding(top = 80.dp), "正在加载详情…")
-                d == null -> EmptyHint(error.ifBlank { "详情加载失败" }, Modifier.fillMaxWidth().padding(top = 40.dp))
+                // 加载提示只留主按钮一处，下面不再叠一个转圈
+                loading -> Spacer(Modifier.height(if (tv) 40.dp else 24.dp))
+                d == null -> Column(Modifier.fillMaxWidth().padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    EmptyHint(error.ifBlank { "详情加载失败" })
+                    ZxButton("重试", onClick = { reloadTick++ })
+                }
                 else -> {
                     // ---- 线路 ----
-                    if (d.lines.isNotEmpty()) {
+                    if (d.lines.isEmpty()) {
+                        Spacer(Modifier.height(if (tv) 48.dp else 24.dp))
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            EmptyHint("这个源暂时没有可播放的线路", detail = "可以换源，或稍后重试")
+                            ZxButton("重试", primary = false, onClick = { reloadTick++ })
+                        }
+                    } else {
                         Spacer(Modifier.height(if (tv) 64.dp else 28.dp))
+                        // 来源只在头部标一次，线路胶囊只写线路名（去域名前缀），不再每颗重复源名
                         SectionTitle("线路", "播不了自动换线，再换下一个源（每次10秒）")
                         Spacer(Modifier.height(if (tv) 20.dp else 12.dp))
+                        val lineKeys = remember(d.lines) { FocusKeys.dedup(d.lines.map { it.name }) }
                         ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                            itemsIndexed(d.lines) { i, l ->
-                                ZxChip(stripSourceDomainPrefix(src.name + " · " + l.name), i == lineIdx, { lineIdx = i }, tail = "${l.episodes.size}集", check = true)
+                            items(d.lines.size, key = { lineKeys[it] }) { i ->
+                                val l = d.lines[i]
+                                ZxChip(stripSourceDomainPrefix(l.name).ifBlank { "线路${i + 1}" }, i == lineIdx, { lineIdx = i }, tail = "${l.episodes.size}集", check = true)
                             }
                         }
                     }
@@ -473,11 +503,11 @@ fun DetailScreen(route: Route.Detail) {
                             // 0.4.4：非安卓端跑不了的源不列（不再显示「仅安卓可用」灰条）
                             val shownAlts = if (com.linas.zxys.data.PlatformProfile.showsEngineSources) alts
                                 else alts.filter { a -> SearchFilter.findSourceFor(a, all)?.let { app.repo.isRunnable(it) } ?: true }
-                            itemsIndexed(shownAlts) { _, alt ->
+                            items(shownAlts, key = { it.sourceId + ":" + it.id + ":" + it.sourceName }) { alt ->
                                 val s: VodSource? = SearchFilter.findSourceFor(alt, all)
                                 val cur = s?.id == src.id && alt.id == item.id
                                 val ok = s != null && app.repo.isRunnable(s)
-                                ZxChip(alt.sourceName.ifBlank { s?.name ?: "?" }, cur, {
+                                ZxChip(stripSourceDomainPrefix(alt.sourceName.ifBlank { s?.name ?: "?" }), cur, {
                                     if (!cur && s != null) {
                                         if (!ok) app.toast("${s.name}：${app.repo.spider.unavailableReason}")
                                         else {
@@ -495,24 +525,54 @@ fun DetailScreen(route: Route.Detail) {
                     if (line != null && line.episodes.isNotEmpty()) {
                         Spacer(Modifier.height(if (tv) 40.dp else 20.dp))
                         val eps = if (reversed) line.episodes.asReversed() else line.episodes
+                        // 集数只在选集标题标一次（头部 meta 已有全N集时这里只留选集二字不重复报数）
                         SectionTitle(
-                            "选集", "1–${line.episodes.size} · " + (item.remarks.ifBlank { "共 ${line.episodes.size} 集" }),
+                            "选集", if (line.episodes.size > 1) "" else "共 1 集",
                             trailing = { ZxChip(if (reversed) "⇅ 正序" else "⇅ 倒序", reversed, { reversed = !reversed }) }
                         )
                         Spacer(Modifier.height(if (tv) 20.dp else 12.dp))
-                        val cols = if (tv) 12 else 5
+                        // 长集名（综艺期数标题）少列宽格，不截断成省略号
+                        val longNames = eps.any { it.name.length > 8 }
+                        val cols = if (tv) (if (longNames) 6 else 12) else (if (longNames) 3 else 5)
                         val target = SearchFilter.findSameEpisode(line.episodes, wantEp, -1)?.takeIf { wantEp.isNotBlank() }
-                        eps.chunked(cols).forEach { row ->
+                        val targetIdx = if (target == null) -1 else eps.indexOf(target)
+                        // 选集懒加载：先出到当前集所在行往后两行（至少 60 集），其余点「显示更多」再出，
+                        // 千集剧不再一次全量组合卡首帧；当前集必在已出范围里并自动滚到它附近
+                        var epShown by remember(lineIdx, reversed, line.episodes.size) {
+                            mutableIntStateOf(maxOf(60, targetIdx + cols * 2 + 1).coerceAtMost(eps.size))
+                        }
+                        var locatedTarget by remember(lineIdx, reversed) { mutableStateOf(false) }
+                        eps.take(epShown).chunked(cols).forEach { row ->
                             Row(Modifier.fillMaxWidth().padding(vertical = if (tv) 7.dp else 5.dp), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp)) {
                                 row.forEach { ep ->
                                     val isNew = ep === line.episodes.last() && line.episodes.size > 1 && item.remarks.contains("更新")
-                                    EpisodeTile(ep.name, fracOf(ep.name), ep == target, isNew, tv, Modifier.weight(1f),
-                                        onHighlight = { lit -> if (lit) preResolve(line, ep) }) {
+                                    val isTarget = ep == target
+                                    EpisodeTile(
+                                        ep.name, fracOf(ep.name), isTarget, isNew, tv,
+                                        Modifier.weight(1f).then(
+                                            if (isTarget) Modifier.onGloballyPositioned { coords ->
+                                                if (!locatedTarget) {
+                                                    locatedTarget = true
+                                                    val y = coords.positionInWindow().y.toInt() + scroll.value - 240
+                                                    if (y > scroll.value) scope.launch { runCatching { scroll.animateScrollTo(y) } }
+                                                }
+                                            } else Modifier
+                                        ),
+                                        onHighlight = { lit -> if (lit) preResolve(line, ep) }
+                                    ) {
                                         play(d, line, ep, posOf(ep.name))
                                     }
                                 }
                                 repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                             }
+                        }
+                        if (epShown < eps.size) Row(
+                            Modifier.fillMaxWidth().padding(top = 14.dp),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            ZxButton("显示更多集（还剩 ${eps.size - epShown} 集）", primary = false, onClick = {
+                                epShown = (epShown + 120).coerceAtMost(eps.size)
+                            })
                         }
                     }
                 }
@@ -595,15 +655,19 @@ private fun EpisodeTile(name: String, frac: Float, current: Boolean, isNew: Bool
     val shape = RoundedCornerShape(if (tv) 10.dp else 8.dp)
     Box(modifier) {
         Box(
-            Modifier.fillMaxWidth().height(if (tv) 64.dp else 44.dp)
+            Modifier.fillMaxWidth().heightIn(min = if (tv) 64.dp else 44.dp)
                 .zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, onHighlight = onHighlight)
                 .then(if (current) Modifier.clip(shape).background(c.accent.copy(alpha = 0.16f)).border(1.5.dp, c.accent, shape) else Modifier.liquidGlass(shape, GlassLevel.Clear)),
             contentAlignment = Alignment.Center
         ) {
+            val shown = name.removePrefix("第").removeSuffix("集").ifBlank { name }
             Text(
-                name.removePrefix("第").removeSuffix("集").ifBlank { name }, color = if (current) c.text else if (frac > 0.97f) c.text3 else c.text,
-                fontSize = if (tv) 20.sp else 14.sp, fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp)
+                shown, color = if (current) c.text else if (frac > 0.97f) c.text3 else c.text,
+                // 长集名两行完整显示、字号收一档，不截断
+                fontSize = if (shown.length > 8) (if (tv) 16.sp else 12.sp) else (if (tv) 20.sp else 14.sp),
+                fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
             )
             if (frac > 0f) Box(
                 Modifier.align(Alignment.BottomCenter).padding(bottom = if (tv) 9.dp else 6.dp).fillMaxWidth(0.78f).height(3.dp)

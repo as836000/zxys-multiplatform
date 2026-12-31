@@ -12,9 +12,9 @@ import okio.FileSystem
 import okio.Path
 
 /**
- * 本机 JSON 存储：源、订阅、断点、收藏、历史、设置。来源 android data/Stores.kt（fix16，529 行）。
+ * 本机 JSON 存储：源、订阅、断点、历史、设置。来源 android data/Stores.kt（fix16，529 行）。
  *
- * 文件名与 JSON 结构和旧版逐个一致（vod_sources.json、favorites.json、watch_progress.json …），
+ * 文件名与 JSON 结构和旧版逐个一致（vod_sources.json、watch_progress.json …），
  * 所以旧版 filesDir 里的文件原样拷过来就能读（见 androidMain LegacyMigration）。
  * 规则照旧：同步落盘 + 原子写（tmp → rename，审查第 6 条）、坏文件另存 .broken、进程级锁与文本缓存
  *（审查第 7 条：多个 Stores 实例共享同一份缓存，读→改→写在同一把锁里）。
@@ -257,31 +257,6 @@ class Stores(
             cur.add(0, t)
             saveSearchHistory(cur)
         }
-    }
-
-    // ---- 收藏（Task 12）：favorites.json = {"vod": [...], "live": [...]} ----
-    fun loadFavVods(): List<FavoriteVod> =
-        readObject("favorites.json").optJSONArray("vod")?.mapJson { FavoriteVod.fromJson(it) } ?: emptyList()
-
-    fun saveFavVods(list: List<FavoriteVod>) = transaction {
-        writeObject("favorites.json", readObject("favorites.json").with("vod", JsonArray(list.map { it.toJson() })))
-    }
-
-    fun loadFavLives(): List<FavoriteLive> =
-        readObject("favorites.json").optJSONArray("live")?.mapJson { FavoriteLive.fromJson(it) } ?: emptyList()
-
-    fun saveFavLives(list: List<FavoriteLive>) = transaction {
-        writeObject("favorites.json", readObject("favorites.json").with("live", JsonArray(list.map { it.toJson() })))
-    }
-
-    fun isFavVod(sourceApi: String, vodId: String): Boolean = loadFavVods().any { it.sourceApi == sourceApi && it.vodId == vodId }
-
-    /** 收藏/取消收藏点播（按 sourceApi+vodId），返回切换后是否已收藏。 */
-    fun toggleFavVod(fav: FavoriteVod): Boolean = transaction {
-        val cur = loadFavVods()
-        val exists = cur.any { it.sourceApi == fav.sourceApi && it.vodId == fav.vodId }
-        saveFavVods(if (exists) cur.filterNot { it.sourceApi == fav.sourceApi && it.vodId == fav.vodId } else listOf(fav) + cur)
-        !exists
     }
 
     // ---- 倍速（Task 14）：playback.json = {"speed": <float>} ----

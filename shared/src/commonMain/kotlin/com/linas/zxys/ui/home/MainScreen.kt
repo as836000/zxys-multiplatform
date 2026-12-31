@@ -16,6 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,7 +31,13 @@ import com.linas.zxys.ui.kit.*
 import com.linas.zxys.ui.live.LiveScreen
 import com.linas.zxys.ui.settings.SettingsScreen
 
-/** 主框架：TV/大屏顶部导航（首页/影视/直播/资源库 + 搜索/投屏/设置）；手机底部玻璃导航。0.4.34：「收藏」入口换成「资源库」。 */
+/**
+ * 手机底部悬浮胶囊栏实际占高（含安全区），壳层量好统一下发；
+ * 各页底部避让一律读这个值再加自己的间距，不再各写 110/120 互相打架、压内容。
+ */
+val LocalBottomBarInset = staticCompositionLocalOf<Dp> { 92.dp }
+
+/** 主框架：TV/大屏顶部导航（首页/影视/直播/资源库 + 搜索/投屏/设置）；手机底部玻璃导航。 */
 @Composable
 fun MainScreen() {
     val app = LocalApp.current
@@ -69,7 +78,6 @@ private fun TvShell() {
             HomeTab.Home -> TvHome()
             HomeTab.Vod -> BrowseTab()
             HomeTab.Live -> LiveScreen()
-            HomeTab.Fav -> FavoritesTab()
             HomeTab.Library -> com.linas.zxys.ui.library.LibraryTab()
             HomeTab.Mine -> SettingsScreen(standalone = false)
         }
@@ -126,23 +134,26 @@ private fun TvShell() {
 @Composable
 private fun PhoneShell() {
     val app = LocalApp.current
+    var barInset by remember { mutableStateOf(92.dp) }
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-            when (app.tab) {
-                HomeTab.Home -> PhoneHome()
-                HomeTab.Vod -> BrowseTab()
-                HomeTab.Live -> LiveScreen()
-                HomeTab.Fav -> FavoritesTab()
-                HomeTab.Library -> com.linas.zxys.ui.library.LibraryTab()
-                HomeTab.Mine -> SettingsScreen(standalone = false)
+        CompositionLocalProvider(LocalBottomBarInset provides barInset) {
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+                when (app.tab) {
+                    HomeTab.Home -> PhoneHome()
+                    HomeTab.Vod -> BrowseTab()
+                    HomeTab.Live -> LiveScreen()
+                    HomeTab.Library -> com.linas.zxys.ui.library.LibraryTab()
+                    HomeTab.Mine -> SettingsScreen(standalone = false)
+                }
             }
         }
-        PhoneBottomBar(Modifier.align(Alignment.BottomCenter))
+        PhoneBottomBar(Modifier.align(Alignment.BottomCenter), onMeasured = { barInset = it })
     }
 }
 
 @Composable
-private fun PhoneBottomBar(modifier: Modifier) {
+private fun PhoneBottomBar(modifier: Modifier, onMeasured: (Dp) -> Unit = {}) {
+    val density = LocalDensity.current
     val app = LocalApp.current
     val c = ZxTheme.colors
     val items: List<Pair<HomeTab, ImageVector>> = listOf(
@@ -154,6 +165,7 @@ private fun PhoneBottomBar(modifier: Modifier) {
     )
     Row(
         modifier
+            .onSizeChanged { onMeasured(with(density) { it.height.toDp() }) }
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .fillMaxWidth()
@@ -163,16 +175,18 @@ private fun PhoneBottomBar(modifier: Modifier) {
     ) {
         items.forEach { (t, icon) ->
             val sel = app.tab == t
-            val fg = if (sel) c.accent else c.text2
+            val fg = if (sel) Color.White else c.text2
             // 0.2.8：整格可点（以前只有图标+字那一小块），最小 52dp 高
             Column(
-                Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(24.dp))
+                Modifier.weight(1f).heightIn(min = 52.dp)
+                    // 选中态：整格 accent 胶囊底 + 白字，未选只图标字色，一眼看出在哪页
+                    .then(if (sel) Modifier.glassSelected(RoundedCornerShape(24.dp), c.accent) else Modifier.clip(RoundedCornerShape(24.dp)))
                     .clickable(remember { MutableInteractionSource() }, null) { app.tab = t },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
                 Icon(icon, null, tint = fg, modifier = Modifier.size(24.dp))
-                Text(t.label, color = fg, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+                Text(t.label, color = fg, fontSize = 11.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.padding(top = 2.dp))
             }
         }
     }
@@ -199,7 +213,7 @@ fun AggToggle() {
 fun PhoneHeader(title: String? = null, aggToggle: Boolean = false) {
     val app = LocalApp.current
     val c = ZxTheme.colors
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (title != null) Text(title, color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.weight(1f))
         if (aggToggle) AggToggle()

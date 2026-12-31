@@ -1,8 +1,6 @@
 package com.linas.zxys.engine
 
 import android.content.Context
-import com.linas.zxys.data.FavoriteLive
-import com.linas.zxys.data.FavoriteVod
 import com.linas.zxys.data.LiveSubscription
 import com.linas.zxys.data.RadioStation
 import com.linas.zxys.data.SavedLink
@@ -129,11 +127,6 @@ object LegacyMigration {
             "radio_stations.json" -> (el as? JsonArray)?.mapJson { RadioStation.fromJson(it) }?.let { JsonArray(it.map { s -> s.toJson() }).toString() }
             "watch_progress.json" -> (el as? JsonArray)?.mapJson { WatchProgress.fromJson(it) }?.take(20)?.let { JsonArray(it.map { s -> s.toJson() }).toString() }
             "saved_links.json" -> (el as? JsonArray)?.mapJson { SavedLink.fromJson(it) }?.let { JsonArray(it.map { s -> s.toJson() }).toString() }
-            "favorites.json" -> (el as? JsonObject)?.let { o ->
-                val vod = o.optJSONArray("vod")?.mapJson { FavoriteVod.fromJson(it) } ?: emptyList()
-                val live = o.optJSONArray("live")?.mapJson { FavoriteLive.fromJson(it) } ?: emptyList()
-                JsonObject(mapOf("vod" to JsonArray(vod.map { it.toJson() }), "live" to JsonArray(live.map { it.toJson() }))).toString()
-            }
             "import_history.json", "search_history.json" -> (el as? JsonArray)?.let { arr ->
                 JsonArray(arr.filterIsInstance<JsonPrimitive>().filter { it.isString && it.content.isNotBlank() }.distinct().take(20)).toString()
             }

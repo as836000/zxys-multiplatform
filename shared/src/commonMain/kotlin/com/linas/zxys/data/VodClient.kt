@@ -118,6 +118,34 @@ object VodClient {
         }.filterNot { isBlockedType(it.typeName) })
     }
 
+    /**
+     * 展示列表去重键：片名（去空白/标点）+ 年份 + 类型 + 季别。
+     * 同名不同季不误杀：季别从片名/备注里抠（第X季 / Season X / Sxx），抠到就进键；
+     * 片名本身带季别字样时归一化后也不同。年份/类型有一边为空时不强行判同——
+     * 键里空段只和空段相等，避免把「同名无年份」和「同名2026」误并。
+     */
+    fun displayDedupKey(item: VodItem): String {
+        val name = item.name.lowercase().filter { it.isLetterOrDigit() }
+        val season = seasonToken(item.name) ?: seasonToken(item.remarks) ?: ""
+        return name + "|" + item.year.trim() + "|" + item.typeName.trim() + "|" + season
+    }
+
+    private fun seasonToken(text: String): String? {
+        val cn = Regex("第\\s*([0-9一二三四五六七八九十]+)\\s*季").find(text)
+        if (cn != null) return "s" + cn.groupValues[1]
+        val en = Regex("(?i)season\\s*([0-9]+)").find(text)
+        if (en != null) return "s" + en.groupValues[1]
+        val sx = Regex("(?i)(?<![a-z0-9])s([0-9]{1,2})(?![0-9])").find(text)
+        if (sx != null) return "s" + sx.groupValues[1].trimStart('0').ifEmpty { "0" }
+        return null
+    }
+
+    /** 首页热门/影视墙展示去重（保序留第一条）；搜索/换源不用这个，聚合结果要留全。 */
+    fun dedupForDisplay(items: List<VodItem>): List<VodItem> {
+        val seen = HashSet<String>()
+        return items.filter { it.name.isBlank() || seen.add(displayDedupKey(it)) }
+    }
+
     /** 海报多字段依次备选（| 分隔，ZxImage 逐条试）：vod_pic / thumb / original / slide。 */
     private fun picOf(o: JsonObject): String =
         listOf("vod_pic", "vod_pic_thumb", "vod_pic_original", "vod_pic_slide")

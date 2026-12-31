@@ -1,32 +1,28 @@
 package com.linas.zxys.ui.home
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.linas.zxys.data.FavoriteLive
-import com.linas.zxys.data.LiveChannel
-import com.linas.zxys.data.MergedChannel
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
-import com.linas.zxys.ui.Route
 import com.linas.zxys.ui.kit.*
-import com.linas.zxys.ui.player.LiveArgs
-import com.linas.zxys.ui.player.PlayerArgs
 
-/** 影视：源选择 + 分类 + 海报墙（分页）。点海报 = 0.4.32 一次直接进详情（后台聚合搜补换源；源打不开退聚合搜索）。 */
+/** 影视：源选择 + 分类 + 年份 + 海报墙（分页）。点海报 = 0.4.32 一次直接进详情（后台聚合搜补换源；源打不开退聚合搜索）。 */
 @Composable
 fun BrowseTab() {
     val app = LocalApp.current
@@ -35,6 +31,7 @@ fun BrowseTab() {
     val tv = LocalZxLayout.current.tv
     val grid = rememberLazyGridState()
     val pad = if (tv) 96.dp else 16.dp
+    val bottomInset = LocalBottomBarInset.current
     LaunchedEffect(Unit) { runCatching { vod.ensureStarted() } }
     // Lin 2026-12-18：海报半透明全屏背景先用第一条，焦点卡换图；电视进页焦点落第一张卡（只一次）
     val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -43,6 +40,8 @@ fun BrowseTab() {
     val listTag = "${vod.current?.id}|${vod.type}|${vod.year}"
     var lastFocus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val focusIdx = gridFocusTarget(lastFocus, listTag, vod.items.size)
+    // 列表 key 不带下标：源+片 id（重复补序号），翻页/刷新插片不串焦点
+    val itemKeys = remember(vod.items.size, listTag, vod.items.firstOrNull()?.id, vod.items.lastOrNull()?.id) { FocusKeys.dedup(vod.items.map { it.sourceId + ":" + it.id }) }
     LaunchedEffect(vod.items.firstOrNull()?.id) {
         vod.items.firstOrNull()?.let { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
         if (tv && !focusAsked && vod.items.isNotEmpty()) {
@@ -63,12 +62,24 @@ fun BrowseTab() {
         val srcFollow = rememberFocusFollowRow()
         val catFollow = rememberFocusFollowRow()
         val yearFollow = rememberFocusFollowRow()
-        // 源
-        ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp).then(if (tv) Modifier.focusFollowRow(srcFollow) else Modifier)) {
-            itemsIndexed(vod.sources, key = { i, s -> "$i:${s.id}" }) { _, s ->
+        // 三行胶囊带小标签（源/分类/年份）一眼分清；行高收紧，源为空整行不出现、不留空带
+        @Composable
+        fun RowLabel(text: String) {
+            Text(
+                text, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.width(if (tv) 52.dp else 36.dp)
+            )
+        }
+        if (vod.sources.isNotEmpty()) ZxLazyRow(
+            contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = if (tv) 6.dp else 3.dp).then(if (tv) Modifier.focusFollowRow(srcFollow) else Modifier)
+        ) {
+            item("srcLabel") { RowLabel("源") }
+            items(vod.sources, key = { it.id }) { s ->
                 val runnable = app.repo.isRunnable(s)
                 ZxChip(
-                    s.name, s.id == vod.current?.id, { vod.selectSource(s) },
+                    com.linas.zxys.data.stripSourceDomainPrefix(s.name), s.id == vod.current?.id, { vod.selectSource(s) },
                     tail = if (!runnable) "不可用" else if (s.isEngineKind) s.kind.uppercase() else "",
                     check = true, dimmed = !runnable,
                     // 不可用的源经过时不切（切了只会弹「不可用」提示），按 OK 仍提示
@@ -82,22 +93,45 @@ fun BrowseTab() {
         val catTypes = vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }
         if (catTypes.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
-            modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp).then(if (tv) Modifier.focusFollowRow(catFollow) else Modifier)
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = if (tv) 6.dp else 3.dp).then(if (tv) Modifier.focusFollowRow(catFollow) else Modifier)
         ) {
             val f = if (tv) catFollow else null
-            item { ZxChip("全部", vod.type == "", { vod.selectType("") }, focusFollow = f) }
-            itemsIndexed(catTypes) { _, (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }, focusFollow = f) }
+            item("catLabel") { RowLabel("分类") }
+            item("catAll") { ZxChip("全部", vod.type == "", { vod.selectType("") }, focusFollow = f) }
+            items(catTypes, key = { it.first }) { (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }, focusFollow = f) }
+        } else if (vod.typesLoading && vod.sources.isNotEmpty()) Row(
+            Modifier.padding(horizontal = pad, vertical = if (tv) 10.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            RowLabel("分类")
+            CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+            Text("分类加载中…", color = c.text3, fontSize = if (tv) 15.sp else 12.sp)
         }
         if (yearTypes.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
-            modifier = Modifier.padding(vertical = if (tv) 8.dp else 4.dp).then(if (tv) Modifier.focusFollowRow(yearFollow) else Modifier)
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = if (tv) 6.dp else 3.dp).then(if (tv) Modifier.focusFollowRow(yearFollow) else Modifier)
         ) {
             val f = if (tv) yearFollow else null
-            item { ZxChip("全部年份", vod.year == "", { vod.selectYear("") }, focusFollow = f) }
-            itemsIndexed(yearTypes) { _, (id, name) ->
+            item("yearLabel") { RowLabel("年份") }
+            item("yearAll") { ZxChip("全部年份", vod.year == "", { vod.selectYear("") }, focusFollow = f) }
+            items(yearTypes, key = { it.first }) { (id, name) ->
                 val y = com.linas.zxys.ui.VodModel.yearOfTypeId(id)
                 ZxChip(name, vod.year == y && y.isNotEmpty(), { vod.selectYear(y) }, focusFollow = f)
             }
+        }
+        // 切源/分类失败但还留着旧海报：明说这是上次内容 + 重试，不冒充新结果
+        if (vod.items.isNotEmpty() && vod.error.isNotBlank() && !vod.loading) Row(
+            Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                "加载失败（${vod.error}），下面是上次内容", color = c.text2,
+                fontSize = if (tv) 16.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            ZxChip("重试", false, { vod.browse(1) })
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -107,96 +141,46 @@ fun BrowseTab() {
                     if (vod.sources.isEmpty()) ZxButton("导入配置", onClick = { app.openImport() })
                     else ZxButton("重试", primary = false, onClick = { vod.browse(1) })
                 }
-                else -> LazyVerticalGrid(
-                    columns = if (tv) GridCells.Fixed(7) else GridCells.Adaptive(104.dp),
-                    state = grid,
-                    modifier = Modifier.gentleWheel(grid),
-                    flingBehavior = rememberZxFling(),
-                    contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 24.dp else 10.dp, bottom = if (tv) 60.dp else 120.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 16.dp),
-                ) {
-                    itemsIndexed(vod.items, key = { i, it -> "$i:${it.sourceId}:${it.id}" }) { i, it ->
-                        PosterCard(
-                            it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
-                            it.pic, it.remarks, Dp.Unspecified, onClick = { openVod(app, it) },
-                            focusRequester = if (i == focusIdx) firstFocus else null,
-                            onFocus = { lastFocus = "$listTag|$i"; app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
-                        )
-                    }
-                    if (vod.loading) item(span = { GridItemSpan(maxLineSpan) }) { Loading(Modifier.fillMaxWidth().padding(16.dp)) }
-                }
-            }
-        }
-    }
-}
-
-/** 收藏：点播收藏（海报）+ 直播收藏（台）。长按取消收藏。 */
-@Composable
-fun FavoritesTab() {
-    val app = LocalApp.current
-    val c = ZxTheme.colors
-    val tv = LocalZxLayout.current.tv
-    var favs by remember { mutableStateOf(app.favorites()) }
-    // 海报背景 + 电视初始焦点（第一张收藏卡，只一次）
-    val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    // 0.4.32：同影视页，从详情返回落回刚才那张收藏
-    var lastFocus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    val focusIdx = gridFocusTarget(lastFocus, "fav", favs.size)
-    LaunchedEffect(favs.firstOrNull()?.vodId) {
-        val f = favs.firstOrNull()
-        app.updatePosterBg(if (f == null) "" else com.linas.zxys.data.PosterUrl.hdChain(f.pic))
-        if (tv && f != null) {
-            kotlinx.coroutines.delay(150)
-            if (TopNavFocus.holding) return@LaunchedEffect // 0.4.33：焦点留在顶部导航
-            if (!requestFocusSafely(firstFocus)) { kotlinx.coroutines.delay(200); if (!requestFocusSafely(firstFocus)) { lastFocus = ""; kotlinx.coroutines.delay(120); requestFocusSafely(firstFocus) } }
-        }
-    }
-    var lives by remember { mutableStateOf(app.stores.loadFavLives()) }
-    val pad = if (tv) 96.dp else 16.dp
-    Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
-        if (!tv) PhoneHeader("收藏")
-        if (favs.isEmpty() && lives.isEmpty()) {
-            EmptyHint("还没有收藏", Modifier.fillMaxSize(), "详情页点「收藏」；直播页台单里选中台按「收藏」")
-            return@Column
-        }
-        val favGrid = rememberLazyGridState()
-        LazyVerticalGrid(
-            columns = if (tv) GridCells.Fixed(7) else GridCells.Adaptive(104.dp),
-            state = favGrid,
-            modifier = Modifier.gentleWheel(favGrid),
-            flingBehavior = rememberZxFling(),
-            contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 24.dp else 8.dp, bottom = if (tv) 60.dp else 120.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),
-        ) {
-            if (lives.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("直播收藏", "长按取消") }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        itemsIndexed(lives, key = { i, l -> "$i:${l.url}" }) { i, l ->
-                            ZxChip(l.name, false, {
-                                val chans = lives.map { f -> MergedChannel(f.name, f.group, "收藏", listOf(LiveChannel(f.name, f.url, f.group, "收藏", ua = f.ua, referer = f.referer))) }
-                                app.push(Route.Player(LiveArgs("收藏", chans, i, emptyList(), emptyList())))
-                            })
+                else -> {
+                    LazyVerticalGrid(
+                        columns = if (tv) GridCells.Fixed(7) else GridCells.Adaptive(104.dp),
+                        state = grid,
+                        // 切源/分类加载中：旧海报压暗保留（不闪空），上方转圈说明正在换
+                        modifier = Modifier.gentleWheel(grid).then(if (vod.loading && vod.itemsStale) Modifier.alpha(0.45f) else Modifier),
+                        flingBehavior = rememberZxFling(),
+                        contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 24.dp else 10.dp, bottom = if (tv) 60.dp else bottomInset + 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 16.dp),
+                    ) {
+                        items(vod.items.size, key = { itemKeys[it] }) { i ->
+                            val it = vod.items[i]
+                            PosterCard(
+                                it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
+                                it.pic, it.remarks, Dp.Unspecified, onClick = { openVod(app, it) },
+                                focusRequester = if (i == focusIdx) firstFocus else null,
+                                onFocus = { lastFocus = "$listTag|$i"; app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
+                            )
+                        }
+                        when {
+                            vod.loading -> item("moreLoading", span = { GridItemSpan(maxLineSpan) }) { Loading(Modifier.fillMaxWidth().padding(16.dp)) }
+                            vod.endReached -> item("end", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(
+                                    "已经到底了 · 共 ${vod.items.size} 部", color = c.text3,
+                                    fontSize = if (tv) 16.sp else 13.sp,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp).wrapContentWidth(Alignment.CenterHorizontally)
+                                )
+                            }
                         }
                     }
-                }
-            }
-            if (favs.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("点播收藏", "长按取消收藏", Modifier.padding(top = 8.dp)) }
-                itemsIndexed(favs, key = { i, f -> "$i:${f.sourceApi}:${f.vodId}" }) { i, f ->
-                    PosterCard(
-                        f.title, app.sourceByApi(f.sourceApi)?.name ?: "源已删除", f.pic, "", Dp.Unspecified,
-                        onClick = { openFavorite(app, f) },
-                        focusRequester = if (i == focusIdx) firstFocus else null,
-                        onFocus = { lastFocus = "fav|$i"; app.updatePosterBg(com.linas.zxys.data.PosterUrl.hdChain(f.pic)) },
-                        onLongClick = {
-                            app.stores.toggleFavVod(f)
-                            favs = app.favorites()
-                            app.toast("已取消收藏「${f.title}」")
-                        }
-                    )
+                    if (vod.loading && vod.itemsStale) Row(
+                        Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
+                            .liquidGlass(androidx.compose.foundation.shape.RoundedCornerShape(50), GlassLevel.Thick)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Text("正在加载…", color = c.text, fontSize = if (tv) 16.sp else 13.sp)
+                    }
                 }
             }
         }

@@ -140,9 +140,10 @@ object SearchFilter {
     fun candidatePool(poolTitles: List<String>, hotTerms: List<String>, history: List<String>): List<String> =
         (poolTitles + hotTerms + history).distinct()
 
-    /** 本地建议：空输入取池子前 12 个，有输入按拼音首字母筛出前 6 个。 */
+    // 本地建议：有输入才按拼音首字母筛出前 6 个；空输入回空——
+    // 空输入显示的是真热门词（界面层直接用 hot），不再拿词池前 12 个冒充热门。
     fun localMatches(query: String, pool: List<String>): List<String> =
-        if (query.isEmpty()) pool.take(12) else pool.filter { matchesHotTerm(it, query) }.take(6)
+        if (query.isBlank()) emptyList() else pool.filter { matchesHotTerm(it, query) }.take(6)
 
     /** 本地建议 + 联想合并（最多 12 条）。 */
     fun mergeSuggestions(local: List<String>, remote: List<String>): List<String> = (local + remote).distinct().take(12)

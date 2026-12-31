@@ -44,18 +44,36 @@ fun Modifier.glassFill(level: GlassLevel = GlassLevel.Regular, alpha: Float = le
     if (!PerfFlags.glass) return this.background(GlassBottom.copy(alpha = (a + 0.04f).coerceAtMost(1f)))
     return this
         .background(Brush.verticalGradient(listOf(GlassTop.copy(alpha = a * 0.9f), GlassBottom.copy(alpha = (a + 0.08f).coerceAtMost(1f)))))
-        .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.10f), 0.42f to Color.White.copy(alpha = 0.025f), 0.55f to Color.Transparent))
-        .background(Brush.linearGradient(0.55f to Color.Transparent, 1f to Amber.copy(alpha = 0.09f)))
+        .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.07f), 0.42f to Color.White.copy(alpha = 0.018f), 0.55f to Color.Transparent))
+        .background(Brush.linearGradient(0.55f to Color.Transparent, 1f to Amber.copy(alpha = 0.05f)))
 }
 
 /** 玻璃边：左上亮白、中段淡、右下琥珀。[strong] 用在需要更清楚轮廓的地方（弹窗、导航栏）。 */
-fun Modifier.glassRim(shape: Shape, width: Dp = 1.dp, strong: Boolean = false): Modifier =
+/**
+ * 12-31：卡片 / 玻璃描边统一档位（以前各处 alpha 不一、光晕偏重）。所有玻璃边只走这里：
+ * 普通卡片 RIM，弹窗 / 导航等厚玻璃 RIM_STRONG，线宽一律 1dp。
+ */
+object GlassSpec {
+    const val RIM = 0.22f
+    const val RIM_STRONG = 0.32f
+    const val RIM_MID = 0.05f
+    const val RIM_TAIL = 0.16f
+    const val RIM_TAIL_STRONG = 0.24f
+    val rimWidth: Dp = 1.dp
+    val cardRadius: Dp = 22.dp
+}
+
+/** 统一卡片面：液态玻璃 + 统一描边（新代码用它，别再手拼 background + border）。 */
+fun Modifier.zxCard(shape: Shape = RoundedCornerShape(GlassSpec.cardRadius), level: GlassLevel = GlassLevel.Regular): Modifier =
+    liquidGlass(shape, level)
+
+fun Modifier.glassRim(shape: Shape, width: Dp = GlassSpec.rimWidth, strong: Boolean = false): Modifier =
     this.border(
         width,
         Brush.linearGradient(
-            0f to Color.White.copy(alpha = if (strong) 0.40f else 0.29f),
-            0.45f to Color.White.copy(alpha = 0.06f),
-            1f to Amber.copy(alpha = if (strong) 0.34f else 0.24f),
+            0f to Color.White.copy(alpha = if (strong) GlassSpec.RIM_STRONG else GlassSpec.RIM),
+            0.45f to Color.White.copy(alpha = GlassSpec.RIM_MID),
+            1f to Amber.copy(alpha = if (strong) GlassSpec.RIM_TAIL_STRONG else GlassSpec.RIM_TAIL),
         ),
         shape
     )

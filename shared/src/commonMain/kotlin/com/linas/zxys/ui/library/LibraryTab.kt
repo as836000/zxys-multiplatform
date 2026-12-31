@@ -57,8 +57,9 @@ import com.linas.zxys.ui.home.requestFocusSafely
 import com.linas.zxys.ui.kit.*
 
 /**
- * 0.4.34「资源库」页（底栏 / 电视顶部导航，替掉「收藏」入口；收藏数据与详情页收藏按钮不动）。
- * 大标题「资源库」+ 右上「＋」添加；下面「我的资源」；再下面「音乐」（洛雪音乐 / MusicFree，0.4.37 照旧版搬来）。
+ * 0.4.34「资源库」页（底栏 / 电视顶部导航）。
+ * 手机大标题「资源库」+ 右上「＋」固定不滚；电视顶部导航已有「资源库」，不再重复大标题，只留「＋」。
+ * 下面「我的资源」；再下面「音乐」（洛雪音乐 / MusicFree，0.4.37 照旧版搬来）。
  * 0.4.37：用户要求去掉「媒体库」海报墙与「IPTV」两块（直播仍在「直播」页）。
  */
 @Composable
@@ -80,26 +81,35 @@ fun LibraryTab() {
     }
     val pad = if (tv) 96.dp else 16.dp
     val list = rememberLazyListState()
+    Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = pad, end = pad, top = if (tv) 4.dp else 12.dp, bottom = 4.dp),
+        ) {
+            if (!tv) Text("资源库", color = c.text, fontSize = 30.sp, fontWeight = FontWeight.Black)
+            Spacer(Modifier.weight(1f))
+            IconCircle(Icons.Outlined.Add, { plusOpen = true }, focusRequester = plusFocus)
+        }
     LazyColumn(
-        Modifier.fillMaxSize().gentleWheel(list),
+        Modifier.weight(1f).fillMaxWidth().gentleWheel(list),
         state = list,
         flingBehavior = rememberZxFling(),
-        contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 132.dp else 8.dp, bottom = if (tv) 60.dp else 120.dp),
+        contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 14.dp else 8.dp, bottom = if (tv) 60.dp else 120.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp),
     ) {
-        item(key = "head") {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = if (tv) 8.dp else 4.dp)) {
-                Text("资源库", color = c.text, fontSize = if (tv) 34.sp else 30.sp, fontWeight = FontWeight.Black)
-                Spacer(Modifier.weight(1f))
-                IconCircle(Icons.Outlined.Add, { plusOpen = true }, focusRequester = plusFocus)
-            }
-        }
         // ---- 已添加的资源 ----
-        item(key = "srv-title") { SectionTitle("我的资源", if (servers.isEmpty()) "" else "OK 进入，右侧按钮编辑") }
+        item(key = "srv-title") { SectionTitle("我的资源", if (servers.isEmpty()) "" else if (tv) "OK 进入，右侧按钮编辑" else "点开进入，右侧按钮编辑") }
         if (servers.isEmpty()) {
             item(key = "srv-empty") {
-                Row(Modifier.fillMaxWidth()) {
-                    ZxButton("添加资源", Icons.Outlined.Add, primary = true, onClick = { plusOpen = true }, focusRequester = firstFocus)
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        "还没有添加资源。把家里的 NAS、Emby / Jellyfin、WebDAV 或云盘加进来，就能直接浏览和播放里面的影片。",
+                        color = c.text3, fontSize = if (tv) 17.sp else 13.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        ZxButton("添加资源", Icons.Outlined.Add, primary = true, onClick = { plusOpen = true }, focusRequester = firstFocus)
+                    }
                 }
             }
         }
@@ -116,10 +126,11 @@ fun LibraryTab() {
         }
         // ---- 音乐：洛雪音乐 / MusicFree（0.4.37 照旧 Windows / iOS 版搬来） ----
         if (com.linas.zxys.music.MusicJs.available) {
-            item(key = "music-title") { SectionTitle("音乐", "导入洛雪自定义源 / MusicFree 插件后搜歌、播放") }
+            item(key = "music-title") { SectionTitle("音乐", "搜歌、播放；音源在里面导入和管理") }
             item(key = "music-lx") { MusicRow(com.linas.zxys.music.MusicKind.LX) }
             item(key = "music-mf") { MusicRow(com.linas.zxys.music.MusicKind.MF) }
         }
+    }
     }
     if (plusOpen) PlusMenu(onClose = { plusOpen = false }) { k -> plusOpen = false; editing = LibEditReq(k, null) }
     editing?.let { req ->
@@ -176,7 +187,7 @@ private fun MusicRow(k: com.linas.zxys.music.MusicKind, focusRequester: FocusReq
         Column(Modifier.weight(1f)) {
             Text(k.label, color = c.text, fontSize = if (tv) 20.sp else 15.sp, fontWeight = FontWeight.Bold)
             Text(
-                if (count > 0) "已启用 $count 个${k.unit}" else "还没有${k.unit}：进入后导入（.js 链接${if (k == com.linas.zxys.music.MusicKind.MF) " / 订阅 JSON" else ""}）",
+                if (count > 0) "已启用 $count 个${k.unit}，点开搜歌播放" else "还没有${k.unit}：进入后导入（.js 链接${if (k == com.linas.zxys.music.MusicKind.MF) " / 订阅 JSON" else ""}）",
                 color = c.text3, fontSize = if (tv) 14.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp),
             )
         }
@@ -207,8 +218,9 @@ private fun ServerRow(s: LibServer, focusRequester: FocusRequester?, onOpen: () 
                     s.anonymous || s.user.isBlank() -> "匿名"
                     else -> s.user
                 }
+                // 截断先保关键信息：类型 + 账号 / 状态在前，长地址放最后被省略
                 Text(
-                    s.kind.label + " · " + s.addressLabel + " · " + who + (if (ok) "" else " · 本机暂不支持"),
+                    s.kind.label + " · " + who + (if (ok) "" else " · 本机暂不支持") + " · " + s.addressLabel,
                     color = c.text3, fontSize = if (tv) 14.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 3.dp),
                 )
@@ -219,7 +231,7 @@ private fun ServerRow(s: LibServer, focusRequester: FocusRequester?, onOpen: () 
     }
 }
 
-/* ---------------- ＋ 菜单 ---------------- */
+// ---- ＋ 菜单 ----
 
 /** 右上「＋」：只列本机能用的类型（iOS 没有 SMB / FTP）。旧版没实现的（飞牛 / 115 / 光鸭 / 百度）不显示入口。 */
 @Composable
@@ -270,7 +282,7 @@ private fun group(k: LibKind): Int = when {
     else -> 0
 }
 
-/* ---------------- 添加 / 编辑 ---------------- */
+// ---- 添加 / 编辑 ----
 
 data class LibEditReq(val kind: LibKind, val existing: LibServer?)
 
@@ -330,8 +342,8 @@ private fun LibEditSheet(req: LibEditReq, onClose: () -> Unit, onDone: (saved: L
             modifier = Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.25f)).padding(10.dp)
         )
         Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            ZxButton(if (testing) "正在连接…" else "测试并保存", primary = true, onClick = {
+        Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            ZxButton(if (testing) "正在连接…" else "测试并保存", primary = true, modifier = if (tv) Modifier else Modifier.weight(1.3f), onClick = {
                 if (testing) return@ZxButton
                 var s = LibServer.fromForm(e?.id ?: "", k, name, address, port, path, user, password, anonymous)
                 // 账号密码没改就沿用已存的 PikPak refresh_token（改了就作废，重新登录）
@@ -354,8 +366,8 @@ private fun LibEditSheet(req: LibEditReq, onClose: () -> Unit, onDone: (saved: L
                     }
                 }
             })
-            ZxButton("取消", primary = false, onClick = onClose)
-            if (e != null) ZxButton(if (confirmDelete) "再按一次确认删除" else "删除", primary = false, onClick = {
+            ZxButton("取消", primary = false, modifier = if (tv) Modifier else Modifier.weight(0.8f), onClick = onClose)
+            if (e != null) ZxButton(if (confirmDelete) (if (tv) "再按一次确认删除" else "确认删除") else "删除", primary = false, modifier = if (tv) Modifier else Modifier.weight(1f), onClick = {
                 if (!confirmDelete) confirmDelete = true
                 else {
                     app.libStore.delete(e.id)
@@ -459,7 +471,7 @@ internal fun LibField(
     }
 }
 
-/* ---------------- 打开条目（目录 / 播放） ---------------- */
+// ---- 打开条目（目录 / 播放） ----
 
 /** 文件夹 → 进目录；视频 → 当前目录的视频组成播放列表，从点的那集起播（有断点接着看）。 */
 internal fun openEntry(app: AppModel, s: LibServer, folderLoc: String, folderTitle: String, siblings: List<LibEntry>, e: LibEntry) {

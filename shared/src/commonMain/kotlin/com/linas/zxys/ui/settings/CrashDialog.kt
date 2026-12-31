@@ -23,7 +23,6 @@ import com.linas.zxys.data.CrashLog
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.kit.*
-import kotlinx.coroutines.delay
 
 /**
  * 0.2.1：崩溃日志弹窗（启动时有没看过的崩溃自动弹；设置 →「上次崩溃日志」也能打开）。
@@ -49,6 +48,7 @@ fun CrashDialog(text: String, onClose: () -> Unit) {
         Column(
             Modifier.fillMaxWidth(if (tv) 0.7f else 0.94f).fillMaxHeight(0.82f)
                 .liquidGlass(RoundedCornerShape(22.dp), GlassLevel.Thick, 0.94f)
+                .zxFocusTrap()
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(if (tv) 32.dp else 18.dp)
         ) {
@@ -79,7 +79,7 @@ fun CrashDialog(text: String, onClose: () -> Unit) {
             }
         }
     }
-    LaunchedEffect(Unit) { if (tv) { delay(150); runCatching { closeFocus.requestFocus() } } }
+    ZxInitialFocus(closeFocus, enabled = tv)
 }
 
 /** 二维码装得下的长度（UTF-8 约 2900 字节，留余量；中文 3 字节）。 */

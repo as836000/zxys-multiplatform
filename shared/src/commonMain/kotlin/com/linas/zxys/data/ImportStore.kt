@@ -598,7 +598,6 @@ object ImportStore {
                 if (stores.deleteVodSources(vodIds.toSet())) {
                     vodDeleted = doomed.size
                     doomedAll = doomed
-                    stores.saveFavVods(stores.loadFavVods().filter { fav -> doomed.none { it.api == fav.sourceApi } })
                     stores.pruneVodIdsFromMappings(doomed.map { it.id }.toSet())
                 }
             }

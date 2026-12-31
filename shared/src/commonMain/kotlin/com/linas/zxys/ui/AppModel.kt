@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import com.linas.zxys.data.FavoriteVod
 import com.linas.zxys.data.Stores
 import com.linas.zxys.data.VodClient
 import com.linas.zxys.data.VodItem
@@ -83,8 +82,8 @@ class RouteKeyTracker {
     }
 }
 
-/** 0.4.34：导航入口里「收藏」换成「资源库」；Fav 保留（收藏页代码与数据不删，只是不再作为导航入口）。 */
-enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Fav("收藏"), Library("资源库"), Mine("我的") }
+/** 导航入口：首页/影视/直播/资源库/我的（收藏已全删，不留死入口）。 */
+enum class HomeTab(val label: String) { Home("首页"), Vod("影视"), Live("直播"), Library("资源库"), Mine("我的") }
 
 /**
  * 同步确认弹窗：某台手机第一次直推过来，电视上点允许才收并记住它；
@@ -777,7 +776,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     /** 0.2.1：崩溃日志弹窗内容（null = 不显示）。启动时有没看过的崩溃就弹。 */
     var crashText by mutableStateOf(try { com.linas.zxys.data.CrashLog.takeUnseen() } catch (_: Throwable) { null })
 
-    /** 按断点/收藏里的源 api 认源（同 api 多个源时取第一个启用的）。 */
+    /** 按断点里的源 api 认源（同 api 多个源时取第一个启用的）。 */
     fun sourceByApi(api: String): VodSource? {
         val all = stores.loadVodSources()
         return all.firstOrNull { it.api == api && it.enabled } ?: all.firstOrNull { it.api == api } ?: all.firstOrNull { it.id == api }
@@ -795,7 +794,6 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         emptyList()
     }
 
-    fun favorites(): List<FavoriteVod> = try { stores.loadFavVods() } catch (_: Throwable) { emptyList() }
 }
 
 val LocalApp = staticCompositionLocalOf<AppModel> { error("AppModel 未提供") }
@@ -823,6 +821,12 @@ class VodModel(private val app: AppModel) {
         private set
     var endReached by mutableStateOf(false)
         private set
+    /** 分类行还在拉（切源后分类胶囊先空着时给指示，不留空白带装死）。 */
+    var typesLoading by mutableStateOf(false)
+        private set
+    /** 当前海报墙是上一次的旧内容（切源/分类加载中或失败时），界面压暗 + 提示，不冒充新结果。 */
+    var itemsStale by mutableStateOf(false)
+        private set
     private var page = 1
     private var job: Job? = null
     private var typesJob: Job? = null
@@ -831,6 +835,9 @@ class VodModel(private val app: AppModel) {
     /** 首页「热门」：当前源“全部”第一页（和浏览页的分类互不影响）。 */
     val homeItems = mutableStateListOf<VodItem>()
     var homeLoading by mutableStateOf(false)
+        private set
+    /** 首页热门拉失败原因（有源但拉不到时给重试，不误报「还没有片源」）。 */
+    var homeError by mutableStateOf("")
         private set
     private var homeFor = ""
 
@@ -875,6 +882,7 @@ class VodModel(private val app: AppModel) {
     }
 
     fun selectSource(src: VodSource) {
+        if (src.id == current?.id && items.isNotEmpty()) return // 焦点跟随重复停同一源不重拉
         if (!app.repo.isRunnable(src)) {
             app.toast("${src.name}：${app.repo.spider.unavailableReason}")
             return
@@ -911,6 +919,7 @@ class VodModel(private val app: AppModel) {
     fun selectType(t: String) {
         val y = yearOfTypeId(t)
         if (y.isNotEmpty()) { selectYear(y); return }
+        if (t == type && items.isNotEmpty()) return
         type = t
         current?.let { app.stores.saveLastVod(it.id, t) }
         browse(1)
@@ -918,6 +927,7 @@ class VodModel(private val app: AppModel) {
 
     /** 年份独立选中：点「全部年份」只清年份，点分类不清年份。 */
     fun selectYear(y: String) {
+        if (y == year && items.isNotEmpty()) return
         year = y
         browse(1)
     }
@@ -932,8 +942,11 @@ class VodModel(private val app: AppModel) {
 
     private fun loadTypes(src: VodSource) {
         typesJob?.cancel()
+        typesLoading = true
         typesJob = app.scope.launch {
-            types = try { app.repo.types(src) } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+            try {
+                types = try { app.repo.types(src) } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+            } finally { typesLoading = false }
         }
     }
 
@@ -951,19 +964,22 @@ class VodModel(private val app: AppModel) {
         job?.cancel()
         job = app.scope.launch {
             loading = true
-            if (p == 1) { error = ""; endReached = false }
+            if (p == 1) { error = ""; endReached = false; if (items.isNotEmpty()) itemsStale = true }
             val r = try { app.repo.browse(src, type, p, year) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
             loading = false
             try { r.onSuccess { list ->
-                if (p == 1) items.clear()
-                val seen = items.map { it.id }.toHashSet()
-                val fresh = list.filter { seen.add(it.id) }
+                if (p == 1) { items.clear(); itemsStale = false }
+                // 去重：同 id 不重复进；片名+年份+类型(+季别)相同的展示重复也不进（同名不同季保留）
+                val seenIds = items.map { it.id }.toHashSet()
+                val seenKeys = items.map { VodClient.displayDedupKey(it) }.toHashSet()
+                val fresh = list.filter { seenIds.add(it.id) && (it.name.isBlank() || seenKeys.add(VodClient.displayDedupKey(it))) }
                 items.addAll(fresh)
                 page = p
                 if (fresh.isEmpty()) endReached = true
                 if (p == 1 && list.isEmpty()) error = "这个分类没有内容"
             }.onFailure { e ->
-                if (p == 1) { items.clear(); error = VodClient.describeFailure(e) } else endReached = true
+                // 第一页失败：有旧海报先留着（标 stale，界面提示+重试），不一闪变空；没旧的才走空状态
+                if (p == 1) { error = VodClient.describeFailure(e); if (items.isEmpty()) itemsStale = false } else endReached = true
             } } catch (e: Throwable) {
                 if (p == 1) error = "加载出错：" + (e.message ?: "")
                 endReached = true
@@ -1002,8 +1018,22 @@ class VodModel(private val app: AppModel) {
             homeLoading = true
             val r = try { app.repo.browse(src, "", 1) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Result.failure(e) }
             homeLoading = false
-            homeItems.clear()
-            homeItems.addAll(r.getOrNull().orEmpty().distinctBy { it.sourceId + "|" + it.id }.take(30))
+            r.onSuccess { list ->
+                homeError = ""
+                homeItems.clear()
+                homeItems.addAll(VodClient.dedupForDisplay(list.distinctBy { it.sourceId + "|" + it.id }).take(30))
+                if (homeItems.isEmpty()) homeError = "这个源暂时没有热门内容"
+            }.onFailure { e ->
+                // 拉失败不清空已有热门；没热门时记原因，首页给「重试」而不是误报没片源
+                homeError = VodClient.describeFailure(e)
+            }
         }
+    }
+
+    /** 首页热门重试（失败/空时用户点重试）：绕过 homeFor 缓存重拉。 */
+    fun retryHome() {
+        homeFor = ""
+        homeError = ""
+        loadHome()
     }
 }

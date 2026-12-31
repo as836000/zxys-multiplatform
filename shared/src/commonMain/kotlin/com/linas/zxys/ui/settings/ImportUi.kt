@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -55,18 +57,17 @@ import com.linas.zxys.ui.cast.SheetTitle
 import com.linas.zxys.ui.kit.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/*
- * 0.4.2：导入改回安卓旧版 fix16 那一种（OK 影视式），三端统一：
- *  - 设置页「点播」「直播」各一行：右边显示当前配置地址，后面两个小方钮 🏠 首页 / ⟲ 历史；
- *  - 点行本身 → 导入弹窗（扫码推送二维码 + 输入框 + 选择/确定/取消 + 已导列表，“删”只删从哪边进的那一侧）；
- *  - 🏠 → 点播源 / 直播订阅列表收纳在这里（选首页源、删除、测速、聚合搜索开关），不再在导入页单独摆两大块；
- *  - ⟲ → 导入过的配置，点一条重新导入。
- * 导入逻辑（解析、报错）不动，仍走 0.4.1 的 ImportStore（各端按 PlatformProfile 走旧版行为）。
- */
+// 0.4.2：导入改回安卓旧版 fix16 那一种（OK 影视式），三端统一：
+//  - 设置页「点播」「直播」各一行：右边显示当前配置地址，后面两个小方钮（首页 / 历史）；
+//  - 点行本身 → 导入弹窗（扫码推送二维码 + 输入框 + 选择/确定/取消 + 已导列表，“删”只删从哪边进的那一侧）；
+//  - 首页 → 点播源 / 直播订阅列表收纳在这里（选首页源、删除、测速、聚合搜索开关），不再在导入页单独摆两大块；
+//  - 历史 → 导入过的配置，点一条重新导入。
+// 导入逻辑（解析、报错）不动，仍走 0.4.1 的 ImportStore（各端按 PlatformProfile 走旧版行为）。
 
 enum class ImportMode { VOD, LIVE }
 
@@ -126,7 +127,7 @@ suspend fun importAndRefresh(app: AppModel, raw: String, mode: ImportMode? = nul
 
 /** fix9 OkImportRow：一行 = [标签  当前配置地址]  [🏠] [⟲]。 */
 @Composable
-fun OkImportRow(label: String, url: String, fr: FocusRequester? = null, onOpen: () -> Unit, onHome: () -> Unit, onHistory: () -> Unit) {
+fun OkImportRow(label: String, url: String, fr: FocusRequester? = null, homeFr: FocusRequester? = null, historyFr: FocusRequester? = null, onOpen: () -> Unit, onHome: () -> Unit, onHistory: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val shape = RoundedCornerShape(if (tv) 18.dp else 14.dp)
@@ -144,18 +145,18 @@ fun OkImportRow(label: String, url: String, fr: FocusRequester? = null, onOpen: 
                 maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f)
             )
         }
-        SquareIcon(Icons.Outlined.Home, onHome)
-        SquareIcon(Icons.Outlined.History, onHistory)
+        SquareIcon(Icons.Outlined.Home, homeFr, onHome)
+        SquareIcon(Icons.Outlined.History, historyFr, onHistory)
     }
 }
 
 @Composable
-private fun SquareIcon(icon: ImageVector, onClick: () -> Unit) {
+private fun SquareIcon(icon: ImageVector, fr: FocusRequester? = null, onClick: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
     Box(
-        Modifier.size(if (tv) 72.dp else 52.dp).zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, glow = false).liquidGlass(shape, GlassLevel.Regular),
+        Modifier.size(if (tv) 72.dp else 52.dp).zxFocusable(shape, onClick, BUTTON_FOCUS_SCALE, fr, glow = false).liquidGlass(shape, GlassLevel.Regular),
         contentAlignment = Alignment.Center
     ) { Icon(icon, null, tint = c.text, modifier = Modifier.size(if (tv) 30.dp else 22.dp)) }
 }
@@ -170,7 +171,7 @@ fun ImportSheetHost(req: ImportSheetReq, onClose: () -> Unit) {
     }
 }
 
-/* ---------------- 导入弹窗（fix16 ImportDialog） ---------------- */
+// ---------------- 导入弹窗（fix16 ImportDialog） ----------------
 
 @Composable
 fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
@@ -196,18 +197,33 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     var multi by remember { mutableStateOf<List<MultiRepoEntry>?>(null) }
     val multiFocus = remember { FocusRequester() }
     val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
+    val ime = rememberZxIme()
+    // 当前生效的配置（打勾标它；导入 / 删除后刷新，别标到旧的那条）
+    var current by remember { mutableStateOf(currentConfigOf(app.stores, live = mode == ImportMode.LIVE)) }
+    var importJob by remember { mutableStateOf<Job?>(null) }
+    fun cancelImport() {
+        importJob?.cancel()
+        importJob = null
+        busy = false
+        msg = "已取消导入（取消前已导入的部分可能已生效）"
+        msgOk = false
+    }
     ZxBackHandler(enabled = true) {
-        if (multi != null) {
-            multi = null
-            // 多仓列表收起后焦点送回确定键（聚焦项被删会丢焦）
-            if (tv) scope.launch { kotlinx.coroutines.delay(80); runCatching { confirmFocus.requestFocus() } }
-        } else onClose()
+        when {
+            busy -> cancelImport()
+            multi != null -> {
+                multi = null
+                // 多仓列表收起后焦点送回确定键（聚焦项被删会丢焦）
+                if (tv) scope.launch { confirmFocus.requestFocusWhenReady() }
+            }
+            else -> onClose()
+        }
     }
 
     fun reloadHistory() {
         history = app.stores.loadImportHistory()
         if (selected !in history) selected = history.firstOrNull()
+        current = currentConfigOf(app.stores, live = mode == ImportMode.LIVE)
     }
 
     // 扫码推送：弹窗开着时起局域网小服务，关掉就停（fix16 同款；iOS 没有这项）
@@ -225,7 +241,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
     fun doImport(rawInput: String) {
         // 0.4.4：点「确定」/ 键盘「完成」先收键盘（iOS 上键盘会盖住结果提示）
         // TV：不能 clearFocus（遥控器焦点会被收走、再也找不到落点）；输入框为空时导入下面选中的已导配置
-        if (!tv) { kb?.hide(); focusMgr.clearFocus() }
+        if (!tv) ime.hide()
         if (busy) return
         val raw = if (rawInput.isBlank() && tv) selected.orEmpty() else rawInput
         if (raw.isBlank()) {
@@ -233,9 +249,9 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             msgOk = false; return
         }
         busy = true
-        msg = "导入中…"
+        msg = "导入中…（点「取消」可停）"
         msgOk = true
-        scope.launch {
+        importJob = scope.launch {
             try {
                 val r = importAndRefresh(app, raw, mode)
                 msg = r.message
@@ -247,11 +263,17 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                     if (msgOk) { input = ""; multi = null }
                 }
                 reloadHistory()
-            } finally { busy = false }
+            } catch (e: CancellationException) {
+                msg = "已取消导入（取消前已导入的部分可能已生效）"
+                msgOk = false
+                reloadHistory()
+                throw e
+            } finally { busy = false; importJob = null }
         }
     }
 
     SheetFrame(onClose, widthTv = 0.72f) {
+      Column(Modifier.fillMaxWidth().zxFocusTrap()) {
         SheetTitle("导入源", if (mode == ImportMode.VOD) "点播" else "直播")
         val p = push
         if (p != null && p.url.isNotBlank()) {
@@ -342,30 +364,34 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                 focusRequester = confirmFocus,
                 onClick = { doImport(input) }
             )
-            ZxButton("取消", primary = false, onClick = onClose)
+            // 导入中点取消 = 停下导入并给出结果提示（留在弹窗里），不是直接关掉装没事
+            ZxButton(if (busy) "取消导入" else "取消", primary = false, onClick = { if (busy) cancelImport() else onClose() })
         }
         // 多仓条目：点一条按普通配置地址导入；遥控上下选、OK 导入（焦点亮绿圈）
         multi?.let { entries ->
             Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
             Text("多仓：选一条导入（共 ${entries.size} 条）", color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                entries.forEachIndexed { i, e ->
-                    key(e.name + "|" + e.url) {
-                        val shape = RoundedCornerShape(12.dp)
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .zxFocusable(shape, { if (!busy) doImport(e.url) }, 1.02f, if (i == 0) multiFocus else null, glow = false)
-                                .liquidGlass(shape, GlassLevel.Regular)
-                                .padding(horizontal = 12.dp, vertical = if (tv) 12.dp else 9.dp)
-                        ) {
-                            Text(e.name, color = c.text, fontSize = if (tv) 16.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(e.url, color = c.text3, fontSize = if (tv) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+            // 多仓条目可能几百条：懒加载，只组合看得见的（以前整列全组合，老盒子开弹窗就卡）
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+            ) {
+                itemsIndexed(entries, key = { _, e -> e.name + "|" + e.url }) { i, e ->
+                    val shape = RoundedCornerShape(12.dp)
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .zxFocusable(shape, { if (!busy) doImport(e.url) }, 1.02f, if (i == 0) multiFocus else null, glow = false)
+                            .liquidGlass(shape, GlassLevel.Regular)
+                            .padding(horizontal = 12.dp, vertical = if (tv) 12.dp else 9.dp)
+                    ) {
+                        Text(e.name, color = c.text, fontSize = if (tv) 16.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(e.url, color = c.text3, fontSize = if (tv) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-            LaunchedEffect(entries) { delay(80); runCatching { multiFocus.requestFocus() } }
+            ZxInitialFocus(multiFocus, enabled = tv, key = entries)
         }
         Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
         Text(
@@ -376,20 +402,25 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.height(8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val seen = HashMap<String, Int>()
-            history.forEachIndexed { i, h ->
-                // 0.4.15：key 不带下标（带下标时删一条后面全部换身份、焦点丢掉），同一链接重复时按第几次出现区分
-                val nth = seen.getOrElse(h) { 0 }.also { seen[h] = it + 1 }
-                key("$h#$nth") {
+        // 已导列表懒加载；key 不带下标（带下标时删一条后面全部换身份、焦点丢掉），重复链接按出现序号区分
+        val historyKeys = remember(history) { FocusKeys.dedup(history) }
+        val currentIdx = history.indexOf(current)
+        LazyColumn(
+            Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+        ) {
+            itemsIndexed(history, key = { i, _ -> historyKeys[i] }) { i, h ->
                     val shape = RoundedCornerShape(12.dp)
                     val delFocus = remember { FocusRequester() }
                     if (focusDelAt == i) LaunchedEffect(focusDelAt, history.size) {
-                        delay(60); runCatching { delFocus.requestFocus() }; focusDelAt = -1
+                        delFocus.requestFocusWhenReady(); focusDelAt = -1
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            configDisplay(h), color = c.text, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            // 打勾只标当前生效的那一条（重复链接只标第一条）
+                            configDisplay(h) + if (i == currentIdx) "  ✓" else "",
+                            color = c.text, fontSize = if (tv) 16.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             // TV：选一条按 OK 就直接导入（不用再回头找「确定」、更不用打字）；手机仍是填进输入框
                             modifier = Modifier.weight(1f).zxFocusable(shape, { selected = h; if (tv) doImport(h) else input = h }, 1.02f, glow = false)
                                 .then(if (h == selected) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Clear))
@@ -403,29 +434,22 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                             msg = r.message; msgOk = true
                             reloadHistory()
                             // 留在弹窗里：焦点到下一条（删的是最后一条就到上一条；删空了回输入框）
-                            if (history.isEmpty()) { if (tv) scope.launch { delay(60); runCatching { inputFocus.requestFocus() } } }
+                            if (history.isEmpty()) { if (tv) scope.launch { inputFocus.requestFocusWhenReady() } }
                             else focusDelAt = i.coerceAtMost(history.size - 1)
                             app.vod.refreshSources()
                             if (mode == ImportMode.LIVE) app.liveState().reload()
                             app.importTick++
                         }
                     }
-                }
             }
         }
+      }
     }
-    // 原断点：旧写法是 `if (!tv) requestFocus()`——电视上弹窗不给任何初始焦点，焦点留在弹窗背后的设置页，
-    // 遥控方向键还会落到 SheetFrame 的遮罩/整列 clickable 上，表现就是「导入弹窗里遥控没落点」。
-    // 修法与站内其它弹窗一致（PairDialog/QrSheet/CrashDialog 的 TV 初始焦点）：弹窗一出就把焦点落到输入框；
-    // 电视上再显式调起输入法（仅靠 requestFocus 不一定拉起 Leanback 输入法）；关弹窗后回焦由设置页按打开行恢复。
-    // 0.4.15：电视上弹窗在独立窗口里（SheetFrame→TvOverlayWindow），焦点落到输入框，但不自动弹输入法（按 OK 才弹，fix16 规矩）。
-    LaunchedEffect(Unit) {
-        delay(200)
-        runCatching { inputFocus.requestFocus() }
-    }
+    // 电视上弹窗一出焦点落到输入框（不自动弹输入法，按 OK 才弹，fix16 规矩）；关弹窗后回焦由设置页按打开按钮恢复。
+    ZxInitialFocus(inputFocus, enabled = tv)
 }
 
-/* ---------------- 🏠：点播源 / 直播订阅（收纳在这里） ---------------- */
+// ---------------- 首页：点播源 / 直播订阅（收纳在这里） ----------------
 
 @Composable
 fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
@@ -437,7 +461,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
     // 0.4.15「删一下回去一下」：删完留在弹窗、焦点到下一行的「删除」（最后一行则上一行；删空了回顶部按钮）
     var focusDelAt by remember { mutableStateOf(-1) }
     fun afterDelete(i: Int, left: Int) {
-        if (left == 0) scope.launch { delay(60); runCatching { firstFocus.requestFocus() } }
+        if (left == 0) scope.launch { firstFocus.requestFocusWhenReady() }
         else focusDelAt = i.coerceAtMost(left - 1)
     }
     val test = remember { mutableStateMapOf<String, SourceTestState>() }
@@ -448,6 +472,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
         var cur by remember { mutableStateOf(app.vod.current?.id ?: app.stores.loadLastVod().first) }
         var agg by remember { mutableStateOf(app.stores.loadAggSearch()) }
         SheetFrame(onClose, widthTv = 0.66f) {
+          Column(Modifier.fillMaxWidth().zxFocusTrap()) {
             SheetTitle("点播首页源 · ${sources.size}", "点一个设为点播页默认打开的源；删除要按两下")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
                 SmallAction("聚合搜索：" + if (agg) "开" else "关", highlight = agg, fr = firstFocus) { agg = !agg; app.stores.saveAggSearch(agg) }
@@ -460,11 +485,14 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                 }
             }
             if (sources.isEmpty()) Text(app.vod.noSourceHint() ?: "还没有点播源", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                sources.forEachIndexed { i, s ->
-                    key(s.id) {
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = if (tv) 520.dp else 380.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+            ) {
+                itemsIndexed(sources, key = { _, src -> src.id }) { i, s ->
                         val delFocus = remember { FocusRequester() }
-                        if (focusDelAt == i) LaunchedEffect(focusDelAt, sources.size) { delay(60); runCatching { delFocus.requestFocus() }; focusDelAt = -1 }
+                        if (focusDelAt == i) LaunchedEffect(focusDelAt, sources.size) { delFocus.requestFocusWhenReady(); focusDelAt = -1 }
                         val runnable = app.repo.isRunnable(s)
                         val sub = test[s.id]?.statusText()?.replace("✗", "×")
                             ?: listOfNotNull(
@@ -493,14 +521,15 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                             app.importTick++
                             afterDelete(i, sources.size)
                         }
-                    }
                 }
             }
+          }
         }
     } else {
         var subs by remember { mutableStateOf(app.stores.loadLiveSubs()) }
         var cur by remember { mutableStateOf(app.stores.loadLastLiveSub()) }
         SheetFrame(onClose, widthTv = 0.66f) {
+          Column(Modifier.fillMaxWidth().zxFocusTrap()) {
             SheetTitle("直播首页订阅 · ${subs.size}", "点一个设为直播页默认的订阅；删除要按两下")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
                 SmallAction(if (testing) "测速中…" else "一键测速", fr = firstFocus) {
@@ -510,13 +539,18 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                 }
             }
             if (subs.isEmpty()) Text("还没有直播订阅", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                subs.forEachIndexed { i, s ->
-                    key(s.url) {
+            val curIdx = subs.indexOfFirst { it.name == cur }
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = if (tv) 520.dp else 380.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+            ) {
+                itemsIndexed(subs, key = { _, sub -> sub.url }) { i, s ->
                         val delFocus = remember { FocusRequester() }
-                        if (focusDelAt == i) LaunchedEffect(focusDelAt, subs.size) { delay(60); runCatching { delFocus.requestFocus() }; focusDelAt = -1 }
+                        if (focusDelAt == i) LaunchedEffect(focusDelAt, subs.size) { delFocus.requestFocusWhenReady(); focusDelAt = -1 }
                         val name = s.name.ifBlank { s.url }
-                        PickRow(name, test[s.url]?.statusText()?.replace("✗", "×") ?: s.url, s.name == cur, statusColor(test[s.url]), dim = false, delFocus = delFocus, onPick = {
+                        // 打勾只标当前订阅那一条（同名订阅不全标）
+                        PickRow(name, test[s.url]?.statusText()?.replace("✗", "×") ?: s.url, i == curIdx, statusColor(test[s.url]), dim = false, delFocus = delFocus, onPick = {
                             app.stores.saveLastLiveSub(s.name)
                             val st = app.liveState()
                             if (s.name in st.sourceNames) st.selectSource(s.name)
@@ -530,13 +564,13 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                             app.importTick++
                             afterDelete(i, subs.size)
                         }
-                    }
                 }
             }
+          }
         }
     }
-    // 与 ImportDialog 同一断点：原先电视上无初始焦点。落在第一个动作上，向下即可到列表行。
-    if (tv) LaunchedEffect(Unit) { delay(200); runCatching { firstFocus.requestFocus() } }
+    // 初始焦点落在第一个动作上，向下即可到列表行。
+    ZxInitialFocus(firstFocus, enabled = tv)
 }
 
 @Composable
@@ -557,7 +591,7 @@ private fun PickRow(title: String, sub: String, selected: Boolean, subColor: Col
     }
 }
 
-/* ---------------- ⟲：导入历史（点一条重新导入） ---------------- */
+// ---------------- 历史：导入历史（点一条重新导入） ----------------
 
 @Composable
 fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
@@ -565,81 +599,110 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val scope = rememberCoroutineScope()
-    val history = remember { app.stores.loadImportHistory() }
-    val current = remember { currentConfigOf(app.stores, live = mode == ImportMode.LIVE) }
+    var history by remember { mutableStateOf(app.stores.loadImportHistory()) }
+    // 当前生效配置：导入成功后立刻刷新，打勾标到新导入的那条（以前开弹窗时算一次，换了还标旧的）
+    var current by remember { mutableStateOf(currentConfigOf(app.stores, live = mode == ImportMode.LIVE)) }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     var multi by remember { mutableStateOf<List<MultiRepoEntry>?>(null) }
+    var importJob by remember { mutableStateOf<Job?>(null) }
     val firstFocus = remember { FocusRequester() }
     val multiFocus = remember { FocusRequester() }
-    ZxBackHandler(enabled = true) { if (multi != null) multi = null else onClose() }
+    fun cancelImport() {
+        importJob?.cancel()
+        importJob = null
+        busy = false
+        msg = "已取消导入（取消前已导入的部分可能已生效）"
+    }
+    fun doImport(raw: String) {
+        if (busy) return
+        busy = true
+        msg = "导入中…（点「取消导入」可停）"
+        importJob = scope.launch {
+            try {
+                val r = importAndRefresh(app, raw)
+                msg = r.message
+                if (r is ImportOutcome.MultiRepo) multi = r.entries
+                else if (r.ok || r is ImportOutcome.LiveOk) multi = null
+                history = app.stores.loadImportHistory()
+                current = currentConfigOf(app.stores, live = mode == ImportMode.LIVE)
+            } catch (e: CancellationException) {
+                msg = "已取消导入（取消前已导入的部分可能已生效）"
+                history = app.stores.loadImportHistory()
+                current = currentConfigOf(app.stores, live = mode == ImportMode.LIVE)
+                throw e
+            } finally { busy = false; importJob = null }
+        }
+    }
+    ZxBackHandler(enabled = true) {
+        when {
+            busy -> cancelImport()
+            multi != null -> {
+                multi = null
+                if (tv) scope.launch { firstFocus.requestFocusWhenReady() }
+            }
+            else -> onClose()
+        }
+    }
     SheetFrame(onClose, widthTv = 0.66f) {
+      Column(Modifier.fillMaxWidth().zxFocusTrap()) {
         SheetTitle("导入历史", "点一条重新导入（换配置）")
         if (msg.isNotBlank()) Text(msg, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp))
         if (history.isEmpty()) Text("还没有导入过配置", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            history.forEachIndexed { i, raw ->
-                key("$i:$raw") {
-                    val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
-                    val sel = raw == current
-                    Text(
-                        configDisplay(raw) + if (sel) "  ✓" else "", color = c.text, fontSize = if (tv) 17.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().zxFocusable(shape, {
-                            if (busy) return@zxFocusable
-                            busy = true
-                            msg = "导入中…"
-                            scope.launch {
-                                try {
-                                    val r = importAndRefresh(app, raw)
-                                    msg = r.message
-                                    if (r is ImportOutcome.MultiRepo) multi = r.entries
-                                } finally { busy = false }
-                            }
-                        }, 1.02f, if (i == 0) firstFocus else null, glow = false)
-                            .then(if (sel) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Regular))
-                            .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 14.dp else 11.dp)
-                    )
-                }
+        val historyKeys = remember(history) { FocusKeys.dedup(history) }
+        val currentIdx = history.indexOf(current)
+        LazyColumn(
+            Modifier.fillMaxWidth().heightIn(max = if (tv) 460.dp else 340.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+        ) {
+            itemsIndexed(history, key = { i, _ -> historyKeys[i] }) { i, raw ->
+                val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
+                // 打勾只标当前生效的那一条（重复链接只标第一条）
+                val sel = i == currentIdx
+                Text(
+                    configDisplay(raw) + if (sel) "  ✓" else "", color = c.text, fontSize = if (tv) 17.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().zxFocusable(shape, { doImport(raw) }, 1.02f, if (i == 0) firstFocus else null, glow = false)
+                        .then(if (sel) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Regular))
+                        .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 14.dp else 11.dp)
+                )
             }
         }
         multi?.let { entries ->
             Spacer(Modifier.height(14.dp))
             Text("多仓：选一条导入（共 ${entries.size} 条）", color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                entries.forEachIndexed { i, e ->
-                    key(e.name + "|" + e.url) {
-                        val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
-                        Column(
-                            Modifier.fillMaxWidth().zxFocusable(shape, {
-                                if (busy) return@zxFocusable
-                                busy = true; msg = "导入中…"
-                                scope.launch {
-                                    try {
-                                        val r = importAndRefresh(app, e.url)
-                                        msg = r.message
-                                        if (r is ImportOutcome.MultiRepo) multi = r.entries else if (r.ok) multi = null
-                                    } finally { busy = false }
-                                }
-                            }, 1.02f, if (i == 0) multiFocus else null, glow = false)
-                                .liquidGlass(shape, GlassLevel.Regular)
-                                .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 12.dp else 9.dp)
-                        ) {
-                            Text(e.name, color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(e.url, color = c.text3, fontSize = if (tv) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+            ) {
+                itemsIndexed(entries, key = { _, e -> e.name + "|" + e.url }) { i, e ->
+                    val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
+                    Column(
+                        Modifier.fillMaxWidth().zxFocusable(shape, { doImport(e.url) }, 1.02f, if (i == 0) multiFocus else null, glow = false)
+                            .liquidGlass(shape, GlassLevel.Regular)
+                            .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 12.dp else 9.dp)
+                    ) {
+                        Text(e.name, color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(e.url, color = c.text3, fontSize = if (tv) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-            LaunchedEffect(entries) { delay(80); runCatching { multiFocus.requestFocus() } }
+            ZxInitialFocus(multiFocus, enabled = tv, key = entries)
         }
         Spacer(Modifier.height(14.dp))
-        ZxButton("关闭", primary = false, onClick = onClose, focusRequester = if (history.isEmpty()) firstFocus else null)
+        ZxButton(
+            if (busy) "取消导入" else "关闭", primary = false,
+            onClick = { if (busy) cancelImport() else onClose() },
+            focusRequester = if (history.isEmpty()) firstFocus else null,
+        )
+      }
     }
-    if (tv) LaunchedEffect(Unit) { delay(200); runCatching { firstFocus.requestFocus() } }
+    ZxInitialFocus(firstFocus, enabled = tv)
 }
 
-/* ---------------- 小部件（原 SourcesScreen 里的） ---------------- */
+// ---------------- 小部件（原 SourcesScreen 里的） ----------------
 
 @Composable
 private fun statusColor(t: SourceTestState?): Color {

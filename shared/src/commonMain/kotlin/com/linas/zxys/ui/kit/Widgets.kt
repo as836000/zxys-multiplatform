@@ -79,7 +79,8 @@ fun ZxImage(
         val candidates = remember(url) { com.linas.zxys.data.PosterUrl.candidates(url) }
         var failed by remember(url) { mutableStateOf(candidates.isEmpty()) }
         var candIdx by remember(url) { mutableStateOf(0) }
-        if (failed || (override != null && painter == null)) {
+        // 加载中也先垫占位（渐变 + 首字），图片到了盖上去，不闪白/黑块
+        if (failed || (override != null && painter == null) || url.isNotBlank()) {
             Box(
                 Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF2A2418), Color(0xFF111217)))),
                 contentAlignment = Alignment.Center
@@ -213,6 +214,9 @@ fun PosterCard(
                 .background(Color(0xFF1A1C22)),
         ) {
             ZxImage(pic, Modifier.fillMaxSize(), placeholderText = title, alpha = if (dimmed) 0.45f else 1f)
+            // 海报底部渐变收口：角标/片名区可读，图和卡片底色衔接不生硬
+            Box(Modifier.fillMaxWidth().fillMaxHeight(0.34f).align(Alignment.BottomCenter)
+                .background(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.38f))))
             // 0.2.8：卡片统一玻璃边（只画边，不盖图）
             Box(Modifier.matchParentSize().glassRim(shape))
             if (badge.isNotBlank()) GlassBadge(badge, Modifier.align(Alignment.TopStart).padding(if (tv) 9.dp else 7.dp))
@@ -226,8 +230,9 @@ fun PosterCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (subtitle.isNotBlank()) Text(
-            subtitle, fontSize = if (tv) 14.sp else 12.sp, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        // 副标题占位：没副标题也留一行高，同一行卡片片名/底边对齐不参差
+        Text(
+            subtitle.ifBlank { " " }, fontSize = if (tv) 14.sp else 12.sp, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 3.dp)
         )
     }
@@ -273,17 +278,26 @@ fun WideCard(
             title, fontSize = if (tv) 19.sp else 15.sp, fontWeight = FontWeight.Bold,
             color = if (lit) ZxFocusAmber else c.text, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
-        if (subtitle.isNotBlank()) Text(subtitle, fontSize = if (tv) 14.sp else 12.sp, color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+        Text(subtitle.ifBlank { " " }, fontSize = if (tv) 14.sp else 12.sp, color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
     }
 }
+
+/**
+ * 角标日期展示层收短：「更新至20261231」/「更新至2026-12-31」→「更新至12-31」。
+ * 只动展示文案，原始 remarks 不改（选集「新」角标等判断照旧读原文）。
+ */
+fun prettyBadge(text: String): String =
+    Regex("(更新至|更新到|更新)\\s*20\\d{2}[-/.]?(\\d{2})[-/.]?(\\d{2})")
+        .replace(text) { m -> m.groupValues[1] + m.groupValues[2] + "-" + m.groupValues[3] }
 
 @Composable
 fun GlassBadge(text: String, modifier: Modifier = Modifier) {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     Text(
-        text,
+        prettyBadge(text),
         modifier
+            .widthIn(max = if (tv) 190.dp else 128.dp)
             .liquidGlass(RoundedCornerShape(6.dp), GlassLevel.Thick, 0.78f)
             .padding(horizontal = 7.dp, vertical = 2.dp),
         fontSize = if (tv) 12.sp else 10.sp,
@@ -360,7 +374,9 @@ fun ZxChip(
                 if (selected) Modifier.glassSelected(shape, c.accent)
                 else Modifier.liquidGlass(shape, GlassLevel.Clear)
             )
-            .then(if (tv) Modifier else Modifier.heightIn(min = 36.dp))
+            // 手机胶囊统一 44dp 高（触控区）；限宽，长源名/分类名省略不撑破行
+            .widthIn(max = if (tv) 380.dp else 224.dp)
+            .then(if (tv) Modifier.heightIn(min = 48.dp) else Modifier.heightIn(min = 44.dp))
             .padding(horizontal = if (tv) 24.dp else 14.dp, vertical = if (tv) 11.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -373,11 +389,12 @@ fun ZxChip(
         if (check && selected) Text("✓", color = fg, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
         Text(
             text, color = fg, fontSize = if (tv) 19.sp else 14.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
         )
         if (tail.isNotBlank()) Text(
             tail, color = if (selected) Color.White.copy(alpha = 0.85f) else c.accent2, fontSize = if (tv) 13.sp else 10.sp,
-            fontWeight = FontWeight.Bold, maxLines = 1
+            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -420,7 +437,7 @@ fun SectionTitle(title: String, sub: String = "", modifier: Modifier = Modifier,
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(title, fontSize = if (tv) 24.sp else 19.sp, fontWeight = FontWeight.Bold, color = c.text)
+        Text(title, fontSize = if (tv) 24.sp else 18.sp, fontWeight = FontWeight.Black, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (sub.isNotBlank()) Text(
             sub, fontSize = if (tv) 16.sp else 12.sp, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = if (tv) 14.dp else 8.dp).weight(1f, fill = false)

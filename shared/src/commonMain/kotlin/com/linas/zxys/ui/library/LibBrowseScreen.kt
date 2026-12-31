@@ -17,7 +17,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,7 +32,9 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.linas.zxys.data.library.LibEntry
 import com.linas.zxys.data.library.LibServer
+import com.linas.zxys.data.library.LibKind
 import com.linas.zxys.data.library.Library
+import com.linas.zxys.data.nowMs
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.Route
@@ -45,72 +46,161 @@ import kotlinx.coroutines.CancellationException
  * 0.4.34 资源库目录页：Emby / Jellyfin 用服务器海报排成海报墙；WebDAV / SMB / FTP 按文件名列表
  *（文件夹在前、视频在后，有同名 jpg / poster.jpg 就显示）。遥控每一行 / 每张卡都能聚焦（琥珀框），OK 进目录或播放。
  */
+// 目录页会话缓存：页面栈只画栈顶，进子目录 / 播放后本页整棵销毁；
+// listing / 滚动 / 焦点按 服务器+目录 记在这里，返回原样恢复、不重拉（点刷新才重拉，30 分钟后自动重拉但先显示旧的）。
+private class LibBrowseCacheEntry(
+    var listing: Library.Listing,
+    var focusKey: String = "",
+    var scrollIndex: Int = 0,
+    var scrollOffset: Int = 0,
+    var atMs: Long = 0L,
+)
+
+private object LibBrowseCache {
+    private val map = LinkedHashMap<String, LibBrowseCacheEntry>()
+    fun get(key: String): LibBrowseCacheEntry? = map[key]
+    fun put(key: String, entry: LibBrowseCacheEntry) {
+        map.remove(key)
+        map[key] = entry
+        while (map.size > 24) map.remove(map.keys.first())
+    }
+    fun dropServer(serverId: String) {
+        map.keys.filter { it.startsWith(serverId + "\u0000") }.forEach { map.remove(it) }
+    }
+}
+
 @Composable
 fun LibBrowseScreen(r: Route.LibBrowse) {
     val app = LocalApp.current
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val server = remember(r.serverId) { app.libStore.get(r.serverId) }
+    val cacheKey = r.serverId + "\u0000" + r.loc
+    val cached = remember(cacheKey) { LibBrowseCache.get(cacheKey) }
     var reloadTick by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(cached == null) }
     var error by remember { mutableStateOf("") }
-    var listing by remember { mutableStateOf<Library.Listing?>(null) }
-    var lastFocus by rememberSaveable { mutableStateOf(0) }
+    var listing by remember { mutableStateOf(cached?.listing) }
+    var lastFocusKey by remember { mutableStateOf(cached?.focusKey.orEmpty()) }
     val target = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { app.updatePosterBg("") }
     LaunchedEffect(reloadTick) {
-        if (server == null) { loading = false; error = "这个资源已被删除"; return@LaunchedEffect }
+        if (server == null) {
+            LibBrowseCache.dropServer(r.serverId)
+            loading = false; error = "这个资源已被删除"; return@LaunchedEffect
+        }
+        // 有缓存且没点刷新、没过期：直接用，不重拉；只把电视焦点送回离开时那一项
+        val hit = LibBrowseCache.get(cacheKey)
+        if (reloadTick == 0 && hit != null && nowMs() - hit.atMs < 30 * 60_000L) {
+            listing = hit.listing; loading = false; error = ""
+            if (tv) {
+                kotlinx.coroutines.delay(150)
+                if (hit.listing.entries.isEmpty()) requestFocusSafely(retryFocus) else requestFocusSafely(target)
+            }
+            return@LaunchedEffect
+        }
         loading = true; error = ""
         try {
-            listing = Library.list(app.libStore, server, r.loc)
+            val fresh = Library.list(app.libStore, server, r.loc)
+            listing = fresh
+            val entry = hit ?: LibBrowseCacheEntry(fresh).also { LibBrowseCache.put(cacheKey, it) }
+            entry.listing = fresh; entry.atMs = nowMs()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            error = e.message ?: "连接失败"
+            // 有旧列表时刷新失败不把页面打空：留着旧的，只提示
+            if (listing == null) error = e.message ?: "连接失败" else app.toast("刷新失败，显示的是上次的列表")
         }
         loading = false
         if (tv) {
             kotlinx.coroutines.delay(150)
-            if (error.isNotEmpty()) requestFocusSafely(retryFocus)
-            else if (!requestFocusSafely(target)) { lastFocus = 0; kotlinx.coroutines.delay(150); requestFocusSafely(target) }
+            if (error.isNotEmpty() || listing?.entries?.isEmpty() == true) requestFocusSafely(retryFocus)
+            else if (listing != null && !requestFocusSafely(target)) { lastFocusKey = ""; kotlinx.coroutines.delay(150); requestFocusSafely(target) }
         }
     }
+    fun rememberFocus(key: String) {
+        lastFocusKey = key
+        LibBrowseCache.get(cacheKey)?.focusKey = key
+    }
     val pad = if (tv) 96.dp else 16.dp
-    Column(Modifier.fillMaxSize().padding(top = if (tv) 48.dp else 0.dp)) {
+    Column(
+        Modifier.fillMaxSize()
+            .then(if (!tv) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
+            .padding(top = if (tv) 48.dp else 0.dp)
+    ) {
         Row(Modifier.fillMaxWidth().padding(start = pad, end = pad, top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!tv) { IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }); Spacer(Modifier.width(12.dp)) }
             server?.let { KindBadge(it.kind, if (tv) 40.dp else 30.dp); Spacer(Modifier.width(12.dp)) }
             Column(Modifier.weight(1f)) {
                 Text(r.title, color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val sub = server?.let { s -> if (s.kind.isMediaServer || s.kind == com.linas.zxys.data.library.LibKind.Plex || s.kind.isDrive) s.displayName else s.displayName + (if (r.loc.isNotEmpty()) " / " + r.loc else "") }.orEmpty()
+                // 副标题去重复：标题已经是服务器名（根目录）时不再重复一遍；子目录只显示服务器名，不拼一长串路径
+                val sub = server?.displayName?.takeIf { it.isNotBlank() && it != r.title }.orEmpty()
                 if (sub.isNotEmpty()) Text(sub, color = c.text3, fontSize = if (tv) 15.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (loading && listing != null) {
+                androidx.compose.material3.CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(if (tv) 24.dp else 18.dp))
+                Spacer(Modifier.width(12.dp))
+            }
+            IconCircle(Icons.Outlined.Refresh, { if (!loading) reloadTick++ })
         }
         val l = listing
         when {
             loading && l == null -> Loading(Modifier.fillMaxSize(), "正在连接…")
             error.isNotEmpty() -> Column(Modifier.fillMaxSize().padding(horizontal = pad), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.height(if (tv) 80.dp else 48.dp))
-                EmptyHint(error, Modifier.fillMaxWidth(), "检查地址、端口、账号；设备要和服务器在同一网络")
+                EmptyHint(error, Modifier.fillMaxWidth(), errorHint(server?.kind))
                 Spacer(Modifier.height(16.dp))
                 ZxButton("重试", Icons.Outlined.Refresh, primary = true, onClick = { reloadTick++ }, focusRequester = retryFocus)
             }
             l == null || server == null -> {}
-            l.entries.isEmpty() -> EmptyHint("这里没有文件夹或视频", Modifier.fillMaxSize(), "只列文件夹和常见视频格式")
-            server.kind.isMediaServer || server.kind == com.linas.zxys.data.library.LibKind.Plex -> PosterGrid(server, r, l.entries, lastFocus, target) { lastFocus = it }
-            else -> FileList(server, r, l, lastFocus, target) { lastFocus = it }
+            l.entries.isEmpty() -> Column(Modifier.fillMaxSize().padding(horizontal = pad), horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(Modifier.height(if (tv) 80.dp else 48.dp))
+                EmptyHint("这里没有文件夹或视频", Modifier.fillMaxWidth(), "只列文件夹和常见视频格式；刚加的文件点重试刷新")
+                Spacer(Modifier.height(16.dp))
+                ZxButton("重试", Icons.Outlined.Refresh, primary = true, onClick = { reloadTick++ }, focusRequester = retryFocus)
+            }
+            server.kind.isMediaServer || server.kind == LibKind.Plex -> PosterGrid(server, r, l.entries, lastFocusKey, cached, target) { rememberFocus(it) }
+            else -> FileList(server, r, l, lastFocusKey, cached, target) { rememberFocus(it) }
         }
     }
 }
 
+// 错误提示按类型说：云盘没有地址 / 端口 / 同一网络，别拿服务器那套误导
+private fun errorHint(kind: LibKind?): String = when {
+    kind == null -> ""
+    kind.isDrive -> "检查账号登录状态和网络；登录过期就回资源库编辑里重新登录"
+    kind == LibKind.Plex -> "检查服务器地址和 Token；设备要能连到这台 Plex 服务器"
+    else -> "检查地址、端口、账号；设备要和服务器在同一网络"
+}
+
 @Composable
-private fun PosterGrid(s: LibServer, r: Route.LibBrowse, entries: List<LibEntry>, lastFocus: Int, target: FocusRequester, onFocus: (Int) -> Unit) {
+private fun PosterGrid(s: LibServer, r: Route.LibBrowse, entries: List<LibEntry>, lastFocusKey: String, cached: LibBrowseCacheEntry?, target: FocusRequester, onFocus: (String) -> Unit) {
     val app = LocalApp.current
     val tv = LocalZxLayout.current.tv
     val pad = if (tv) 96.dp else 16.dp
-    val grid = rememberLazyGridState()
-    val focusIdx = lastFocus.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
+    // 首次进来 cached 还是空的（列表刚拉回来才建缓存条目），这里再查一次拿到条目存滚动
+    val entry = cached ?: remember(s.id, r.loc) { LibBrowseCache.get(s.id + "\u0000" + r.loc) }
+    val grid = rememberLazyGridState(
+        initialFirstVisibleItemIndex = entry?.scrollIndex?.coerceIn(0, (entries.size - 1).coerceAtLeast(0)) ?: 0,
+        initialFirstVisibleItemScrollOffset = entry?.scrollOffset ?: 0,
+    )
+    LaunchedEffect(grid) {
+        androidx.compose.runtime.snapshotFlow { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
+            .collect { (i, o) -> entry?.let { it.scrollIndex = i; it.scrollOffset = o } }
+    }
+    val keys = remember(entries) { FocusKeys.dedup(entries.map { it.loc.ifBlank { it.name } }) }
+    val focusIdx = keys.indexOf(lastFocusKey).takeIf { it >= 0 } ?: 0
+    LaunchedEffect(Unit) {
+        if (tv && entries.isNotEmpty()) {
+            kotlinx.coroutines.delay(200)
+            if (!requestFocusSafely(target)) {
+                runCatching { grid.scrollToItem(focusIdx) }
+                kotlinx.coroutines.delay(120)
+                requestFocusSafely(target)
+            }
+        }
+    }
     LazyVerticalGrid(
         columns = if (tv) GridCells.Fixed(7) else GridCells.Adaptive(104.dp),
         state = grid,
@@ -120,28 +210,48 @@ private fun PosterGrid(s: LibServer, r: Route.LibBrowse, entries: List<LibEntry>
         horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),
     ) {
-        itemsIndexed(entries, key = { i, e -> "$i:${e.loc}" }) { i, e ->
+        itemsIndexed(entries, key = { i, _ -> keys[i] }) { i, e ->
             PosterCard(
                 e.name,
                 listOfNotNull(e.year.takeIf { it > 0 }?.toString(), if (e.isDir) "文件夹" else null).joinToString(" · "),
                 e.poster, "", Dp.Unspecified,
                 onClick = { openEntry(app, s, r.loc, r.title, entries, e) },
                 focusRequester = if (i == focusIdx) target else null,
-                onFocus = { onFocus(i) },
+                onFocus = { onFocus(keys[i]) },
             )
         }
     }
 }
 
 @Composable
-private fun FileList(s: LibServer, r: Route.LibBrowse, l: Library.Listing, lastFocus: Int, target: FocusRequester, onFocus: (Int) -> Unit) {
+private fun FileList(s: LibServer, r: Route.LibBrowse, l: Library.Listing, lastFocusKey: String, cached: LibBrowseCacheEntry?, target: FocusRequester, onFocus: (String) -> Unit) {
     val app = LocalApp.current
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val pad = if (tv) 96.dp else 16.dp
-    val state = rememberLazyListState()
     val entries = l.entries
-    val focusIdx = lastFocus.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
+    val headerCount = if (l.folderPoster.isNotEmpty()) 1 else 0
+    val entry = cached ?: remember(s.id, r.loc) { LibBrowseCache.get(s.id + "\u0000" + r.loc) }
+    val state = rememberLazyListState(
+        initialFirstVisibleItemIndex = entry?.scrollIndex?.coerceIn(0, (entries.size + headerCount - 1).coerceAtLeast(0)) ?: 0,
+        initialFirstVisibleItemScrollOffset = entry?.scrollOffset ?: 0,
+    )
+    LaunchedEffect(state) {
+        androidx.compose.runtime.snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
+            .collect { (i, o) -> entry?.let { it.scrollIndex = i; it.scrollOffset = o } }
+    }
+    val keys = remember(entries) { FocusKeys.dedup(entries.map { it.loc.ifBlank { it.name } }) }
+    val focusIdx = keys.indexOf(lastFocusKey).takeIf { it >= 0 } ?: 0
+    LaunchedEffect(Unit) {
+        if (tv && entries.isNotEmpty()) {
+            kotlinx.coroutines.delay(200)
+            if (!requestFocusSafely(target)) {
+                runCatching { state.scrollToItem(focusIdx + headerCount) }
+                kotlinx.coroutines.delay(120)
+                requestFocusSafely(target)
+            }
+        }
+    }
     val headers = remember(s) { Library.requestHeaders(s) }
     LazyColumn(
         Modifier.fillMaxSize().gentleWheel(state),
@@ -157,13 +267,13 @@ private fun FileList(s: LibServer, r: Route.LibBrowse, l: Library.Listing, lastF
                 Text(r.title, color = c.text, fontSize = if (tv) 24.sp else 17.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
-        itemsIndexed(entries, key = { i, e -> "$i:${e.loc}" }) { i, e ->
+        itemsIndexed(entries, key = { i, _ -> keys[i] }) { i, e ->
             val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
             var lit by remember { mutableStateOf(false) }
             Row(
                 Modifier.fillMaxWidth()
                     .zxFocusable(shape, { openEntry(app, s, r.loc, r.title, entries, e) }, 1.02f, if (i == focusIdx) target else null, glow = false,
-                        onHighlight = { lit = it; if (it) onFocus(i) })
+                        onHighlight = { lit = it; if (it) onFocus(keys[i]) })
                     .liquidGlass(shape, GlassLevel.Clear)
                     .padding(horizontal = if (tv) 18.dp else 12.dp, vertical = if (tv) 12.dp else 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
