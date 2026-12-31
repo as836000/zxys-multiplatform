@@ -109,6 +109,17 @@ object FocusKeys {
             k
         }
     }
+
+    /**
+     * 12-31 Hark 定案：Lazy item provider 是 derivedStateOf，列表变长时先按新 size 重跑 DSL、
+     * 外层组合还没重跑，key lambda 捕获外层 remember 的旧 keys 就会下标越界闪退。
+     * 所以快照+算 key 必须在 Lazy DSL 块里一次做完：val (list, keys) = FocusKeys.snapshot(src) { ... }
+     * 数量/key/内容三读数同源，列表再怎么 clear+addAll 都对得上。
+     */
+    fun <T> snapshot(src: List<T>, keyOf: (T) -> String): Pair<List<T>, List<String>> {
+        val list = src.toList()
+        return list to dedup(list.map(keyOf))
+    }
 }
 
 /** 在控件外面画一圈 [shape] 同形的描边（gap = 离控件边的距离，width = 线宽，px）。 */

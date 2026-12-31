@@ -210,14 +210,15 @@ private fun PosterGrid(s: LibServer, r: Route.LibBrowse, entries: List<LibEntry>
         horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 30.dp else 16.dp),
     ) {
-        itemsIndexed(entries, key = { i, _ -> keys[i] }) { i, e ->
+        val (entryList, entryKeys) = FocusKeys.snapshot(entries) { it.loc.ifBlank { it.name } }
+        itemsIndexed(entryList, key = { i, _ -> entryKeys[i] }) { i, e ->
             PosterCard(
                 e.name,
                 listOfNotNull(e.year.takeIf { it > 0 }?.toString(), if (e.isDir) "文件夹" else null).joinToString(" · "),
                 e.poster, "", Dp.Unspecified,
                 onClick = { openEntry(app, s, r.loc, r.title, entries, e) },
                 focusRequester = if (i == focusIdx) target else null,
-                onFocus = { onFocus(keys[i]) },
+                onFocus = { onFocus(entryKeys[i]) },
             )
         }
     }
@@ -267,13 +268,14 @@ private fun FileList(s: LibServer, r: Route.LibBrowse, l: Library.Listing, lastF
                 Text(r.title, color = c.text, fontSize = if (tv) 24.sp else 17.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
-        itemsIndexed(entries, key = { i, _ -> keys[i] }) { i, e ->
+        val (entryList, entryKeys) = FocusKeys.snapshot(entries) { it.loc.ifBlank { it.name } }
+        itemsIndexed(entryList, key = { i, _ -> entryKeys[i] }) { i, e ->
             val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
             var lit by remember { mutableStateOf(false) }
             Row(
                 Modifier.fillMaxWidth()
                     .zxFocusable(shape, { openEntry(app, s, r.loc, r.title, entries, e) }, 1.02f, if (i == focusIdx) target else null, glow = false,
-                        onHighlight = { lit = it; if (it) onFocus(keys[i]) })
+                        onHighlight = { lit = it; if (it) onFocus(entryKeys[i]) })
                     .liquidGlass(shape, GlassLevel.Clear)
                     .padding(horizontal = if (tv) 18.dp else 12.dp, vertical = if (tv) 12.dp else 9.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -153,7 +153,6 @@ private fun TvHomeRows(
     val rowSpec = rememberZxBringIntoView(120.dp)
     val colSpec = rememberZxBringIntoView(60.dp, pinTop = true)
     // 列表 key 不带下标：源+片 id（重复 id 补序号），刷新插片焦点不串
-    val hotKeys = remember(hot) { FocusKeys.dedup(hot.map { it.sourceId + ":" + it.id }) }
     @Composable
     fun Section(title: String, sub: String = "", content: @Composable () -> Unit) {
         Column {
@@ -173,8 +172,9 @@ private fun TvHomeRows(
             item("hot") {
                 Section("热门推荐", stripSourceDomainPrefix(app.vod.current?.name.orEmpty())) {
                     ZxLazyRow(contentPadding = rowPad, horizontalArrangement = Arrangement.spacedBy(30.dp)) {
-                        items(hot.size, key = { hotKeys[it] }) { i ->
-                            val it = hot[i]
+                        val (hotList, hotKeys) = FocusKeys.snapshot(app.vod.homeItems) { it.sourceId + ":" + it.id }
+                        items(hotList.size, key = { hotKeys[it] }) { i ->
+                            val it = hotList[i]
                             PosterCard(
                                 it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
                                 it.pic, it.remarks, 208.dp,
@@ -213,10 +213,6 @@ fun PhoneHome() {
     LaunchedEffect(bgPic) { app.updatePosterBg(bgPic) }
     val bottomInset = LocalBottomBarInset.current
     // 分类 / 热门行 key 过 dedup（typeId、行首片重复都不能撞 key）；提到 LazyColumn 外算，DSL 里不能 remember
-    val catTypes = remember(app.vod.types) { app.vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }.take(12) }
-    val catKeys = remember(catTypes) { FocusKeys.dedup(catTypes.map { "cat:" + it.first }) }
-    val rows = remember(hot, hotCols) { hot.chunked(hotCols) }
-    val rowKeys = remember(rows) { FocusKeys.dedup(rows.map { row -> "hotrow:" + (row.firstOrNull()?.let { it.sourceId + ":" + it.id } ?: "empty") }) }
     Box(Modifier.fillMaxSize()) {
         // 背景渐变收口：上淡下实、到热门区完全收进页面底色，不留一条硬边
         Box(Modifier.fillMaxWidth().height(360.dp).background(Brush.verticalGradient(0f to c.veil.copy(alpha = c.veil.alpha * 0.22f), 0.38f to Color.Transparent, 0.72f to c.veil.copy(alpha = c.veil.alpha * 0.48f), 1f to c.veil)))
@@ -234,8 +230,9 @@ fun PhoneHome() {
                         // 「推荐」是当前分区：选中态胶囊，和分类胶囊同形同高，不再是光秃秃一行字
                         ZxChip("推荐", true, { })
                     }
-                    items(catTypes.size, key = { catKeys[it] }) { i ->
-                        val (id, name) = catTypes[i]
+                    val (catList, catKeys) = FocusKeys.snapshot(app.vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }.take(12)) { "cat:" + it.first }
+                    items(catList.size, key = { catKeys[it] }) { i ->
+                        val (id, name) = catList[i]
                         ZxChip(name, false, { app.vod.selectType(id); app.tab = HomeTab.Vod })
                     }
                 }
@@ -257,8 +254,9 @@ fun PhoneHome() {
                     )
                 }
                 // 行 key 用行首片的源+id 并过 dedup，不用行下标（刷新后焦点/滚动不串行，行首重复不撞 key）
-                items(rows.size, key = { rowKeys[it] }) { i ->
-                    val row = rows[i]
+                val (rowList, rowKeys) = FocusKeys.snapshot(app.vod.homeItems.toList().chunked(hotCols)) { row -> "hotrow:" + (row.firstOrNull()?.let { it.sourceId + ":" + it.id } ?: "empty") }
+                items(rowList.size, key = { rowKeys[it] }) { i ->
+                    val row = rowList[i]
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { it ->
                             PosterCard(

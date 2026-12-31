@@ -151,4 +151,21 @@ class ImportCrashFix1231Test {
         assertEquals(snapshot.size, keys.size)
         assertEquals(listOf("a", "b", "c", "d"), snapshot.indices.map { snapshot[it] })
     }
+
+    @Test
+    fun lazySnapshotKeysSurviveClearAddAllGrow() {
+        // Hark 定案回归：Lazy DSL 重跑时在块里快照+算 key。
+        // 模拟切分类：20 条 clear+addAll 成 40 条，provider 按新 size 取 key 不越界
+        val live = (1..20).map { "id$it" }.toMutableList()
+        val (list1, keys1) = FocusKeys.snapshot(live) { "src:$it" }
+        assertEquals(20, list1.size); assertEquals(20, keys1.size)
+        live.clear(); live.addAll((1..40).map { "id$it" })
+        val (list2, keys2) = FocusKeys.snapshot(live) { "src:$it" }
+        assertEquals(40, list2.size)
+        // key lambda 按下标取遍新 size 不崩、全唯一、内容同源
+        assertEquals((0 until 40).map { keys2[it] }.toSet().size, 40)
+        assertEquals(list2, (0 until 40).map { list2[it] })
+        // 旧快照不受影响
+        assertEquals(20, list1.size)
+    }
 }

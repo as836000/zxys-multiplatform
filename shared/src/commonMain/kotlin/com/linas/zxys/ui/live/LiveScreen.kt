@@ -124,11 +124,6 @@ fun LiveScreen() {
     val curGroup = st.group.takeIf { it in groups } ?: groups.keys.firstOrNull() ?: ""
     val chans = groups[curGroup].orEmpty()
     // 0.4.32：频道 key 不带下标（直播先到先显示，前面插台时焦点不丢）；同名台加序号
-    val chanKeys = remember(chans) { FocusKeys.dedup(chans.map { it.name }) }
-    // 源名 / 分组名 key 过 dedup（同名订阅、同名分组不撞 key 崩）
-    val srcKeys = remember(st.sourceNames) { FocusKeys.dedup(st.sourceNames.map { "src:$it" }) }
-    val groupNames = remember(groups) { groups.keys.toList() }
-    val grpKeys = remember(groupNames) { FocusKeys.dedup(groupNames.map { "grp:$it" }) }
     val pad = if (tv) 96.dp else 16.dp
     val bottomInset = LocalBottomBarInset.current
     // 频道列表状态提到顶层：切分组回顶、返回定位刚播台都靠它
@@ -194,7 +189,8 @@ fun LiveScreen() {
         val srcFollow = rememberFocusFollowRow()
         ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp), modifier = Modifier.padding(vertical = if (tv) 10.dp else 4.dp).then(if (tv) Modifier.focusFollowRow(srcFollow) else Modifier)) {
             val f = if (tv) srcFollow else null
-            items(st.sourceNames.size, key = { srcKeys[it] }) { i -> val s = st.sourceNames[i]; ZxChip(s, s == st.source, { st.selectSource(s) }, check = true, focusFollow = f) }
+            val (srcList, srcKeys) = FocusKeys.snapshot(st.sourceNames) { "src:$it" }
+            items(srcList.size, key = { srcKeys[it] }) { i -> val s = srcList[i]; ZxChip(s, s == st.source, { st.selectSource(s) }, check = true, focusFollow = f) }
             // 0.2.8：刷新时有反馈（以前点了没任何变化，台多时要等好几秒）
             item { ZxChip(if (st.loading) "刷新中…" else "刷新", false, { if (!st.loading) st.reload() }, dimmed = st.loading, focusFollow = f, followAction = null) }
         }
@@ -203,8 +199,9 @@ fun LiveScreen() {
                 val gl = androidx.compose.foundation.lazy.rememberLazyListState()
                 // 分组栏调小给频道网格让地方（Lin 2026-12-17）：280→220dp
                 LazyColumn(Modifier.width(220.dp).gentleWheel(gl), state = gl, flingBehavior = rememberZxFling(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 10.dp, bottom = 40.dp, start = 6.dp, end = 6.dp)) {
-                    items(groupNames.size, key = { grpKeys[it] }) { i ->
-                        val g = groupNames[i]
+                    val (grpList, grpKeys) = FocusKeys.snapshot(st.groups.keys.toList()) { "grp:$it" }
+                    items(grpList.size, key = { grpKeys[it] }) { i ->
+                        val g = grpList[i]
                         val s = g == curGroup
                         val shape = RoundedCornerShape(14.dp)
                         Row(
@@ -221,19 +218,22 @@ fun LiveScreen() {
                     EmptyHint("这个分组没有台", detail = "换个分组或换个直播源试试")
                 } else LazyVerticalGrid(GridCells.Fixed(3), Modifier.weight(1f).gentleWheel(gridState), state = gridState, flingBehavior = rememberZxFling(), contentPadding = PaddingValues(bottom = 60.dp, top = 16.dp, start = 12.dp, end = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    items(chans.size, key = { chanKeys[it] }) { i ->
-                        ChannelCard(chans[i], st.epg, tv, focusRequester = if (i == lastIdx) chanFocus else null) { open(chans[i]) }
+                    val (chanList, chanKeys) = FocusKeys.snapshot(st.groups[curGroup].orEmpty()) { it.name }
+                    items(chanList.size, key = { chanKeys[it] }) { i ->
+                        ChannelCard(chanList[i], st.epg, tv, focusRequester = if (i == lastIdx) chanFocus else null) { open(chanList[i]) }
                     }
                 }
             }
         } else {
             ZxLazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                items(groupNames.size, key = { grpKeys[it] }) { i -> val g = groupNames[i]; ZxChip(g, g == curGroup, { st.group = g }) }
+                val (grpList, grpKeys) = FocusKeys.snapshot(st.groups.keys.toList()) { "grp:$it" }
+                items(grpList.size, key = { grpKeys[it] }) { i -> val g = grpList[i]; ZxChip(g, g == curGroup, { st.group = g }) }
             }
             if (chans.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 EmptyHint("这个分组没有台", detail = "换个分组或换个直播源试试")
             } else LazyColumn(Modifier.weight(1f).gentleWheel(listState), state = listState, flingBehavior = rememberZxFling(), contentPadding = PaddingValues(start = pad, end = pad, top = 8.dp, bottom = bottomInset + 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(chans.size, key = { chanKeys[it] }) { i -> ChannelCard(chans[i], st.epg, tv) { open(chans[i]) } }
+                val (chanList, chanKeys) = FocusKeys.snapshot(st.groups[curGroup].orEmpty()) { it.name }
+                items(chanList.size, key = { chanKeys[it] }) { i -> ChannelCard(chanList[i], st.epg, tv) { open(chanList[i]) } }
             }
         }
     }

@@ -68,7 +68,6 @@ fun LibraryTab() {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     var servers by remember { mutableStateOf(app.libStore.load()) }
-    val srvKeys = remember(servers) { FocusKeys.dedup(servers.map { "srv:" + it.id }) }
     var plusOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<LibEditReq?>(null) }
     val plusFocus = remember { FocusRequester() }
@@ -114,7 +113,8 @@ fun LibraryTab() {
                 }
             }
         }
-        itemsIndexed(servers, key = { i, _ -> srvKeys[i] }) { i, s ->
+        val (srvList, srvKeys) = FocusKeys.snapshot(servers) { "srv:" + it.id }
+        itemsIndexed(srvList, key = { i, _ -> srvKeys[i] }) { i, s ->
             ServerRow(
                 s,
                 focusRequester = if (i == 0) firstFocus else null,

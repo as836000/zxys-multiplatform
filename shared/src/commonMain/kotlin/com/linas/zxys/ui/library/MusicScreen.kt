@@ -196,7 +196,6 @@ fun MusicScreen(r: Route.Music) {
         else store.mfEnabled().filter { it.hasSearch }.map { it.id to it.name }
     }
     // chips key 过 dedup：同 id 出现两次时裸 key 会撞、列表直接崩
-    val chipKeys = remember(chips) { FocusKeys.dedup(chips.map { it.first }) }
     val hasSource = remember(tick, app.musicTick) {
         if (kind == MusicKind.LX) store.lxEnabled().isNotEmpty() else store.mfEnabled().isNotEmpty()
     }
@@ -373,7 +372,8 @@ fun MusicScreen(r: Route.Music) {
             }
             if (chips.isNotEmpty()) item(key = "chips") {
                 ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(chips, key = { i, _ -> chipKeys[i] }) { _, (k, n) ->
+                    val (chipList, chipKeys) = FocusKeys.snapshot(chips) { it.first }
+                    itemsIndexed(chipList, key = { i, _ -> chipKeys[i] }) { _, (k, n) ->
                         ZxChip(n, k !in off, { hideKeyboard(); off = if (k in off) off - k else off + k }, check = true)
                     }
                 }

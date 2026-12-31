@@ -46,7 +46,6 @@ fun BrowseTab() {
     val typesSnapshot = vod.types.toList()
     val focusIdx = gridFocusTarget(lastFocus, listTag, snapshot.size)
     // 列表 key 不带下标：源+片 id（重复补序号），翻页/刷新插片不串焦点
-    val itemKeys = remember(snapshot) { FocusKeys.dedup(snapshot.map { it.sourceId + ":" + it.id }) }
     LaunchedEffect(snapshot.firstOrNull()?.id) {
         snapshot.firstOrNull()?.let { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
         if (tv && !focusAsked && snapshot.isNotEmpty()) {
@@ -76,15 +75,15 @@ fun BrowseTab() {
             )
         }
         // 胶囊行 key 全过 dedup 并加前缀（源 id / 分类 id 重复、或和行首标签 key 撞上都抛重复 key 崩）
-        val srcKeys = remember(sourcesSnapshot) { FocusKeys.dedup(sourcesSnapshot.map { "src:" + it.id }) }
         if (sourcesSnapshot.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(vertical = if (tv) 6.dp else 3.dp).then(if (tv) Modifier.focusFollowRow(srcFollow) else Modifier)
         ) {
             item("srcLabel") { RowLabel("源") }
-            items(sourcesSnapshot.size, key = { srcKeys[it] }) { i ->
-                val s = sourcesSnapshot[i]
+            val (srcList, srcKeys) = FocusKeys.snapshot(vod.sources) { "src:" + it.id }
+            items(srcList.size, key = { srcKeys[it] }) { i ->
+                val s = srcList[i]
                 val runnable = app.repo.isRunnable(s)
                 ZxChip(
                     com.linas.zxys.data.stripSourceDomainPrefix(s.name), s.id == vod.current?.id, { vod.selectSource(s) },
@@ -99,8 +98,6 @@ fun BrowseTab() {
         // 点分类不清年份、点「全部年份」只清年份，如电影+2026 只出 2026 电影）
         val yearTypes = typesSnapshot.filter { (id, _) -> (id.toIntOrNull() ?: 0) >= 10000 }
         val catTypes = typesSnapshot.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }
-        val catKeys = remember(catTypes) { FocusKeys.dedup(catTypes.map { "cat:" + it.first }) }
-        val yearKeys = remember(yearTypes) { FocusKeys.dedup(yearTypes.map { "year:" + it.first }) }
         if (catTypes.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -109,7 +106,8 @@ fun BrowseTab() {
             val f = if (tv) catFollow else null
             item("catLabel") { RowLabel("分类") }
             item("catAll") { ZxChip("全部", vod.type == "", { vod.selectType("") }, focusFollow = f) }
-            items(catTypes.size, key = { catKeys[it] }) { i -> val (id, name) = catTypes[i]; ZxChip(name, vod.type == id, { vod.selectType(id) }, focusFollow = f) }
+            val (catList, catKeys) = FocusKeys.snapshot(vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }) { "cat:" + it.first }
+            items(catList.size, key = { catKeys[it] }) { i -> val (id, name) = catList[i]; ZxChip(name, vod.type == id, { vod.selectType(id) }, focusFollow = f) }
         } else if (vod.typesLoading && sourcesSnapshot.isNotEmpty()) Row(
             Modifier.padding(horizontal = pad, vertical = if (tv) 10.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -126,8 +124,9 @@ fun BrowseTab() {
             val f = if (tv) yearFollow else null
             item("yearLabel") { RowLabel("年份") }
             item("yearAll") { ZxChip("全部年份", vod.year == "", { vod.selectYear("") }, focusFollow = f) }
-            items(yearTypes.size, key = { yearKeys[it] }) { i ->
-                val (id, name) = yearTypes[i]
+            val (yearList, yearKeys) = FocusKeys.snapshot(vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) >= 10000 }) { "year:" + it.first }
+            items(yearList.size, key = { yearKeys[it] }) { i ->
+                val (id, name) = yearList[i]
                 val y = com.linas.zxys.ui.VodModel.yearOfTypeId(id)
                 ZxChip(name, vod.year == y && y.isNotEmpty(), { vod.selectYear(y) }, focusFollow = f)
             }
@@ -162,8 +161,9 @@ fun BrowseTab() {
                         horizontalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 12.dp),
                         verticalArrangement = Arrangement.spacedBy(if (tv) 34.dp else 16.dp),
                     ) {
-                        items(snapshot.size, key = { itemKeys[it] }) { i ->
-                            val it = snapshot[i]
+                        val (list, itemKeys) = FocusKeys.snapshot(vod.items) { it.sourceId + ":" + it.id }
+                        items(list.size, key = { itemKeys[it] }) { i ->
+                            val it = list[i]
                             PosterCard(
                                 it.name, listOf(it.typeName, it.year).filter { s -> s.isNotBlank() }.joinToString(" · "),
                                 it.pic, it.remarks, Dp.Unspecified, onClick = { openVod(app, it) },

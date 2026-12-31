@@ -484,10 +484,10 @@ fun DetailScreen(route: Route.Detail) {
                         // 来源只在头部标一次，线路胶囊只写线路名（去域名前缀），不再每颗重复源名
                         SectionTitle("线路", "播不了自动换线，再换下一个源（每次10秒）")
                         Spacer(Modifier.height(if (tv) 20.dp else 12.dp))
-                        val lineKeys = remember(d.lines) { FocusKeys.dedup(d.lines.map { it.name }) }
                         ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                            items(d.lines.size, key = { lineKeys[it] }) { i ->
-                                val l = d.lines[i]
+                            val (lineList, lineKeys) = FocusKeys.snapshot(d.lines) { it.name }
+                            items(lineList.size, key = { lineKeys[it] }) { i ->
+                                val l = lineList[i]
                                 ZxChip(stripSourceDomainPrefix(l.name).ifBlank { "线路${i + 1}" }, i == lineIdx, { lineIdx = i }, tail = "${l.episodes.size}集", check = true)
                             }
                         }
@@ -503,10 +503,10 @@ fun DetailScreen(route: Route.Detail) {
                             if (com.linas.zxys.data.PlatformProfile.showsEngineSources) alts
                             else alts.filter { a -> SearchFilter.findSourceFor(a, all)?.let { app.repo.isRunnable(it) } ?: true }
                         }
-                        val altKeys = remember(shownAlts) { FocusKeys.dedup(shownAlts.map { it.sourceId + ":" + it.id + ":" + it.sourceName }) }
                         ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                            items(shownAlts.size, key = { altKeys[it] }) { i ->
-                                val alt = shownAlts[i]
+                            val (altList, altKeys) = FocusKeys.snapshot(shownAlts) { it.sourceId + ":" + it.id + ":" + it.sourceName }
+                            items(altList.size, key = { altKeys[it] }) { i ->
+                                val alt = altList[i]
                                 val s: VodSource? = SearchFilter.findSourceFor(alt, all)
                                 val cur = s?.id == src.id && alt.id == item.id
                                 val ok = s != null && app.repo.isRunnable(s)
