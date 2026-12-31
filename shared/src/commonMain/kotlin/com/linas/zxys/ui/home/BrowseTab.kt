@@ -40,7 +40,7 @@ fun BrowseTab() {
     var lastFocus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val focusIdx = gridFocusTarget(lastFocus, listTag, vod.items.size)
     // 列表 key 不带下标：源+片 id（重复补序号），翻页/刷新插片不串焦点
-    val itemKeys = remember(vod.items.size, listTag, vod.items.firstOrNull()?.id, vod.items.lastOrNull()?.id) { FocusKeys.dedup(vod.items.map { it.sourceId + ":" + it.id }) }
+    val itemKeys = remember(vod.items.toList()) { FocusKeys.dedup(vod.items.map { it.sourceId + ":" + it.id }) }
     LaunchedEffect(vod.items.firstOrNull()?.id) {
         vod.items.firstOrNull()?.let { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
         if (tv && !focusAsked && vod.items.isNotEmpty()) {

@@ -153,7 +153,7 @@ private fun TvHomeRows(
     val rowSpec = rememberZxBringIntoView(120.dp)
     val colSpec = rememberZxBringIntoView(60.dp, pinTop = true)
     // 列表 key 不带下标：源+片 id（重复 id 补序号），刷新插片焦点不串
-    val hotKeys = remember(hot.size, hot.firstOrNull()?.id, hot.lastOrNull()?.id) { FocusKeys.dedup(hot.map { it.sourceId + ":" + it.id }) }
+    val hotKeys = remember(hot) { FocusKeys.dedup(hot.map { it.sourceId + ":" + it.id }) }
     @Composable
     fun Section(title: String, sub: String = "", content: @Composable () -> Unit) {
         Column {

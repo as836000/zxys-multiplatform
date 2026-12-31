@@ -952,7 +952,8 @@ class VodModel(private val app: AppModel) {
         typesLoading = true
         typesJob = app.scope.launch {
             try {
-                types = try { app.repo.types(src) } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+                // 分类 id 去重兜底：源站分类表可能同 id 重复（电影出现两次），胶囊 key 撞上直接闪退
+                types = try { app.repo.types(src).distinctBy { it.first } } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
             } finally { typesLoading = false }
         }
     }

@@ -30,6 +30,20 @@ class ImportCrashFix1231Test {
     }
 
     @Test
+    fun duplicateCategoryTypeIdsGetUniqueChipKeys() {
+        // 源站分类表同 id 重复（电影两条、年份两条）：胶囊 key 过 dedup 后必须全唯一，点分类不闪退
+        val catIds = listOf("1", "2", "1", "3", "2")
+        val catKeys = FocusKeys.dedup(catIds.map { "cat:$it" })
+        assertEquals(catIds.size, catKeys.toSet().size)
+        val yearIds = listOf("12026", "12025", "12026")
+        val yearKeys = FocusKeys.dedup(yearIds.map { "year:$it" })
+        assertEquals(yearIds.size, yearKeys.toSet().size)
+        // 分类入口 distinctBy 兜底后只剩首条
+        val types = listOf("1" to "电影", "2" to "电视剧", "1" to "电影")
+        assertEquals(listOf("1" to "电影", "2" to "电视剧"), types.distinctBy { it.first })
+    }
+
+    @Test
     fun emptyMusicEntriesProduceNoRemovals() = runTest {
         // 订阅 music 段为空（采集站没填/拉到空表）时，不能把订阅装的插件全算成待移除
         val stores = Stores(("/m/" + randomId()).toPath(), FakeFileSystem())
