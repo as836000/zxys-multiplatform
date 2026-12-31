@@ -53,6 +53,7 @@ private fun iosVolumeSlider(): UISlider? =
  * Swift 侧调用：`MainViewControllerKt.MainViewController(factory: MPVPlayerFactory(), nowPlaying: NowPlayingCenter.shared)`。
  * 3期：注入 MPV 播放器工厂、前后台（进后台 → 播放页存断点并停流，回前台从原进度重起；音乐不停流）、常亮、亮度。
  */
+@OptIn(kotlin.experimental.ExperimentalNativeApi::class)
 fun MainViewController(factory: NativeVideoPlayerFactory?, nowPlaying: IosNowPlaying?): UIViewController {
     // 12-31：iOS 补未捕获异常钩子（对齐 JVM CrashHandler）——Kotlin 异常闪退时先把堆栈写进 CrashLog，
     // 重开 App 根部弹日志窗（AppModel.takeUnseen 现成）；以前 iOS 闪退什么都不留，只能猜
