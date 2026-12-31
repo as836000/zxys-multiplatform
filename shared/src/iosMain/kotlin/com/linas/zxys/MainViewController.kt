@@ -25,6 +25,7 @@ import platform.UIKit.UIView
 import platform.UIKit.UIViewController
 
 private var lifecycleHooked = false
+private var crashHooked = false
 
 // 0.4.27 手势修复：iOS 系统音量靠 MPVolumeView 的系统滑杆写（公开做法），亮度仍走 UIScreen，
 // 但进播放页第一次改亮度前保存原值，离开播放页 restoreBrightness 恢复。
@@ -53,6 +54,15 @@ private fun iosVolumeSlider(): UISlider? =
  * 3期：注入 MPV 播放器工厂、前后台（进后台 → 播放页存断点并停流，回前台从原进度重起；音乐不停流）、常亮、亮度。
  */
 fun MainViewController(factory: NativeVideoPlayerFactory?, nowPlaying: IosNowPlaying?): UIViewController {
+    // 12-31：iOS 补未捕获异常钩子（对齐 JVM CrashHandler）——Kotlin 异常闪退时先把堆栈写进 CrashLog，
+    // 重开 App 根部弹日志窗（AppModel.takeUnseen 现成）；以前 iOS 闪退什么都不留，只能猜
+    if (!crashHooked) {
+        crashHooked = true
+        kotlin.native.setUnhandledExceptionHook { t ->
+            try { com.linas.zxys.data.CrashLog.recordFatal(t, "iOS 未捕获异常") } catch (_: Throwable) { }
+        }
+        try { com.linas.zxys.data.CrashLog.sessionForeground() } catch (_: Throwable) { }
+    }
     IosPlayers.nativeFactory = factory
     // 音乐后台播放：Swift 锁屏实现接到共享层 NowPlaying 钩子，远程命令回调到 PlayerController 登记的回调
     if (nowPlaying != null) {

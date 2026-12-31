@@ -78,9 +78,10 @@ fun ZxImage(
         // 0.4.20：挪到 PosterUrl.candidates——另外整理 //、mac:、空格中文，拆出「地址@Referer=…」里的请求头。
         val candidates = remember(url) { com.linas.zxys.data.PosterUrl.candidates(url) }
         var failed by remember(url) { mutableStateOf(candidates.isEmpty()) }
+        var loaded by remember(url) { mutableStateOf(false) }
         var candIdx by remember(url) { mutableStateOf(0) }
-        // 加载中也先垫占位（渐变 + 首字），图片到了盖上去，不闪白/黑块
-        if (failed || (override != null && painter == null) || url.isNotBlank()) {
+        // 加载中也先垫占位（渐变 + 首字）；图到了就撤占位，别让整网格占位层常驻叠在海报下面（12-31 分类闪退排查：降合成层数）
+        if (posterPlaceholderVisible(failed, painter != null, loaded)) {
             Box(
                 Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF2A2418), Color(0xFF111217)))),
                 contentAlignment = Alignment.Center
@@ -107,7 +108,7 @@ fun ZxImage(
                 // 0.4.4：高质量缩放（桌面 Skia 默认双线性，大图缩小 / 小图放大都发虚）
                 filterQuality = PerfFlags.imageQuality,
                 onError = { if (candIdx < candidates.lastIndex) candIdx++ else failed = true },
-                onSuccess = { failed = false },
+                onSuccess = { failed = false; loaded = true },
             )
         }
     }
@@ -116,7 +117,8 @@ fun ZxImage(
 /** 0.4.20：一条海报候选 → Coil 请求（片源给了 Referer / UA 等就带上；默认 UA 由 Http.imageClient 补）。 */
 internal fun posterRequest(ctx: coil3.PlatformContext, c: com.linas.zxys.data.PosterUrl.Candidate, original: Boolean = false): coil3.request.ImageRequest {
     val b = coil3.request.ImageRequest.Builder(ctx).data(c.url)
-    if (original) b.size(coil3.size.Size.ORIGINAL)
+    // 12-31：背景大图封顶 720×1280 解码，不再 ORIGINAL——原图可能是几千像素，Crossfade 双图同屏内存峰值翻倍，iOS 直接被杀回桌面
+    if (original) b.size(HERO_DECODE_MAX_W, HERO_DECODE_MAX_H)
     if (c.headers.isNotEmpty()) {
         val h = coil3.network.NetworkHeaders.Builder()
         c.headers.forEach { (k, v) -> h.set(k, v) }
@@ -124,6 +126,14 @@ internal fun posterRequest(ctx: coil3.PlatformContext, c: com.linas.zxys.data.Po
     }
     return b.build()
 }
+
+/** 背景大图解码封顶（12-31 分类闪退排查：ORIGINAL 双大图 Crossfade 内存峰值杀 iOS 进程）。 */
+const val HERO_DECODE_MAX_W = 720
+const val HERO_DECODE_MAX_H = 1280
+
+/** 海报占位只在没图时垫：加载成功后撤掉，失败/空地址保留。 */
+fun posterPlaceholderVisible(failed: Boolean, hasPainter: Boolean, loaded: Boolean): Boolean =
+    failed || (!hasPainter && !loaded)
 
 /**
  * 0.4.4：大剧照（首页焦点大图 / 详情页背景剧照）。片源给的 vod_pic 多是 300×420 上下的小图，以前 Crop 铺满窗口右侧

@@ -4,6 +4,9 @@ import com.linas.zxys.music.MusicSubInstalled
 import com.linas.zxys.music.MusicSubState
 import com.linas.zxys.music.MusicSubscription
 import com.linas.zxys.ui.kit.FocusKeys
+import com.linas.zxys.ui.kit.HERO_DECODE_MAX_H
+import com.linas.zxys.ui.kit.HERO_DECODE_MAX_W
+import com.linas.zxys.ui.kit.posterPlaceholderVisible
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import okio.Path.Companion.toPath
@@ -122,5 +125,30 @@ class ImportCrashFix1231Test {
         assertTrue(stores.saveLiveSubs(listOf(LiveSubscription("1", "A", "https://a.example.com/live.m3u"))))
         assertTrue(stores.saveLiveSubs(emptyList()))
         assertTrue(stores.loadLiveSubs().isEmpty())
+    }
+
+    @Test
+    fun heroDecodeCappedAndPlaceholderWithdrawsAfterLoad() {
+        // 背景大图封顶解码，Crossfade 双图峰值可控
+        assertEquals(720, HERO_DECODE_MAX_W)
+        assertEquals(1280, HERO_DECODE_MAX_H)
+        // 占位：加载中垫、成功撤、失败留、已有 painter 不垫
+        assertTrue(posterPlaceholderVisible(failed = false, hasPainter = false, loaded = false))
+        assertFalse(posterPlaceholderVisible(failed = false, hasPainter = false, loaded = true))
+        assertTrue(posterPlaceholderVisible(failed = true, hasPainter = false, loaded = true))
+        assertFalse(posterPlaceholderVisible(failed = false, hasPainter = true, loaded = false))
+    }
+
+    @Test
+    fun gridSnapshotReadsStayConsistentWhileSourceListShrinks() {
+        // BrowseTab 快照化语义：快照取完后源列表 clear+addAll 缩短，
+        // 数量/key/内容三读数仍同源，不下标越界
+        val live = mutableListOf("a", "b", "c", "d")
+        val snapshot = live.toList()
+        val keys = FocusKeys.dedup(snapshot.map { "src:$it" })
+        live.clear(); live.add("x")
+        assertEquals(4, snapshot.size)
+        assertEquals(snapshot.size, keys.size)
+        assertEquals(listOf("a", "b", "c", "d"), snapshot.indices.map { snapshot[it] })
     }
 }

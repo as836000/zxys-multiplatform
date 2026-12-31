@@ -928,6 +928,8 @@ class VodModel(private val app: AppModel) {
         if (y.isNotEmpty()) { selectYear(y); return }
         if (t == type && items.isNotEmpty()) return
         type = t
+        // 12-31：切分类记一步足迹，闪退后崩溃日志能看出死在哪一步
+        try { com.linas.zxys.data.CrashLog.trail("切分类 type=" + t + " year=" + year) } catch (_: Throwable) { }
         current?.let { app.stores.saveLastVod(it.id, t) }
         browse(1)
     }
