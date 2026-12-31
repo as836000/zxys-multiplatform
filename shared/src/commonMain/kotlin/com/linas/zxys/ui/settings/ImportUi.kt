@@ -373,7 +373,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             Text("多仓：选一条导入（共 ${entries.size} 条）", color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             // 弹窗里不再嵌套懒列表（外层 SheetFrame 本身可滚）：整列组合 + key 去重，重复条目不撞 key 崩
-            val entryKeys = FocusKeys.dedup(entries.map { it.name + "|" + it.url }) }
+            val entryKeys = FocusKeys.dedup(entries.map { it.name + "|" + it.url })
             Column(
                 Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp)
                     .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
@@ -404,7 +404,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
         // 已导列表整列组合；key 不带下标（带下标时删一条后面全部换身份、焦点丢掉），重复链接按出现序号区分
-        val historyKeys = FocusKeys.dedup(history) }
+        val historyKeys = FocusKeys.dedup(history)
         val currentIdx = history.indexOf(current)
         Column(
             Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp)
@@ -486,7 +486,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                 }
             }
             if (sources.isEmpty()) Text(app.vod.noSourceHint() ?: "还没有点播源", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
-            val srcKeys = FocusKeys.dedup(sources.map { it.id }) }
+            val srcKeys = FocusKeys.dedup(sources.map { it.id })
             Column(
                 Modifier.fillMaxWidth().heightIn(max = if (tv) 520.dp else 380.dp)
                     .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
@@ -542,7 +542,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
             }
             if (subs.isEmpty()) Text("还没有直播订阅", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
             val curIdx = subs.indexOfFirst { it.name == cur }
-            val subKeys = FocusKeys.dedup(subs.map { it.url }) }
+            val subKeys = FocusKeys.dedup(subs.map { it.url })
             Column(
                 Modifier.fillMaxWidth().heightIn(max = if (tv) 520.dp else 380.dp)
                     .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
@@ -652,7 +652,7 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
         SheetTitle("导入历史", "点一条重新导入（换配置）")
         if (msg.isNotBlank()) Text(msg, color = c.text2, fontSize = if (tv) 16.sp else 12.sp, modifier = Modifier.padding(bottom = 8.dp))
         if (history.isEmpty()) Text("还没有导入过配置", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
-        val historyKeys = FocusKeys.dedup(history) }
+        val historyKeys = FocusKeys.dedup(history)
         val currentIdx = history.indexOf(current)
         Column(
             Modifier.fillMaxWidth().heightIn(max = if (tv) 460.dp else 340.dp)
@@ -675,7 +675,7 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Text("多仓：选一条导入（共 ${entries.size} 条）", color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            val entryKeys = FocusKeys.dedup(entries.map { it.name + "|" + it.url }) }
+            val entryKeys = FocusKeys.dedup(entries.map { it.name + "|" + it.url })
             Column(
                 Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp)
                     .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
