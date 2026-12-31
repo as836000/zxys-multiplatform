@@ -104,16 +104,18 @@ fun MusicScreen(r: Route.Music) {
     val first = remember { FocusRequester() }
     val plusFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { app.updatePosterBg("") }
+    // 采集订阅 music 段自动跟新：进音乐页查一次（限频 6 小时，有变化弹窗确认，拉不到静默不挡页面）
+    LaunchedEffect(Unit) { app.maybeCheckMusicSubscription() }
     LaunchedEffect(Unit) { if (tv) { kotlinx.coroutines.delay(150); requestFocusSafely(first) } }
-    // 洛雪：进页先把启用的源初始化一遍，平台胶囊才出得来
-    LaunchedEffect(kind) {
+    // 洛雪：进页先把启用的源初始化一遍，平台胶囊才出得来（订阅新装的源靠 musicTick 重跑）
+    LaunchedEffect(kind, app.musicTick) {
         if (kind == MusicKind.LX && store.lxEnabled().any { it.initState != "initialized" }) {
             runCatching { LxEngine.initializeAllEnabled(store) }
             tick++
         }
     }
     // MF 榜单探测：已启用插件挨个问 getTopLists（没实现的回空）；管理弹窗里启停 / 导入后 tick 变了重探
-    LaunchedEffect(kind, tick) {
+    LaunchedEffect(kind, tick, app.musicTick) {
         if (kind != MusicKind.MF) return@LaunchedEffect
         val plugins = store.mfEnabled()
         if (plugins.isEmpty()) { topLists = emptyList(); return@LaunchedEffect }
@@ -132,11 +134,11 @@ fun MusicScreen(r: Route.Music) {
             topLoading = false
         }
     }
-    val chips: List<Pair<String, String>> = remember(tick) {
+    val chips: List<Pair<String, String>> = remember(tick, app.musicTick) {
         if (kind == MusicKind.LX) store.lxAvailablePlatforms().map { it to LxPlatforms.name(it) }
         else store.mfEnabled().filter { it.hasSearch }.map { it.id to it.name }
     }
-    val hasSource = remember(tick) {
+    val hasSource = remember(tick, app.musicTick) {
         if (kind == MusicKind.LX) store.lxEnabled().isNotEmpty() else store.mfEnabled().isNotEmpty()
     }
 

@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -48,7 +47,6 @@ import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.Route
 import com.linas.zxys.ui.kit.*
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -69,24 +67,25 @@ fun SearchScreen(route: Route.Search) {
     val tv = layout.tv
     val keypad = layout.isTvDevice
     val c = ZxTheme.colors
-    val scope = rememberCoroutineScope()
     val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
     fun hideKeyboard() { if (!keypad) { kb?.hide(); focusMgr.clearFocus() } }
 
-    var query by remember { mutableStateOf(route.prefill) }
-    var searched by remember { mutableStateOf(false) }
-    var searching by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<List<AggResult>>(emptyList()) }
-    var errors by remember { mutableStateOf<List<String>>(emptyList()) }
-    var noSource by remember { mutableStateOf("") }
-    var targetCount by remember { mutableStateOf(0) }
-    var history by remember { mutableStateOf(app.stores.loadSearchHistory()) }
-    var hot by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pool by remember { mutableStateOf((app.vod.homeItems + app.vod.items).map { it.name }.distinct()) }
-    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
-    var hint by remember { mutableStateOf("") }
-    var job by remember { mutableStateOf<Job?>(null) }
+    // 状态挂会话（AppModel 按 Route 对象认）：进详情再返回，关键词/结果/滚动/选中源原样还在
+    val session = app.searchSessionFor(route)
+    var query by session::query
+    var searched by session::searched
+    var searching by session::searching
+    var results by session::results
+    var errors by session::errors
+    var noSource by session::noSource
+    var targetCount by session::targetCount
+    var history by session::history
+    var hot by session::hot
+    var pool by session::pool
+    var suggestions by session::suggestions
+    var hint by session::hint
+    var job by session::job
     val sources = remember { app.stores.loadVodSources().forThisPlatform().filter { it.enabled } }
 
     fun stopSearch() {
@@ -119,7 +118,8 @@ fun SearchScreen(route: Route.Search) {
         noSource = ""
         targetCount = targets.size
         searching = true
-        job = scope.launch {
+        // 跑在 app.scope：点进详情后搜索页销毁，流式结果继续出，返回时已是最新列表
+        job = app.scope.launch {
             try {
                 app.repo.searchAll(t, targets, includeBili = app.stores.loadAggSearch()) { r, e ->
                     results = r
@@ -148,11 +148,16 @@ fun SearchScreen(route: Route.Search) {
     LaunchedEffect(Unit) {
         route.origin?.let { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic) }) }
     }
-    // 进页：预填（海报 / 收藏跳过来）直接搜；拉热搜 + 各源首屏片名进词池（整体 5 秒封顶）
+    // 进页：预填（海报 / 收藏跳过来）直接搜；拉热搜 + 各源首屏片名进词池（整体 5 秒封顶）。
+    // 只在这一层搜索第一次进来时跑，从详情返回不重搜、不清结果。
     LaunchedEffect(Unit) {
+        if (session.started) return@LaunchedEffect
+        session.started = true
+        history = app.stores.loadSearchHistory()
+        pool = (app.vod.homeItems + app.vod.items).map { it.name }.distinct()
         if (route.prefill.isNotBlank()) doSearch(route.prefill)
-        launch { hot = try { VodClient.hotSearchTerms() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() } }
-        launch {
+        app.scope.launch { hot = try { VodClient.hotSearchTerms() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() } }
+        app.scope.launch {
             val union = withTimeoutOrNull(5_000) {
                 app.repo.browsableSources().filter { app.repo.isRunnable(it) }.map { s ->
                     async { try { app.repo.browse(s, "", 1).getOrNull()?.map { it.name } ?: emptyList() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() } }
@@ -176,13 +181,15 @@ fun SearchScreen(route: Route.Search) {
     val fromFilm = route.prefill.isNotBlank() && searched && query == route.prefill
     // 12.23：结果页按返回先回输入
     ZxBackHandler(enabled = searched && !fromFilm) { stopSearch(); searched = false }
-    DisposableEffect(Unit) { onDispose { job?.cancel() } }
 
     val openItem: (AggResult, VodItem) -> Unit = { agg, item ->
         val src = SearchFilter.findSourceFor(item, sources)
         if (src == null) app.toast("找不到这个结果的源")
         else if (!app.repo.isRunnable(src)) app.toast("${src.name}：${app.repo.spider.unavailableReason}")
-        else app.push(Route.Detail(src, item, agg.items))
+        else {
+            session.lastOpenedKey = "${item.sourceId}:${item.sourceName}:${item.id}"
+            app.push(Route.Detail(src, item, agg.items))
+        }
     }
 
     Column(
@@ -249,7 +256,7 @@ fun SearchScreen(route: Route.Search) {
                 errors.isNotEmpty() && errors.size >= targetCount -> "搜索出错，没拿到结果"
                 else -> "没搜到相关影片"
             }
-            Results(query, searching, results, if (noSource.isNotBlank()) listOf(noSource) else errors, tv, Modifier.weight(1f), openItem, emptyTitle,
+            Results(session, query, searching, results, if (noSource.isNotBlank()) listOf(noSource) else errors, tv, Modifier.weight(1f), openItem, emptyTitle,
                 fallback = if (origin != null && originSrc != null) ({ fr -> ZxButton("直接打开「${originSrc.name}」里的这部", primary = true, focusRequester = fr, onClick = { app.push(Route.Detail(originSrc, origin)) }) }) else null)
         }
     }
@@ -387,6 +394,7 @@ private fun KeyCap(label: String, modifier: Modifier, fr: FocusRequester? = null
 /** 结果：左列源（全部结果 + 各源，光标到了就切）+ 右侧海报格子；手机顶部源筛选 chip + 3 列格子。 */
 @Composable
 private fun Results(
+    session: com.linas.zxys.ui.SearchSession,
     query: String, searching: Boolean, results: List<AggResult>, errors: List<String>, tv: Boolean, modifier: Modifier,
     open: (AggResult, VodItem) -> Unit,
     emptyTitle: String = "没搜到相关影片",
@@ -398,7 +406,7 @@ private fun Results(
         val ns = results.flatMap { it.items }.map { it.sourceName }.distinct()
         if (exact.isNotEmpty()) listOf(ALL) + ns else ns
     }
-    var picked by remember { mutableStateOf<String?>(null) }
+    var picked by session::picked
     val sel = picked?.takeIf { it in names } ?: names.firstOrNull()
     val shown = remember(results, sel, exact) {
         when (sel) {
@@ -410,7 +418,14 @@ private fun Results(
     // 电视：结果一出来焦点落第一张卡（只一次，之后在左栏换源不抢焦点）；背景海报跟第一条
     val app = LocalApp.current
     val firstFocus = remember { FocusRequester() }
-    var focusAsked by remember { mutableStateOf(false) }
+    val restoreFocus = remember { FocusRequester() }
+    var focusAsked by session::focusAsked
+    // 从详情返回：焦点落回刚才点开的那张卡（不是第一张）；首次进结果页 lastOpenedKey 为空，不抢
+    LaunchedEffect(Unit) {
+        if (tv && session.lastOpenedKey.isNotBlank()) {
+            delay(200); runCatching { restoreFocus.requestFocus() }
+        }
+    }
     LaunchedEffect(shown.firstOrNull()?.second?.id, shown.isNotEmpty()) {
         shown.firstOrNull()?.let { (agg, it) ->
             app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) })
@@ -438,8 +453,12 @@ private fun Results(
         fun label(n: String) = if (n == ALL) "全部结果" else n
         fun count(n: String) = if (n == ALL) exact.size else results.count { r -> r.items.any { it.sourceName == n } }
         if (tv) {
-            val grid = rememberLazyGridState()
-            LaunchedEffect(sel) { runCatching { grid.scrollToItem(0) } }
+            val grid = session.gridState
+            // 换源才回顶部；从详情返回 sel 没变，不动滚动位置
+            LaunchedEffect(sel) {
+                if (session.lastSel != null && session.lastSel != sel) runCatching { grid.scrollToItem(0) }
+                session.lastSel = sel
+            }
             Row(Modifier.weight(1f).padding(start = 96.dp, end = 96.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
                 LazyColumn(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp, start = 8.dp, end = 8.dp)) {
                     // 0.4.32：key 不带下标（源名本来就不重复），结果流式进来时焦点不丢
@@ -456,13 +475,13 @@ private fun Results(
                         }
                     }
                 }
-                ResultGrid(shown, sel == ALL, GridCells.Fixed(5), grid, Modifier.weight(1f), open, firstFocus)
+                ResultGrid(shown, sel == ALL, GridCells.Fixed(5), grid, Modifier.weight(1f), open, firstFocus, restoreFocus, session.lastOpenedKey)
             }
         } else {
             ZxLazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
                 itemsIndexed(names, key = { _, n -> n }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
             }
-            ResultGrid(shown, sel == ALL, GridCells.Adaptive(104.dp), rememberLazyGridState(), Modifier.weight(1f).padding(horizontal = 16.dp), open)
+            ResultGrid(shown, sel == ALL, GridCells.Adaptive(104.dp), session.gridState, Modifier.weight(1f).padding(horizontal = 16.dp), open)
         }
     }
 }
@@ -471,7 +490,7 @@ private fun Results(
 private fun ResultGrid(
     shown: List<Pair<AggResult, VodItem>>, allMode: Boolean, cells: GridCells,
     state: androidx.compose.foundation.lazy.grid.LazyGridState, modifier: Modifier, open: (AggResult, VodItem) -> Unit,
-    firstFocus: FocusRequester? = null,
+    firstFocus: FocusRequester? = null, restoreFocus: FocusRequester? = null, lastOpenedKey: String = "",
 ) {
     val app = LocalApp.current
     val tv = LocalZxLayout.current.tv
@@ -488,7 +507,7 @@ private fun ResultGrid(
                 it.name,
                 if (allMode) it.sourceName else if (agg.items.size > 1) "共 ${agg.items.size} 个源" else it.remarks,
                 it.pic.ifBlank { agg.pic }, it.remarks, Dp.Unspecified, onClick = { open(agg, it) },
-                focusRequester = if (i == 0) firstFocus else null,
+                focusRequester = if (keys[i] == lastOpenedKey && restoreFocus != null) restoreFocus else if (i == 0) firstFocus else null,
                 onFocus = { app.updatePosterBg(it.backdrop.ifBlank { com.linas.zxys.data.PosterUrl.hdChain(it.pic.ifBlank { agg.pic }) }) }
             )
         }

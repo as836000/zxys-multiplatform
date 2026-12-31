@@ -231,8 +231,8 @@ class MusicStore(private val stores: Stores) {
     }
 }
 
-/** 脚本内容哈希（okio sha256，四端一致），同步去重用。 */
-private fun scriptHash(script: String): String = script.encodeUtf8().sha256().hex()
+/** 脚本内容哈希（okio sha256，四端一致），同步 / 订阅导入去重用。 */
+fun scriptHash(script: String): String = script.encodeUtf8().sha256().hex()
 
 /** 搜索结果里的一首（洛雪 / MF 共用）。[raw] 是交还给脚本取地址用的 JSON 文本。 */
 data class MusicTrack(

@@ -101,6 +101,44 @@ class SyncConfirmPrompt(
 /** 首页「继续观看」一条（来自断点 watch_progress.json）。 */
 data class ContinueEntry(val p: WatchProgress, val pic: String, val src: VodSource?)
 
+/**
+ * 搜索页会话状态（12-31 详情返回搜索结果）：页面栈只画栈顶，进详情后搜索页整棵销毁，
+ * 状态若只放页面 remember，返回时关键词/结果/滚动全丢（手动搜索直接回输入页）。
+ * 会话挂在 AppModel 上、按 Route.Search 对象身份认：同一层搜索进详情再返回还是它，
+ * 新推一层搜索（新 Route 对象）就是新会话。搜索任务也跑在 app.scope 上，进详情后继续流式出结果。
+ */
+class SearchSession(val route: Route.Search) {
+    var query by mutableStateOf(route.prefill)
+    var searched by mutableStateOf(false)
+    var searching by mutableStateOf(false)
+    var results by mutableStateOf<List<com.linas.zxys.data.AggResult>>(emptyList())
+    var errors by mutableStateOf<List<String>>(emptyList())
+    var noSource by mutableStateOf("")
+    var targetCount by mutableStateOf(0)
+    var history by mutableStateOf<List<String>>(emptyList())
+    var hot by mutableStateOf<List<String>>(emptyList())
+    var pool by mutableStateOf<List<String>>(emptyList())
+    var suggestions by mutableStateOf<List<String>>(emptyList())
+    var hint by mutableStateOf("")
+    var picked by mutableStateOf<String?>(null)
+    var lastSel by mutableStateOf<String?>(null)
+    var lastOpenedKey by mutableStateOf("")
+    var focusAsked by mutableStateOf(false)
+    var started by mutableStateOf(false)
+    var job: Job? = null
+    /** 结果格子滚动位置（电视/手机共用一个，返回详情时原样恢复）。 */
+    val gridState = androidx.compose.foundation.lazy.grid.LazyGridState()
+}
+
+/** 音乐音源订阅确认/结果弹窗（App 根部画；cancelLabel 为空 = 只有确认钮的结果提示）。 */
+class MusicConfirmPrompt(
+    val title: String,
+    val body: String,
+    val confirmLabel: String,
+    val cancelLabel: String?,
+    val answer: CompletableDeferred<Boolean>,
+)
+
 /** 全局状态（App 根部 remember，跨页面保留：当前 tab、浏览位置、搜索结果）。 */
 class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaster) {
     val stores = Stores()
@@ -110,6 +148,125 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
 
     val stack = mutableStateListOf<Route>(Route.Main)
     var tab by mutableStateOf(HomeTab.Home)
+
+    private var searchSession: SearchSession? = null
+    /** 取这一层搜索页的会话（同一 Route 对象 = 同一会话，进详情返回不丢结果）。 */
+    fun searchSessionFor(route: Route.Search): SearchSession =
+        searchSession?.takeIf { it.route === route } ?: SearchSession(route).also { searchSession = it }
+
+    /** 音乐音源订阅确认弹窗（null = 不显示）。 */
+    var musicConfirm by mutableStateOf<MusicConfirmPrompt?>(null)
+    /** 音乐音源装/删后 +1，音乐页跟着刷新平台胶囊和榜单。 */
+    var musicTick by mutableStateOf(0)
+    private var musicJob: Job? = null
+
+    private suspend fun askMusicConfirm(title: String, body: String, confirmLabel: String, cancelLabel: String?): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        withContext(Dispatchers.Main) {
+            musicConfirm?.answer?.complete(false)
+            musicConfirm = MusicConfirmPrompt(title, body, confirmLabel, cancelLabel, answer)
+        }
+        val ok = answer.await()
+        withContext(Dispatchers.Main) {
+            if (musicConfirm?.answer === answer) musicConfirm = null
+        }
+        return ok
+    }
+
+    /**
+     * 导入带 music 段时异步处理（主导入已返回，不拖慢）：并行下载脚本比对，
+     * 已装同内容静默同步启用状态；有新增/变化/移除才弹窗确认个数，失败逐条回显。
+     */
+    fun handleMusicImport(entries: List<com.linas.zxys.music.MusicSubEntry>, configUrl: String) {
+        if (musicJob?.isActive == true) { toast("音乐音源正在处理中，稍等一下"); return }
+        musicJob = scope.launch {
+            try {
+                val plan = com.linas.zxys.music.MusicSubscription.prepare(stores, entries, configUrl)
+                settleMusicPlan(plan, checked = false, manual = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                toast("音乐音源处理失败：" + (e.message ?: "").take(60))
+            }
+        }
+    }
+
+    /**
+     * 进音乐页自动跟新（限频 6 小时）：拉已导入的采集订阅只看 music 段。
+     * 列表没变 / 拉不到 / 没 music 段都静默，不挡音乐页；有变化才弹窗确认。
+     */
+    fun maybeCheckMusicSubscription() {
+        if (musicJob?.isActive == true) return
+        val sub = com.linas.zxys.music.MusicSubscription
+        if (!sub.shouldAutoCheck(sub.loadState(stores).lastCheckMs)) return
+        musicJob = scope.launch {
+            try {
+                for (url in sub.configCandidates(stores)) {
+                    val body = VodClient.fetchImportTextResult(url).getOrNull() ?: continue
+                    val entries = sub.parseEntriesFromText(body) ?: continue
+                    val st = sub.loadState(stores)
+                    val fp = sub.fingerprint(entries)
+                    if (fp == sub.fingerprint(st.installed.map { it.asEntry() }) || fp == st.declinedFingerprint) {
+                        sub.markChecked(stores)
+                        return@launch
+                    }
+                    val plan = sub.prepare(stores, entries, url)
+                    settleMusicPlan(plan, checked = true, manual = false)
+                    return@launch
+                }
+                // 候选都拉不到/没 music 段：也记一次检查时间，6 小时内不再反复拉
+                sub.markChecked(stores)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 自动跟新失败静默，不报错不挡音乐页
+            }
+        }
+    }
+
+    private suspend fun settleMusicPlan(plan: com.linas.zxys.music.MusicSubPlan, checked: Boolean, manual: Boolean) {
+        val sub = com.linas.zxys.music.MusicSubscription
+        if (!plan.needsConfirm) {
+            val r = sub.apply(stores, plan, checked)
+            musicTick++
+            if (r.failures.isNotEmpty()) {
+                askMusicConfirm(
+                    "音乐音源",
+                    (listOf("已装同内容 ${r.already} 个，不用重装。") + r.failures).joinToString("\n"),
+                    "知道了", null,
+                )
+            } else if (manual && plan.entries.isNotEmpty()) {
+                toast("音乐音源 ${plan.entries.size} 个已是最新，不用重装")
+            }
+            return
+        }
+        val lx = plan.prepared.count { it.needsInstall && it.entry.kind == "lx" }
+        val mf = plan.prepared.count { it.needsInstall && it.entry.kind == "mf" }
+        val body = buildString {
+            append("订阅里有音乐音源脚本，将在这台上运行，只装你信任的订阅。\n")
+            if (lx > 0) append("洛雪音源 $lx 个")
+            if (mf > 0) append((if (lx > 0) "、" else "") + "MusicFree 插件 $mf 个")
+            if (plan.installCount > 0) append("待安装/更新。")
+            if (plan.alreadyCount > 0) append("\n已装同内容 ${plan.alreadyCount} 个，跳过不重装。")
+            if (plan.removals.isNotEmpty()) append("\n订阅里已删 ${plan.removals.size} 个，确认后跟着移除。")
+            plan.failures.forEach { append("\n${it.entry.name}：失败（${it.error}）") }
+        }
+        val ok = askMusicConfirm("安装音乐音源", body, "安装", "先不装")
+        if (!ok) {
+            sub.markDeclined(stores, plan, checked)
+            return
+        }
+        val r = sub.apply(stores, plan, checked)
+        musicTick++
+        val summary = "音乐音源：安装 ${r.installed} 个" +
+            (if (r.already > 0) "，已装跳过 ${r.already} 个" else "") +
+            (if (r.removed > 0) "，移除 ${r.removed} 个" else "")
+        if (r.failures.isNotEmpty()) {
+            askMusicConfirm("音乐音源", (listOf(summary + "。") + r.failures).joinToString("\n"), "知道了", null)
+        } else {
+            toast(summary)
+        }
+    }
 
     /** Lin 2026-12-18：当前海报半透明全屏背景。各页把当前/焦点影片海报（或高清背景链）写进来，
      *  App 根部铺满全屏半透明显示；空 = 用默认壁纸。直播/设置等没海报的页写空。 */

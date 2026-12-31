@@ -138,7 +138,7 @@ fun AppRoot(app: AppModel) {
                         val top0 = app.stack.last()
                         // Lin 2026-12-18 焦点全过一遍：弹窗（更新/投屏/同步确认/导入/闪退）在时，
                         // 背景页整棵关掉焦点，遥控只能在弹窗里走，不会跳到看不见的背景元素上
-                        val overlayOpen = app.castSheet != null || app.castPair != null || app.syncConfirm != null ||
+                        val overlayOpen = app.castSheet != null || app.castPair != null || app.syncConfirm != null || app.musicConfirm != null ||
                             app.importSheet != null || app.crashText != null ||
                             (top0 !is Route.Player && app.updateOffer != null)
                         // 弹窗关掉后把焦点送回页面（不然焦点丢了，遥控按方向键才有反应）；设置页自己的回焦在 150ms 后，会盖过这次
@@ -199,12 +199,13 @@ fun AppRoot(app: AppModel) {
                         app.castSheet?.let { r -> com.linas.zxys.ui.cast.CastSheet(r) { app.castSheet = null } }
                         app.castPair?.let { p -> com.linas.zxys.ui.cast.PairDialog(p) }
                         app.syncConfirm?.let { p -> com.linas.zxys.ui.settings.SyncConfirmDialog(p) }
+                        app.musicConfirm?.let { p -> com.linas.zxys.ui.settings.MusicConfirmDialog(p) }
                         app.importSheet?.let { r -> key(r) { com.linas.zxys.ui.settings.ImportSheetHost(r) { app.importSheet = null } } }
                         app.crashText?.let { t -> com.linas.zxys.ui.settings.CrashDialog(t) { app.crashText = null } }
                         // 0.4.11：有新版本——播放中不弹，退出播放页再弹
                         // 更新弹窗不与其它弹窗叠：等其它弹窗关了再弹（叠着时焦点请求会落空）
                         if (top0 !is Route.Player && app.crashText == null && app.castSheet == null && app.castPair == null &&
-                            app.syncConfirm == null && app.importSheet == null)
+                            app.syncConfirm == null && app.musicConfirm == null && app.importSheet == null)
                             app.updateOffer?.let { f -> key(f) { com.linas.zxys.ui.settings.UpdateDialog(f) { app.updateOffer = null } } }
                         }
                         TopPill(

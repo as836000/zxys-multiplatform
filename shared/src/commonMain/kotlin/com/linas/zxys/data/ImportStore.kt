@@ -13,6 +13,13 @@ import kotlinx.coroutines.withContext
  * LiveOk = 直播订阅导入成功（调用方跳直播页）。
  */
 sealed class ImportOutcome(val message: String, val ok: Boolean) {
+    /** 配置 music 段的音源条目（采集订阅带）：主导入先返回，调用方异步下载比对、弹窗确认后再装，不拖慢导入。 */
+    var musicEntries: List<com.linas.zxys.music.MusicSubEntry> = emptyList()
+    /** 带 music 段的订阅地址（自动跟新拉它）；粘贴 JSON 导入时为空。 */
+    var musicConfigUrl: String = ""
+    /** 配置里有 music 段（哪怕是空数组 = 音源全删了，也要处理移除）。 */
+    var hasMusicSegment: Boolean = false
+
     class Ok(message: String) : ImportOutcome(message, true)
     class Fail(message: String) : ImportOutcome(message, false)
     class LiveOk(message: String) : ImportOutcome(message, true)
@@ -194,7 +201,13 @@ object ImportStore {
         // 去广告名单制（对齐 OK）：配置 ads 域名表 + rules 嗅探规则一起存
         val (cfgAds, cfgRules) = AdRules.parseConfig(jsonText)
         val ad = stores.addAdRules(cfgAds, cfgRules)
-        val ok = a > 0 || s > 0 || l > 0 || p > 0 || ad > 0
+        // 采集订阅 music 段：只认条目不下载脚本（下载比对弹窗在调用方异步做，导入主流程不被拖慢）
+        val musicEntries = com.linas.zxys.music.MusicSubscription.parseEntries(root)
+        val hasMusic = musicEntries != null
+        val musicConfigUrl = baseUrl.ifBlank { historyText }.takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty()
+        if (hasMusic && musicConfigUrl.isNotBlank())
+            com.linas.zxys.music.MusicSubscription.rememberConfigUrl(stores, musicConfigUrl)
+        val ok = a > 0 || s > 0 || l > 0 || p > 0 || ad > 0 || hasMusic
         if (ok) stores.recordImportHistory(historyText)
         if (ok) recordMapping(stores, historyText, parsed, liveSubs.map { it.url })
         // 0.4.2：记下本端跳过了多少个爬虫源（首页 / 搜索在零点播源时据此说清原因）
@@ -204,10 +217,10 @@ object ImportStore {
         // 0.4.4：非安卓端（iOS / Windows / Mac）本端跑不了的爬虫源、远程接口静默跳过，不再提示；只报可用的
         else when {
             s > 0 -> "点播源：导入 $a 个，跳过 $s 个重复"
-            a > 0 || l == 0 -> "点播源：导入 $a 个"
+            a > 0 || (l == 0 && !hasMusic) -> "点播源：导入 $a 个"
             else -> ""
         }
-        if (!ok && a == 0 && l == 0 && parsed.isEmpty() && liveSubs.isEmpty()) {
+        if (!ok && a == 0 && l == 0 && parsed.isEmpty() && liveSubs.isEmpty() && !hasMusic) {
             m = when {
                 root != null && !root.has("sites") && !root.has("lives") && parsed.isEmpty() ->
                     "没认出源：JSON 里没有 sites / lives，也不是 {\"name\",\"api\"} 列表"
@@ -221,7 +234,13 @@ object ImportStore {
         if (l > 0) m += (if (m.isBlank()) "" else "；") + "直播订阅：导入 $l 个"
         if (p > 0) m += (if (m.isBlank()) "" else "；") + "解析接口：导入 $p 个"
         if (ad > 0) m += (if (m.isBlank()) "" else "；") + "去广告规则：导入 $ad 条"
-        return if (ok) ImportOutcome.Ok(m) else ImportOutcome.Fail(m)
+        if (hasMusic) m += (if (m.isBlank()) "" else "；") +
+            if (musicEntries.isNullOrEmpty()) "音乐音源：0 个" else "音乐音源：${musicEntries.size} 个（后台下载比对，有新的会弹窗确认）"
+        val outcome = if (ok) ImportOutcome.Ok(m) else ImportOutcome.Fail(m)
+        outcome.musicEntries = musicEntries.orEmpty()
+        outcome.musicConfigUrl = musicConfigUrl
+        outcome.hasMusicSegment = hasMusic
+        return outcome
     }
 
     /** 0.4.2：最近一次导入跳过的爬虫源个数（非安卓端；engine_skipped.json）。 */

@@ -141,6 +141,7 @@ fun SettingsScreen(standalone: Boolean) {
                 Text("  在线影视 · 统一版", color = c.text2, fontSize = if (tv) 20.sp else 14.sp)
             }
             InfoLine("版本", "${AppInfo.VERSION_NAME}（${AppInfo.VERSION_CODE}）")
+            InfoLine("本版标记", "12-31：音乐音源订阅 + 详情返回搜索结果")
             // 0.4.11：检查更新（安卓下载后系统安装器覆盖装；iOS / 电脑打开下载页）
             SettingRow(
                 "检查更新",

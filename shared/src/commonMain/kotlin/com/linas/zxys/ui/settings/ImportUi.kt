@@ -107,6 +107,8 @@ suspend fun importAndRefresh(app: AppModel, raw: String, mode: ImportMode? = nul
     // 0.4.5：点播入口导进来的是直播台单 → 照样按直播加，并说一声
     val r = if (mode == ImportMode.VOD && r0 is ImportOutcome.LiveOk && r0.message.startsWith("已加直播订阅"))
         ImportOutcome.LiveOk("这是直播台单，" + r0.message) else r0
+    // music 段异步下载比对弹窗确认，不拖慢导入主流程（结果文案已带音源个数）
+    if (r.hasMusicSegment) app.handleMusicImport(r.musicEntries, r.musicConfigUrl)
     withContext(Dispatchers.Main) {
         try {
             app.vod.refreshSources()
