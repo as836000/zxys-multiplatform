@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -70,13 +69,16 @@ fun BrowseTab() {
                 modifier = Modifier.width(if (tv) 52.dp else 36.dp)
             )
         }
+        // 胶囊行 key 全过 dedup 并加前缀（源 id / 分类 id 重复、或和行首标签 key 撞上都抛重复 key 崩）
+        val srcKeys = remember(vod.sources) { FocusKeys.dedup(vod.sources.map { "src:" + it.id }) }
         if (vod.sources.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(vertical = if (tv) 6.dp else 3.dp).then(if (tv) Modifier.focusFollowRow(srcFollow) else Modifier)
         ) {
             item("srcLabel") { RowLabel("源") }
-            items(vod.sources, key = { it.id }) { s ->
+            items(vod.sources.size, key = { srcKeys[it] }) { i ->
+                val s = vod.sources[i]
                 val runnable = app.repo.isRunnable(s)
                 ZxChip(
                     com.linas.zxys.data.stripSourceDomainPrefix(s.name), s.id == vod.current?.id, { vod.selectSource(s) },
@@ -91,6 +93,8 @@ fun BrowseTab() {
         // 点分类不清年份、点「全部年份」只清年份，如电影+2026 只出 2026 电影）
         val yearTypes = vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) >= 10000 }
         val catTypes = vod.types.filter { (id, _) -> (id.toIntOrNull() ?: 0) < 10000 }
+        val catKeys = remember(catTypes) { FocusKeys.dedup(catTypes.map { "cat:" + it.first }) }
+        val yearKeys = remember(yearTypes) { FocusKeys.dedup(yearTypes.map { "year:" + it.first }) }
         if (catTypes.isNotEmpty()) ZxLazyRow(
             contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(if (tv) 12.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -99,7 +103,7 @@ fun BrowseTab() {
             val f = if (tv) catFollow else null
             item("catLabel") { RowLabel("分类") }
             item("catAll") { ZxChip("全部", vod.type == "", { vod.selectType("") }, focusFollow = f) }
-            items(catTypes, key = { it.first }) { (id, name) -> ZxChip(name, vod.type == id, { vod.selectType(id) }, focusFollow = f) }
+            items(catTypes.size, key = { catKeys[it] }) { i -> val (id, name) = catTypes[i]; ZxChip(name, vod.type == id, { vod.selectType(id) }, focusFollow = f) }
         } else if (vod.typesLoading && vod.sources.isNotEmpty()) Row(
             Modifier.padding(horizontal = pad, vertical = if (tv) 10.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -116,7 +120,8 @@ fun BrowseTab() {
             val f = if (tv) yearFollow else null
             item("yearLabel") { RowLabel("年份") }
             item("yearAll") { ZxChip("全部年份", vod.year == "", { vod.selectYear("") }, focusFollow = f) }
-            items(yearTypes, key = { it.first }) { (id, name) ->
+            items(yearTypes.size, key = { yearKeys[it] }) { i ->
+                val (id, name) = yearTypes[i]
                 val y = com.linas.zxys.ui.VodModel.yearOfTypeId(id)
                 ZxChip(name, vod.year == y && y.isNotEmpty(), { vod.selectYear(y) }, focusFollow = f)
             }

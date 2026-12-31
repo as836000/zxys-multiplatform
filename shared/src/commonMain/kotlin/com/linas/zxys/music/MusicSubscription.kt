@@ -85,7 +85,11 @@ object MusicSubscription {
     private const val STATE_FILE = "music_sub_state.json"
     const val AUTO_CHECK_MS = 6L * 3600_000L
 
-    /** 解析 config 根对象里的 music 数组；没有 music 段回 null（和空数组区分：空数组 = 订阅把音源全删了）。 */
+    /**
+     * 解析 config 根对象里的 music 数组；没有 music 段回 null。
+     * 空数组不等于「订阅把音源全删了」：服务端 music 段暂时为空、条目全被过滤时，
+     * 也会解析出空数组——空数组永不产生 removals，绝不据此删本机已装插件（prepare/apply 两层都挡）。
+     */
     fun parseEntries(root: JsonObject?): List<MusicSubEntry>? {
         val arr = root?.optJSONArray("music") ?: return null
         val out = ArrayList<MusicSubEntry>()
@@ -159,13 +163,13 @@ object MusicSubscription {
         if (urls != st.configUrls) saveState(stores, MusicSubState(urls, st.lastCheckMs, st.declinedFingerprint, st.installed))
     }
 
-    /** 自动跟新要拉的候选：记下的订阅地址优先，再补导入历史里的 http 配置（老版本导的采集订阅没记过）。 */
-    fun configCandidates(stores: Stores): List<String> {
-        val st = loadState(stores)
-        val hist = try { stores.loadImportHistory() } catch (_: Throwable) { emptyList() }
-            .filter { it.startsWith("http://") || it.startsWith("https://") }
-        return (st.configUrls + hist).distinct().take(6)
-    }
+    /**
+     * 自动跟新要拉的候选：只用记下的 configUrls（导入时确认带 music 段才记）。
+     * 不再拿导入历史里的 http 配置兜底——历史里混着没 music 段/旧订阅，
+     * 拉到空 music 数组会把本机插件误判成「订阅里全删了」。
+     */
+    fun configCandidates(stores: Stores): List<String> =
+        loadState(stores).configUrls.distinct().take(6)
 
     fun markChecked(stores: Stores) {
         val st = loadState(stores)
@@ -228,7 +232,9 @@ object MusicSubscription {
         }
         val st = loadState(stores)
         val keys = entries.map { it.key }.toSet()
-        val removals = st.installed.filter { it.key !in keys && it.owned }
+        // 空数组保护（plan 层）：music 段为空永不产生 removals，不删本机已装插件
+        val removals = if (entries.isEmpty()) emptyList()
+            else st.installed.filter { it.key !in keys && it.owned }
         return MusicSubPlan(entries, prepared, removals, configUrl)
     }
 
@@ -312,8 +318,14 @@ object MusicSubscription {
                 if (old != null) kept.add(old)
             }
         }
+        // 空数组保护（apply 层）：哪怕 plan 里带了 removals，entries 为空也一条不删，
+        // 且已装记录原样保留（不然 kept 为空会把 installed 记录一并清掉）
+        if (plan.entries.isEmpty()) {
+            val keptKeys = kept.map { it.key }.toSet()
+            kept.addAll(st.installed.filter { it.key !in keptKeys })
+        }
         var removed = 0
-        for (r in plan.removals) {
+        for (r in if (plan.entries.isEmpty()) emptyList() else plan.removals) {
             try {
                 if (r.kind == "lx") {
                     if (r.id.isNotBlank() && store.lxGet(r.id) != null) { store.lxDelete(r.id); LxEngine.unload(r.id); removed++ }

@@ -21,9 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -88,6 +86,7 @@ import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.Route
 import com.linas.zxys.ui.home.requestFocusSafely
+import com.linas.zxys.ui.kit.FocusKeys
 import com.linas.zxys.ui.kit.GlassLevel
 import com.linas.zxys.ui.kit.IconCircle
 import com.linas.zxys.ui.kit.ZxFocusAmber
@@ -196,6 +195,8 @@ fun MusicScreen(r: Route.Music) {
         if (kind == MusicKind.LX) store.lxAvailablePlatforms().map { it to LxPlatforms.name(it) }
         else store.mfEnabled().filter { it.hasSearch }.map { it.id to it.name }
     }
+    // chips key 过 dedup：同 id 出现两次时裸 key 会撞、列表直接崩
+    val chipKeys = remember(chips) { FocusKeys.dedup(chips.map { it.first }) }
     val hasSource = remember(tick, app.musicTick) {
         if (kind == MusicKind.LX) store.lxEnabled().isNotEmpty() else store.mfEnabled().isNotEmpty()
     }
@@ -372,7 +373,7 @@ fun MusicScreen(r: Route.Music) {
             }
             if (chips.isNotEmpty()) item(key = "chips") {
                 ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(chips, key = { _, p -> p.first }) { _, (k, n) ->
+                    itemsIndexed(chips, key = { i, _ -> chipKeys[i] }) { _, (k, n) ->
                         ZxChip(n, k !in off, { hideKeyboard(); off = if (k in off) off - k else off + k }, check = true)
                     }
                 }
@@ -783,7 +784,8 @@ private fun MusicManageSheet(kind: MusicKind, store: MusicStore, onClose: () -> 
 }
 
 /**
- * 多行粘贴框（管理弹窗导入用）：链接一行、整段脚本多行都能粘，长文本在框内滚动。
+ * 多行粘贴框（管理弹窗导入用）：链接一行、整段脚本多行都能粘，长文本靠 BasicTextField 自带滚动。
+ * 不再外套同向 verticalScroll：同向滚动嵌套会抢手势、测量互相打架。
  * 电视规矩同 LibField：焦点经过不弹输入法，按 OK 才弹；上下键移焦点不陷在框里。
  */
 @Composable
@@ -840,7 +842,6 @@ private fun PasteField(
                     }
                     .fillMaxWidth()
                     .heightIn(min = if (tv) 96.dp else 72.dp, max = if (tv) 240.dp else 180.dp)
-                    .verticalScroll(rememberScrollState())
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                     .onFocusChanged { focused = it.isFocused },
             )

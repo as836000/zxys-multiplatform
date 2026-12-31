@@ -4,8 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -372,13 +372,14 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             Spacer(Modifier.height(if (tv) 22.dp else 14.dp))
             Text("多仓：选一条导入（共 ${entries.size} 条）", color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            // 多仓条目可能几百条：懒加载，只组合看得见的（以前整列全组合，老盒子开弹窗就卡）
-            LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp),
+            // 弹窗里不再嵌套懒列表（外层 SheetFrame 本身可滚）：整列组合 + key 去重，重复条目不撞 key 崩
+            val entryKeys = remember(entries) { FocusKeys.dedup(entries.map { it.name + "|" + it.url }) }
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
             ) {
-                itemsIndexed(entries, key = { _, e -> e.name + "|" + e.url }) { i, e ->
+                entries.forEachIndexed { i, e -> key(entryKeys[i]) {
                     val shape = RoundedCornerShape(12.dp)
                     Column(
                         Modifier.fillMaxWidth()
@@ -389,7 +390,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                         Text(e.name, color = c.text, fontSize = if (tv) 16.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(e.url, color = c.text3, fontSize = if (tv) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                }
+                } }
             }
             ZxInitialFocus(multiFocus, enabled = tv, key = entries)
         }
@@ -402,15 +403,15 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
             color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.height(8.dp))
-        // 已导列表懒加载；key 不带下标（带下标时删一条后面全部换身份、焦点丢掉），重复链接按出现序号区分
+        // 已导列表整列组合；key 不带下标（带下标时删一条后面全部换身份、焦点丢掉），重复链接按出现序号区分
         val historyKeys = remember(history) { FocusKeys.dedup(history) }
         val currentIdx = history.indexOf(current)
-        LazyColumn(
-            Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp),
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp)
+                .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
         ) {
-            itemsIndexed(history, key = { i, _ -> historyKeys[i] }) { i, h ->
+            history.forEachIndexed { i, h -> key(historyKeys[i]) {
                     val shape = RoundedCornerShape(12.dp)
                     val delFocus = remember { FocusRequester() }
                     if (focusDelAt == i) LaunchedEffect(focusDelAt, history.size) {
@@ -441,7 +442,7 @@ fun ImportDialog(mode: ImportMode, onClose: () -> Unit) {
                             app.importTick++
                         }
                     }
-            }
+            } }
         }
       }
     }
@@ -485,12 +486,13 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                 }
             }
             if (sources.isEmpty()) Text(app.vod.noSourceHint() ?: "还没有点播源", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
-            LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = if (tv) 520.dp else 380.dp),
+            val srcKeys = remember(sources) { FocusKeys.dedup(sources.map { it.id }) }
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = if (tv) 520.dp else 380.dp)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
             ) {
-                itemsIndexed(sources, key = { _, src -> src.id }) { i, s ->
+                sources.forEachIndexed { i, s -> key(srcKeys[i]) {
                         val delFocus = remember { FocusRequester() }
                         if (focusDelAt == i) LaunchedEffect(focusDelAt, sources.size) { delFocus.requestFocusWhenReady(); focusDelAt = -1 }
                         val runnable = app.repo.isRunnable(s)
@@ -521,7 +523,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                             app.importTick++
                             afterDelete(i, sources.size)
                         }
-                }
+                } }
             }
           }
         }
@@ -540,12 +542,13 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
             }
             if (subs.isEmpty()) Text("还没有直播订阅", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
             val curIdx = subs.indexOfFirst { it.name == cur }
-            LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = if (tv) 520.dp else 380.dp),
+            val subKeys = remember(subs) { FocusKeys.dedup(subs.map { it.url }) }
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = if (tv) 520.dp else 380.dp)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
             ) {
-                itemsIndexed(subs, key = { _, sub -> sub.url }) { i, s ->
+                subs.forEachIndexed { i, s -> key(subKeys[i]) {
                         val delFocus = remember { FocusRequester() }
                         if (focusDelAt == i) LaunchedEffect(focusDelAt, subs.size) { delFocus.requestFocusWhenReady(); focusDelAt = -1 }
                         val name = s.name.ifBlank { s.url }
@@ -564,7 +567,7 @@ fun HomePickDialog(mode: ImportMode, onClose: () -> Unit) {
                             app.importTick++
                             afterDelete(i, subs.size)
                         }
-                }
+                } }
             }
           }
         }
@@ -651,12 +654,12 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
         if (history.isEmpty()) Text("还没有导入过配置", color = c.text3, fontSize = if (tv) 16.sp else 13.sp)
         val historyKeys = remember(history) { FocusKeys.dedup(history) }
         val currentIdx = history.indexOf(current)
-        LazyColumn(
-            Modifier.fillMaxWidth().heightIn(max = if (tv) 460.dp else 340.dp),
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = if (tv) 460.dp else 340.dp)
+                .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
         ) {
-            itemsIndexed(history, key = { i, _ -> historyKeys[i] }) { i, raw ->
+            history.forEachIndexed { i, raw -> key(historyKeys[i]) {
                 val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
                 // 打勾只标当前生效的那一条（重复链接只标第一条）
                 val sel = i == currentIdx
@@ -666,18 +669,19 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
                         .then(if (sel) Modifier.glassSelected(shape, c.accent.copy(alpha = 0.22f)) else Modifier.liquidGlass(shape, GlassLevel.Regular))
                         .padding(horizontal = if (tv) 22.dp else 14.dp, vertical = if (tv) 14.dp else 11.dp)
                 )
-            }
+            } }
         }
         multi?.let { entries ->
             Spacer(Modifier.height(14.dp))
             Text("多仓：选一条导入（共 ${entries.size} 条）", color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp),
+            val entryKeys = remember(entries) { FocusKeys.dedup(entries.map { it.name + "|" + it.url }) }
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = if (tv) 420.dp else 300.dp)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
             ) {
-                itemsIndexed(entries, key = { _, e -> e.name + "|" + e.url }) { i, e ->
+                entries.forEachIndexed { i, e -> key(entryKeys[i]) {
                     val shape = RoundedCornerShape(if (tv) 16.dp else 12.dp)
                     Column(
                         Modifier.fillMaxWidth().zxFocusable(shape, { doImport(e.url) }, 1.02f, if (i == 0) multiFocus else null, glow = false)
@@ -687,7 +691,7 @@ fun ImportHistoryDialog(mode: ImportMode, onClose: () -> Unit) {
                         Text(e.name, color = c.text, fontSize = if (tv) 17.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(e.url, color = c.text3, fontSize = if (tv) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                }
+                } }
             }
             ZxInitialFocus(multiFocus, enabled = tv, key = entries)
         }

@@ -1,0 +1,112 @@
+package com.linas.zxys.data
+
+import com.linas.zxys.music.MusicSubInstalled
+import com.linas.zxys.music.MusicSubState
+import com.linas.zxys.music.MusicSubscription
+import com.linas.zxys.ui.kit.FocusKeys
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import okio.Path.Companion.toPath
+import okio.fakefilesystem.FakeFileSystem
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** 12-31 导入闪退 + 音乐插件消失紧急修复的回归测试。 */
+class ImportCrashFix1231Test {
+
+    @Test
+    fun focusKeysDedupNeverCollidesWithLiteralSuffix() {
+        // 原生就叫 a#2 的条目排在重复 a 前面时，旧实现会给第二个 a 也发 a#2，列表 key 撞车闪退
+        val keys = FocusKeys.dedup(listOf("a", "a#2", "a"))
+        assertEquals(3, keys.size)
+        assertEquals(3, keys.toSet().size)
+        assertEquals("a", keys[0])
+        val more = FocusKeys.dedup(listOf("a", "a", "a#2", "a", "a#3", "a"))
+        assertEquals(more.size, more.toSet().size)
+        // 无重复时原样返回，key 不随位置变
+        assertEquals(listOf("x", "y"), FocusKeys.dedup(listOf("x", "y")))
+    }
+
+    @Test
+    fun emptyMusicEntriesProduceNoRemovals() = runTest {
+        // 订阅 music 段为空（采集站没填/拉到空表）时，不能把订阅装的插件全算成待移除
+        val stores = Stores(("/m/" + randomId()).toPath(), FakeFileSystem())
+        MusicSubscription.saveState(
+            stores,
+            MusicSubState(
+                installed = listOf(
+                    MusicSubInstalled("洛雪A", "lx", "https://a.example.com/lx.js", true, "h1", "id1", owned = true),
+                    MusicSubInstalled("插件B", "mf", "https://b.example.com/mf.js", true, "h2", "id2", owned = true),
+                )
+            ),
+        )
+        val plan = MusicSubscription.prepare(stores, emptyList(), "https://cfg.example.com/config.json")
+        assertTrue(plan.removals.isEmpty())
+        assertFalse(plan.needsConfirm)
+    }
+
+    @Test
+    fun duplicateSourcesAndLiveSubsDedupedAtLoad() {
+        val fs = FakeFileSystem()
+        val dir = ("/d/" + randomId()).toPath()
+        fs.createDirectories(dir)
+        fs.write(dir / "vod_sources.json") {
+            writeUtf8(
+                """[{"id":"1","name":"首条","api":"https://a.example.com/api.php","kind":"api"},
+                    {"id":"1","name":"重复","api":"https://b.example.com/api.php","kind":"api"},
+                    {"id":"2","name":"另一条","api":"https://c.example.com/api.php","kind":"api"}]"""
+            )
+        }
+        fs.write(dir / "live_subs.json") {
+            writeUtf8(
+                """[{"id":"x","name":"首条","url":"https://a.example.com/live.m3u"},
+                    {"id":"y","name":"重复","url":"https://a.example.com/live.m3u"},
+                    {"id":"z","name":"另一条","url":"https://b.example.com/live.m3u"}]"""
+            )
+        }
+        val stores = Stores(dir, fs)
+        val vod = stores.loadVodSources()
+        assertEquals(listOf("1", "2"), vod.map { it.id })
+        assertEquals("首条", vod[0].name)
+        val live = stores.loadLiveSubs()
+        assertEquals(listOf("https://a.example.com/live.m3u", "https://b.example.com/live.m3u"), live.map { it.url })
+        assertEquals("首条", live[0].name)
+    }
+
+    @Test
+    fun brokenFileRefusesEmptyOverwriteButRecovers() {
+        val fs = FakeFileSystem()
+        val dir = ("/b/" + randomId()).toPath()
+        fs.createDirectories(dir)
+        fs.write(dir / "vod_sources.json") { writeUtf8("[{oops") }
+        val stores = Stores(dir, fs)
+        assertTrue(stores.loadVodSources().isEmpty())
+        // 解析失败后把空表写回 = 清零原文件，必须拒绝且盘上原文不动
+        assertFalse(stores.saveVodSources(emptyList()))
+        assertEquals("[{oops", fs.read(dir / "vod_sources.json") { readUtf8() })
+        // 非空写入是恢复路径：照常写，之后正常删空也不再拦
+        assertTrue(stores.saveVodSources(listOf(VodSource("1", "A", "https://a.example.com/api.php"))))
+        assertEquals(1, stores.loadVodSources().size)
+        assertTrue(stores.saveVodSources(emptyList()))
+        assertTrue(stores.loadVodSources().isEmpty())
+    }
+
+    @Test
+    fun brokenObjectRefusesEmptyOverwriteAndNormalEmptySaveAllowed() {
+        val fs = FakeFileSystem()
+        val dir = ("/o/" + randomId()).toPath()
+        fs.createDirectories(dir)
+        fs.write(dir / "state.json") { writeUtf8("{oops") }
+        val stores = Stores(dir, fs)
+        assertTrue(stores.readObject("state.json").isEmpty())
+        assertFalse(stores.writeObject("state.json", JsonObject(emptyMap())))
+        assertEquals("{oops", fs.read(dir / "state.json") { readUtf8() })
+        // 文件不存在 / 本来就好时，写空表是正常删空，不拦
+        assertTrue(stores.saveLiveSubs(emptyList()))
+        assertTrue(stores.saveLiveSubs(listOf(LiveSubscription("1", "A", "https://a.example.com/live.m3u"))))
+        assertTrue(stores.saveLiveSubs(emptyList()))
+        assertTrue(stores.loadLiveSubs().isEmpty())
+    }
+}

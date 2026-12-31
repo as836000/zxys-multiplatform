@@ -68,6 +68,7 @@ fun LibraryTab() {
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     var servers by remember { mutableStateOf(app.libStore.load()) }
+    val srvKeys = remember(servers) { FocusKeys.dedup(servers.map { "srv:" + it.id }) }
     var plusOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<LibEditReq?>(null) }
     val plusFocus = remember { FocusRequester() }
@@ -113,7 +114,7 @@ fun LibraryTab() {
                 }
             }
         }
-        itemsIndexed(servers, key = { _, s -> "srv:" + s.id }) { i, s ->
+        itemsIndexed(servers, key = { i, _ -> srvKeys[i] }) { i, s ->
             ServerRow(
                 s,
                 focusRequester = if (i == 0) firstFocus else null,
@@ -172,7 +173,8 @@ private fun MusicRow(k: com.linas.zxys.music.MusicKind, focusRequester: FocusReq
     val c = ZxTheme.colors
     val tv = LocalZxLayout.current.tv
     val shape = RoundedCornerShape(if (tv) 18.dp else 14.dp)
-    val count = remember(app.importTick) { com.linas.zxys.music.MusicStore(app.stores).enabledCount(k) }
+    // musicTick 也要进依赖：订阅跟新装/删插件只 bump musicTick，不带它计数会停在旧值
+    val count = remember(app.importTick, app.musicTick) { com.linas.zxys.music.MusicStore(app.stores).enabledCount(k) }
     Row(
         Modifier.fillMaxWidth().zxFocusable(shape, { app.push(Route.Music(k.id)) }, 1.02f, focusRequester, glow = false)
             .liquidGlass(shape, GlassLevel.Regular)

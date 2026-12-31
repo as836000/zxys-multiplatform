@@ -94,11 +94,19 @@ object FocusRingSpec {
  */
 object FocusKeys {
     fun dedup(bases: List<String>): List<String> {
-        val seen = HashMap<String, Int>()
+        val counts = HashMap<String, Int>()
+        val used = HashSet<String>()
         return bases.map { b ->
-            val n = (seen[b] ?: 0) + 1
-            seen[b] = n
-            if (n == 1) b else "$b#$n"
+            var n = (counts[b] ?: 0) + 1
+            var k = if (n == 1) b else "$b#$n"
+            // 内容本身带 #序号 时会和补出来的撞（如 a、a#2、a）：继续加后缀直到没人用过，输出保证全唯一
+            while (k in used) {
+                n++
+                k = "$b#$n"
+            }
+            counts[b] = n
+            used.add(k)
+            k
         }
     }
 }

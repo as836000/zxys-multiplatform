@@ -200,7 +200,9 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         if (!sub.shouldAutoCheck(sub.loadState(stores).lastCheckMs)) return
         musicJob = scope.launch {
             try {
-                for (url in sub.configCandidates(stores)) {
+                // 只拉记下的 configUrls（导入时确认带 music 段才记）；不拿导入历史的 http 配置兜底，
+                // 历史里没 music 段/旧订阅拉出空数组会误判成全删、误删本机插件
+                for (url in sub.loadState(stores).configUrls) {
                     val body = VodClient.fetchImportTextResult(url).getOrNull() ?: continue
                     val entries = sub.parseEntriesFromText(body) ?: continue
                     val st = sub.loadState(stores)
@@ -250,7 +252,12 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             if (plan.removals.isNotEmpty()) append("\n订阅里已删 ${plan.removals.size} 个，确认后跟着移除。")
             plan.failures.forEach { append("\n${it.entry.name}：失败（${it.error}）") }
         }
-        val ok = askMusicConfirm("安装音乐音源", body, "安装", "先不装")
+        // 只有移除、没有要装的：确认钮写「移除」，别写「安装」误导
+        val removeOnly = plan.installCount == 0 && plan.removals.isNotEmpty()
+        val ok = askMusicConfirm(
+            if (removeOnly) "移除音乐音源" else "安装音乐音源", body,
+            if (removeOnly) "移除" else "安装", if (removeOnly) "先不移除" else "先不装",
+        )
         if (!ok) {
             sub.markDeclined(stores, plan, checked)
             return

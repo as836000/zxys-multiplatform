@@ -28,6 +28,10 @@ class Stores(
     companion object {
         private val LOCK = reentrantLock()
         private val textCache = HashMap<String, String>()
+        // 12-31 导入闪退修复：本进程里解析失败过的文件（cacheKey）。读坏了只回空表，
+        // 后续若把空表写回就把盘上原文件清零（插件/源凭空消失）；writeRaw 拦这种空写，
+        // 非空写入或再次解析成功后解除。正常删空（文件本来好好的）不受影响。
+        private val brokenFiles = HashSet<String>()
         private val PLAY_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
     }
 
@@ -76,11 +80,14 @@ class Stores(
     /** 盘上原文（迁移/调试用）。 */
     fun readRaw(name: String): String? = LOCK.withLock { try { readStoredText(name) } catch (_: Exception) { null } }
 
-    /** 写原文（迁移用：旧版文件原样写入），成功返回 true。 */
+    /** 写原文（迁移用：旧版文件原样写入），成功返回 true。解析失败过的文件拒绝空表覆盖（见 brokenFiles）。 */
     fun writeRaw(name: String, text: String): Boolean = LOCK.withLock {
+        val t = text.trim()
+        if ((t == "[]" || t == "{}") && cacheKey(name) in brokenFiles) return@withLock false
         try {
             writeTextAtomic(name, text)
             textCache[cacheKey(name)] = text
+            brokenFiles.remove(cacheKey(name))
             true
         } catch (_: Exception) {
             false
@@ -92,12 +99,14 @@ class Stores(
     /** 删一个文件（0.4.37 音乐脚本用）。 */
     fun deleteRaw(name: String): Unit = LOCK.withLock {
         textCache.remove(cacheKey(name))
+        brokenFiles.remove(cacheKey(name))
         try { fs.delete(dir / name) } catch (_: Exception) { }
     }
 
     fun readArray(name: String): JsonArray = LOCK.withLock {
-        val text = try { readStoredText(name) } catch (_: Exception) { null } ?: return@withLock JsonArray(emptyList())
-        (parseJsonOrNull(text) as? JsonArray) ?: run {
+        val text = try { readStoredText(name) } catch (_: Exception) { if (fs.exists(dir / name)) brokenFiles.add(cacheKey(name)); null } ?: return@withLock JsonArray(emptyList())
+        (parseJsonOrNull(text) as? JsonArray)?.also { brokenFiles.remove(cacheKey(name)) } ?: run {
+            brokenFiles.add(cacheKey(name))
             keepBrokenCopy(name)
             JsonArray(emptyList())
         }
@@ -106,8 +115,9 @@ class Stores(
     fun writeArray(name: String, arr: JsonArray): Boolean = writeRaw(name, arr.toString())
 
     fun readObject(name: String): JsonObject = LOCK.withLock {
-        val text = try { readStoredText(name) } catch (_: Exception) { null } ?: return@withLock JsonObject(emptyMap())
-        (parseJsonOrNull(text) as? JsonObject) ?: run {
+        val text = try { readStoredText(name) } catch (_: Exception) { if (fs.exists(dir / name)) brokenFiles.add(cacheKey(name)); null } ?: return@withLock JsonObject(emptyMap())
+        (parseJsonOrNull(text) as? JsonObject)?.also { brokenFiles.remove(cacheKey(name)) } ?: run {
+            brokenFiles.add(cacheKey(name))
             keepBrokenCopy(name)
             JsonObject(emptyMap())
         }
@@ -123,7 +133,7 @@ class Stores(
     fun loadVodSources(): List<VodSource> =
         readArray("vod_sources.json").mapJson { VodSource.fromJson(it) }.map {
             if (it.kind == "website" && it.api.lowercase().contains("xml.php")) it.copy(kind = "api") else it
-        }
+        }.distinctBy { it.id } // 12-31 兜底：盘上若混进同 id 重复条目，列表 key 撞车会闪退，出口按 id 去重留首条
 
     fun saveVodSources(list: List<VodSource>) = writeArray("vod_sources.json", JsonArray(list.map { it.toJson() }))
 
@@ -187,7 +197,9 @@ class Stores(
     fun saveLiveCustom(list: List<LiveChannel>) =
         writeArray("live_custom.json", JsonArray(list.map { buildJsonObject { put("name", it.name); put("url", it.url) } }))
 
-    fun loadLiveSubs(): List<LiveSubscription> = readArray("live_subs.json").mapJson { LiveSubscription.fromJson(it) }
+    // 12-31 兜底：同 url 重复订阅在出口去重留首条，免列表 key 撞车
+    fun loadLiveSubs(): List<LiveSubscription> =
+        readArray("live_subs.json").mapJson { LiveSubscription.fromJson(it) }.distinctBy { it.url }
 
     fun saveLiveSubs(list: List<LiveSubscription>) = writeArray("live_subs.json", JsonArray(list.map { it.toJson() }))
 

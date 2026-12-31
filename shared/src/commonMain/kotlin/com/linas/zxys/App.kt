@@ -205,8 +205,9 @@ fun AppRoot(app: AppModel) {
                         app.castSheet?.let { r -> com.linas.zxys.ui.cast.CastSheet(r) { app.castSheet = null } }
                         app.castPair?.let { p -> com.linas.zxys.ui.cast.PairDialog(p) }
                         app.syncConfirm?.let { p -> com.linas.zxys.ui.settings.SyncConfirmDialog(p) }
-                        app.musicConfirm?.let { p -> com.linas.zxys.ui.settings.MusicConfirmDialog(p) }
                         app.importSheet?.let { r -> key(r) { com.linas.zxys.ui.settings.ImportSheetHost(r) { app.importSheet = null } } }
+                        // 音乐确认弹窗画在导入弹窗之上：导入触发的音乐确认不能被导入弹窗盖住
+                        app.musicConfirm?.let { p -> com.linas.zxys.ui.settings.MusicConfirmDialog(p) }
                         app.crashText?.let { t -> com.linas.zxys.ui.settings.CrashDialog(t) { app.crashText = null } }
                         // 0.4.11：有新版本——播放中不弹，退出播放页再弹
                         // 更新弹窗不与其它弹窗叠：等其它弹窗关了再弹（叠着时焦点请求会落空）

@@ -368,6 +368,10 @@ private fun TvInputArea(
 ) {
     val c = ZxTheme.colors
     val firstKey = remember { FocusRequester() }
+    // 历史 / 建议 key 过 dedup（同词重复出现不撞 key 崩）
+    val hist12 = remember(history) { history.take(12) }
+    val histKeys = remember(hist12) { FocusKeys.dedup(hist12.map { "h:$it" }) }
+    val sugKeys = remember(suggestions) { FocusKeys.dedup(suggestions.map { "s:$it" }) }
     LaunchedEffect(Unit) { delay(120); runCatching { firstKey.requestFocus() } }
     Row(modifier.fillMaxWidth().padding(horizontal = 96.dp), horizontalArrangement = Arrangement.spacedBy(48.dp)) {
         // 历史
@@ -376,7 +380,7 @@ private fun TvInputArea(
             Spacer(Modifier.height(14.dp))
             if (history.isEmpty()) Text("还没有搜过", color = c.text3, fontSize = 16.sp)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(10.dp)) {
-                itemsIndexed(history.take(12), key = { _, h -> "h:$h" }) { _, h ->
+                itemsIndexed(hist12, key = { i, _ -> histKeys[i] }) { _, h ->
                     val shape = RoundedCornerShape(12.dp)
                     Text(
                         h, color = c.text, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -409,7 +413,7 @@ private fun TvInputArea(
             Text(if (query.isBlank()) "热门搜索" else "建议", color = c.text2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                itemsIndexed(suggestions, key = { _, s -> "s:$s" }) { _, s ->
+                itemsIndexed(suggestions, key = { i, _ -> sugKeys[i] }) { _, s ->
                     val shape = RoundedCornerShape(12.dp)
                     Text(
                         s, color = c.text, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -451,6 +455,8 @@ private fun Results(
         val ns = results.flatMap { it.items }.map { it.sourceName }.distinct()
         if (exact.isNotEmpty()) listOf(ALL) + ns else ns
     }
+    // 源名 key 过 dedup（同名源 / 和「全部结果」哨兵撞名都不崩）
+    val nameKeys = remember(names) { FocusKeys.dedup(names.map { "src:$it" }) }
     var picked by session::picked
     val sel = picked?.takeIf { it in names } ?: names.firstOrNull()
     val shown = remember(results, sel, exact) {
@@ -529,7 +535,7 @@ private fun Results(
             Row(Modifier.weight(1f).padding(start = 96.dp, end = 96.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
                 LazyColumn(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp, start = 8.dp, end = 8.dp)) {
                     // 0.4.32：key 不带下标（源名本来就不重复），结果流式进来时焦点不丢
-                    itemsIndexed(names, key = { _, n -> n }) { _, n ->
+                    itemsIndexed(names, key = { i, _ -> nameKeys[i] }) { _, n ->
                         val s = n == sel
                         val shape = RoundedCornerShape(14.dp)
                         Row(
@@ -546,7 +552,7 @@ private fun Results(
             }
         } else {
             ZxLazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                itemsIndexed(names, key = { _, n -> n }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
+                itemsIndexed(names, key = { i, _ -> nameKeys[i] }) { _, n -> ZxChip(label(n), n == sel, { picked = n }, tail = "${count(n)}") }
             }
             ResultGrid(shown, sel == ALL, GridCells.Adaptive(104.dp), session.gridState, Modifier.weight(1f).padding(horizontal = 16.dp), open)
         }

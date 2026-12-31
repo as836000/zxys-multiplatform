@@ -5,7 +5,6 @@ import com.linas.zxys.data.forThisPlatform
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -499,11 +498,15 @@ fun DetailScreen(route: Route.Detail) {
                         SectionTitle("换源", "同一部片在其他源，换过去接着看这一集")
                         Spacer(Modifier.height(if (tv) 16.dp else 10.dp))
                         val all = remember { app.stores.loadVodSources() }
+                        // 0.4.4：非安卓端跑不了的源不列（不再显示「仅安卓可用」灰条）；key 过 dedup，同源同片重复不撞 key 崩
+                        val shownAlts = remember(alts, all) {
+                            if (com.linas.zxys.data.PlatformProfile.showsEngineSources) alts
+                            else alts.filter { a -> SearchFilter.findSourceFor(a, all)?.let { app.repo.isRunnable(it) } ?: true }
+                        }
+                        val altKeys = remember(shownAlts) { FocusKeys.dedup(shownAlts.map { it.sourceId + ":" + it.id + ":" + it.sourceName }) }
                         ZxLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                            // 0.4.4：非安卓端跑不了的源不列（不再显示「仅安卓可用」灰条）
-                            val shownAlts = if (com.linas.zxys.data.PlatformProfile.showsEngineSources) alts
-                                else alts.filter { a -> SearchFilter.findSourceFor(a, all)?.let { app.repo.isRunnable(it) } ?: true }
-                            items(shownAlts, key = { it.sourceId + ":" + it.id + ":" + it.sourceName }) { alt ->
+                            items(shownAlts.size, key = { altKeys[it] }) { i ->
+                                val alt = shownAlts[i]
                                 val s: VodSource? = SearchFilter.findSourceFor(alt, all)
                                 val cur = s?.id == src.id && alt.id == item.id
                                 val ok = s != null && app.repo.isRunnable(s)
