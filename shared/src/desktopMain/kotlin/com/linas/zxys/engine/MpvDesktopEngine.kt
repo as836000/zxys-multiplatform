@@ -1016,7 +1016,9 @@ class MpvDesktopEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
             }
             return
         }
-        withMpv { l, c -> commandLocked(l, c, "seek", fmtSec(target), "absolute") }
+        // 2027-01-01：拖进度按关键帧跳（mpv 手册：精确跳要从前一关键帧解到落点，慢）；落点可能早几秒，用户同意。
+        // 起播前的续播 seek（上面）仍精确。
+        withMpv { l, c -> commandLocked(l, c, "seek", fmtSec(target), "absolute+keyframes") }
         lastActivityMs = System.currentTimeMillis()
     }
 
