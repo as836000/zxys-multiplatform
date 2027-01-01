@@ -141,14 +141,29 @@ internal object MpvRuntime {
         if (tried) return lib
         tried = true
         val errors = ArrayList<String>()
+        var foundButFailed: String? = null
         for (f in candidateFiles()) {
             if (!f.isFile) continue
+            // 2027-01-01：libmpv-2.dll 直接导入 vulkan-1.dll；先按完整路径载入同目录随包带的加载器，
+            // 之后 libmpv 解析依赖时按模块名命中已载入的这份（机器上没装 Vulkan 也能起）。
+            try {
+                val vk = File(f.parentFile, "vulkan-1.dll")
+                if (vk.isFile) com.sun.jna.NativeLibrary.getInstance(vk.absolutePath)
+            } catch (t: Throwable) {
+                errors += "vulkan-1.dll：${t.message?.take(80)}"
+            }
             try {
                 val loaded = Native.load(f.absolutePath, MpvLib::class.java)
                 return checkVersion(loaded, f.absolutePath, errors)
             } catch (t: Throwable) {
                 errors += "${f.name}：${t.message?.take(120)}"
+                if (foundButFailed == null) foundButFailed = "${f.absolutePath}：${t.message?.take(120)}"
             }
+        }
+        foundButFailed?.let {
+            // 文件在，只是加载失败（多半缺依赖 dll）——别再说「没找到」
+            loadError = "MPV 播放组件加载失败（$it）"
+            return null
         }
         // 系统 PATH（JNA 自己补 .dll 后缀）
         for (name in listOf("mpv-2", "libmpv-2", "mpv")) {

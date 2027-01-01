@@ -45,6 +45,14 @@ jobs:
           if (-not $dll) { throw 'mpv-dev 包里没有 libmpv-2.dll' }
           New-Item -ItemType Directory -Force -Path desktopApp/resources/windows/mpv | Out-Null
           Copy-Item $dll.FullName desktopApp/resources/windows/mpv/libmpv-2.dll
+          # 2027-01-01：libmpv-2.dll 直接导入 vulkan-1.dll（Vulkan 加载器），没装新显卡驱动的机器（如 Boot Camp 老 Mac）没有它 → LoadLibrary 失败。
+          # 随包带 Khronos/LunarG 官方运行时加载器（只是加载器，没有 Vulkan 驱动时 mpv 照常走 d3d11）。
+          curl.exe -fL --retry 3 --retry-all-errors -o vkrt.zip "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip?u="
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan 运行时下载失败' }
+          7z x -y -ovkrt vkrt.zip > $null
+          $vk = Get-ChildItem -Path vkrt -Filter 'vulkan-1.dll' -Recurse | Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Select-Object -First 1
+          if (-not $vk) { throw 'Vulkan 运行时包里没有 x64/vulkan-1.dll' }
+          Copy-Item $vk.FullName desktopApp/resources/windows/mpv/vulkan-1.dll
           Get-ChildItem desktopApp/resources/windows/mpv | Format-Table Name, Length
 
       - name: 0.4.9 编译系统原生播放组件 zxnative.dll（MSVC，Media Foundation IMFMediaEngine；失败只是少了原生内核，自动全用 VLC）
@@ -86,7 +94,7 @@ jobs:
         run: |
           $app = "desktopApp/build/compose/binaries/main-release/app/ZXYS"
           Get-ChildItem $app | Format-Table Name, Length
-          foreach ($f in @("ZXYS.exe", "runtime/lib/modules", "runtime/bin/server/jvm.dll", "app/ZXYS.cfg", "app/resources/mpv/libmpv-2.dll", "app/resources/python/python.exe", "app/resources/py/runner.py", "app/resources/py/spider_host.py")) {
+          foreach ($f in @("ZXYS.exe", "runtime/lib/modules", "runtime/bin/server/jvm.dll", "app/ZXYS.cfg", "app/resources/mpv/libmpv-2.dll", "app/resources/mpv/vulkan-1.dll", "app/resources/python/python.exe", "app/resources/py/runner.py", "app/resources/py/spider_host.py")) {
             if (-not (Test-Path "$app/$f")) { Write-Error "缺 $f"; exit 1 } else { Write-Host "ok $f" }
           }
           Write-Host ("zxnative.dll（系统原生内核）: " + $(if (Test-Path "$app/app/resources/zxnative/zxnative.dll") { "ok" } else { "MISSING（只有 MPV 内核）" }))
