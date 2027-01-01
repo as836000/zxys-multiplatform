@@ -26,8 +26,8 @@ object ZxysDesktop {
                 else setOf("flv", "f4v", "rm", "rmvb", "webm", "vob")
             )
             // 0.4.28：Windows 默认备用 VLC 先播（Lin 实测很多片总要等系统原生超时自动切备用才播得动）；系统原生退兜底。
-            // 只影响没在设置里选过内核的用户（AppModel 空偏好才读这里）；Mac 不动，仍默认 AVPlayer。
-            if (!mac) NativePlayers.defaultKernel = PlayerKernel.Backup
+            // 2027-01-01：Mac 也默认备用先播（旧 Mac 版视频全走 MPV，没有 AVPlayer 先播再换的逻辑；以前每次都先弹「已换内核」）。
+            NativePlayers.defaultKernel = PlayerKernel.Backup
         }
         NativePlayers.backupName = "VLC"
         // 0.4.11：下集预载 / 段落磁盘缓存（本机代理里）

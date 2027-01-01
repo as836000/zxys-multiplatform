@@ -521,7 +521,7 @@ class PlayerController(
                 // 换内核重播同一地址：起播计时重置，别让上一个内核耗掉的时间把新内核也切了
                 if (isVod && firstFrameMs == 0L) armStartWatch(generation)
                 kernel = dual?.kernel?.value ?: kernel
-                if (ev.auto) showHint("系统播放器播不了，已换${ev.kernel}内核", 3000)
+                if (ev.auto) showHint(kernelSwitchHint(ev.kernel, ev.reason), 3500)
             }
             is PlayerEvent.Guard -> when (ev.action) {
                 // 点播起播判死（35s 无 Playing 且 20s 无动静 / 硬顶 75s）→ 兜底链
@@ -1372,4 +1372,13 @@ class PlayerController(
 
     @Suppress("unused")
     private fun describe(e: Throwable?) = VodClient.describeFailure(e)
+}
+
+/**
+ * 2027-01-01：自动换内核提示带上真原因（以前固定一句「系统播放器播不了」，备用翻回系统原生时也这么说，看不出为什么）。
+ * [reason] 来自 SwitchingPlayerEngine：「系统播放器播不了（…）」/「备用播放器播不了（…）」/「系统播放器不支持这种地址」。
+ */
+internal fun kernelSwitchHint(kernel: String, reason: String): String {
+    val r = reason.trim().take(60)
+    return if (r.isBlank()) "已换${kernel}内核" else "${r}，已换${kernel}内核"
 }

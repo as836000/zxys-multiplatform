@@ -307,6 +307,11 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         else if (com.linas.zxys.platform.NativePlayers.translatedKernel && prefs.optInt("kernelV", 0) < 3)
             // 转译机旧存档多半是默认写下的「备用」，迁移到系统 Exo 防 houdini 闪退；之后手动改的照存档
             com.linas.zxys.platform.PlayerKernel.Native
+        else if (prefs.optInt("kernelV", 0) < 4)
+            // 2027-01-01：各端照旧版改回备用内核先播（iOS/Mac 旧版全走 MPV，安卓 fix16 / Windows 旧版全走 libVLC）；
+            // 旧存档里的「系统原生」多半是 savePrefs 顺手写下的默认，kernelV<4 时按平台默认走一次；
+            // 之后用户在设置里改的（savePrefs 写 kernelV=4）照存档。盒子 / 转译机在上面两条先处理，不受影响。
+            com.linas.zxys.platform.NativePlayers.defaultKernel
         else if (k.isBlank()) com.linas.zxys.platform.NativePlayers.defaultKernel
         else com.linas.zxys.platform.PlayerKernel.of(k)
     })
@@ -348,7 +353,7 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
             put("focusOutline", focusOutline)
             put("backdrop", backdropLevel)
             put("kernel", playerKernel.id)
-            put("kernelV", 3)
+            put("kernelV", 4)
             put("videoEnhance", videoEnhance)
             put("audioNormalize", audioNormalize)
             put("adFilter", adFilterOn)
@@ -781,7 +786,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
     }
 
     /** 0.2.1：崩溃日志弹窗内容（null = 不显示）。启动时有没看过的崩溃就弹。 */
-    var crashText by mutableStateOf(try { com.linas.zxys.data.CrashLog.takeUnseen() } catch (_: Throwable) { null })
+    // 2027-01-01 用户：不要「上次闪退日志 / 发给开发者」弹窗（前台被划掉 / 被系统清掉也会误报）；日志照写文件，只是不弹
+    var crashText by mutableStateOf<String?>(null)
 
     /** 按断点里的源 api 认源（同 api 多个源时取第一个启用的）。 */
     fun sourceByApi(api: String): VodSource? {

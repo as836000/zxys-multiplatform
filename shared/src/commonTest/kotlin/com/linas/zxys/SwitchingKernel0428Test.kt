@@ -172,4 +172,28 @@ class SwitchingKernel0428Test {
             assertEquals(2, backup.plays.size)
         } finally { sw.release() }
     }
+
+    /** 2027-01-01：备用（旧版唯一内核）先播时不做「几秒没画面就换」；系统原生先播（盒子/转译机）超时仍翻备用。 */
+    @Test fun backupFirstNoTimeoutFlipNativeFirstStillDoes() {
+        val oldLive = com.linas.zxys.platform.NativePlayers.liveTimeoutMs
+        com.linas.zxys.platform.NativePlayers.liveTimeoutMs = 300L
+        try {
+            val backup = FakeEngine("backup"); val native = FakeEngine("native")
+            val sw = SwitchingPlayerEngine(true, { native }, { backup }, PlayerKernel.Backup)
+            try {
+                sw.play(PlayRequest("https://example.com/live.m3u8"))
+                settle(); backup.playCalledWallMs = 123L // 守护协程先记下起点，再模拟内核真起播
+                runBlocking { delay(1500) }
+                assertEquals(PlayerKernel.Backup, sw.kernel.value)
+                assertEquals(0, native.plays.size)
+            } finally { sw.release() }
+            val backup2 = FakeEngine("backup"); val native2 = FakeEngine("native")
+            val sw2 = SwitchingPlayerEngine(true, { native2 }, { backup2 }, PlayerKernel.Native)
+            try {
+                sw2.play(PlayRequest("https://example.com/live.m3u8"))
+                settle(); native2.playCalledWallMs = 123L
+                await { sw2.kernel.value == PlayerKernel.Backup && backup2.plays.size == 1 }
+            } finally { sw2.release() }
+        } finally { com.linas.zxys.platform.NativePlayers.liveTimeoutMs = oldLive }
+    }
 }

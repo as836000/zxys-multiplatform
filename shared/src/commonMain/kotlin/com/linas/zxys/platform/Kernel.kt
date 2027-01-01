@@ -195,6 +195,10 @@ class SwitchingPlayerEngine(
         watchJob?.cancel()
         // 0.4.28：守的是“默认先播的那个内核”；已经自动翻过去的本轮不再守护（防乒乓），手动切回后 autoFlipped 重置、守护恢复。
         if (autoFlipped) return
+        // 2027-01-01：备用内核（安卓/Windows libVLC、iOS MPV、Mac VLC）就是各端旧版唯一的播放器，旧版没有「几秒没画面就换内核」——
+        // 它先播时不做超时翻转（慢源由播放页自己的起播守护 / 换线链处理），只在真报错时才翻系统原生。
+        // 以前直播 2.5 秒没画面就翻，几乎每次都先弹「已换内核」。系统原生先播的路径（盒子 / 转译机）守护照旧。
+        if (_kernel.value == PlayerKernel.Backup) return
         val e = inner
         val timeout = if (live || !r.vod) NativePlayers.liveTimeoutMs else NativePlayers.vodTimeoutMs
         watchJob = scope.launch {

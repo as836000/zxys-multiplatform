@@ -96,6 +96,9 @@ fun MainViewController(factory: NativeVideoPlayerFactory?, nowPlaying: IosNowPla
     com.linas.zxys.platform.NativePlayers.canPlay = com.linas.zxys.platform.NativePlayers.httpOrFileWithout(setOf("flv", "f4v", "mkv", "avi", "wmv", "rm", "rmvb", "webm", "ts", "mpg", "mpeg", "vob"))
     com.linas.zxys.platform.NativePlayers.nativeName = "AVPlayer"
     com.linas.zxys.platform.NativePlayers.backupName = "MPV"
+    // 2027-01-01：照旧 iOS 版（点播 MPVFileView、直播 MPVLiveView，视频全走 MPV）——默认 MPV 先播，
+    // AVPlayer 留作 MPV 失败时的自动兜底 / 播放页手动切。以前默认 AVPlayer、直播 2.5 秒没画面就翻 MPV，每次都先弹「已换备用内核」。
+    com.linas.zxys.platform.NativePlayers.defaultKernel = com.linas.zxys.platform.PlayerKernel.Backup
     // 0.4.11：屏幕 HDR / 广色域能力；下集预载 = 去广告预处理 + AVURLAsset 预热（AVPlayer 的 HLS 接不了磁盘缓存）
     com.linas.zxys.engine.AvPlayerEngine.refreshDisplayCaps()
     com.linas.zxys.data.MediaPrefetch.impl = { r ->
