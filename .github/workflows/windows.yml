@@ -37,7 +37,9 @@ jobs:
           $item = $feed.rss.channel.item | Where-Object { $_.link -match 'mpv-dev-x86_64-2[^/]*\.7z/download$' } | Select-Object -First 1
           if (-not $item) { throw 'SourceForge feed 里没有 mpv-dev-x86_64' }
           Write-Host "libmpv: $($item.link)"
-          Invoke-WebRequest -UseBasicParsing $item.link -OutFile mpv-dev.7z
+          $file = ($item.link -split '/')[-2]
+          curl.exe -fL --retry 3 --retry-all-errors -o mpv-dev.7z "https://master.dl.sourceforge.net/project/mpv-player-windows/libmpv/$file`?viasf=1"
+          if ($LASTEXITCODE -ne 0) { throw "libmpv 下载失败 $file" }
           7z x -y -ompvx mpv-dev.7z > $null
           $dll = Get-ChildItem -Path mpvx -Filter 'libmpv-2.dll' -Recurse | Select-Object -First 1
           if (-not $dll) { throw 'mpv-dev 包里没有 libmpv-2.dll' }
