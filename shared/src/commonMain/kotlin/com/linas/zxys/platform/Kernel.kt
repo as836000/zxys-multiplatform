@@ -193,8 +193,25 @@ class SwitchingPlayerEngine(
 
     private fun armWatch(r: PlayRequest) {
         watchJob?.cancel()
-        // 0.4.28：守的是“默认先播的那个内核”；已经自动翻过去的本轮不再守护（防乒乓），手动切回后 autoFlipped 重置、守护恢复。
-        if (autoFlipped) return
+        // 01-01：自动翻转后不再翻回（防乒乓），但要终端看门狗：翻过去的内核也不出画面就发 Error，
+        // 播放页换线/明确报错，别无限转圈（桌面原生卡 302 时永不发事件就是这么挂的）。
+        if (autoFlipped) {
+            val e2 = inner
+            val t2 = if (live || !r.vod) 8_000L else 15_000L
+            watchJob = scope.launch {
+                val armed2 = nowMs(); var t02 = armed2; val p02 = e2.playCalledWallMs
+                while (nowMs() - t02 < t2) {
+                    delay(250)
+                    if (e2 !== inner || startedOf(e2) || e2.userPaused) return@launch
+                    if (e2.playCalledWallMs == p02 && nowMs() - armed2 < 15_000) t02 = nowMs()
+                }
+                if (e2 === inner && !startedOf(e2)) {
+                    runCatching { e2.stop() }
+                    _events.tryEmit(PlayerEvent.Error("换内核后 ${t2 / 1000} 秒没出画面"))
+                }
+            }
+            return
+        }
         // 2027-01-01：备用内核（安卓/Windows libVLC、iOS MPV、Mac VLC）就是各端旧版唯一的播放器，旧版没有「几秒没画面就换内核」——
         // 它先播时不做超时翻转（慢源由播放页自己的起播守护 / 换线链处理），只在真报错时才翻系统原生。
         // 以前直播 2.5 秒没画面就翻，几乎每次都先弹「已换内核」。系统原生先播的路径（盒子 / 转译机）守护照旧。

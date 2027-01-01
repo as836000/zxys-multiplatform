@@ -130,7 +130,7 @@ fun LibBrowseScreen(r: Route.LibBrowse) {
             .padding(top = if (tv) 48.dp else 0.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(start = pad, end = pad, top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!tv) { IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }); Spacer(Modifier.width(12.dp)) }
+            if (!LocalZxLayout.current.isTvDevice) { IconCircle(Icons.Outlined.ArrowBackIosNew, { app.pop() }, size = if (tv) 60.dp else 44.dp); Spacer(Modifier.width(12.dp)) }
             server?.let { KindBadge(it.kind, if (tv) 40.dp else 30.dp); Spacer(Modifier.width(12.dp)) }
             Column(Modifier.weight(1f)) {
                 Text(r.title, color = c.text, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)

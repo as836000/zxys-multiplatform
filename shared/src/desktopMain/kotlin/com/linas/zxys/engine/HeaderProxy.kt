@@ -85,18 +85,37 @@ object HeaderProxy {
                 ?: if (SegmentPrefetcher.awaitInflight(cacheKey, 15_000)) SegmentDiskCache.file(cacheKey) else null
             if (f != null) return arrayOf(200, guessType(url), java.io.FileInputStream(f), mapOf("Content-Length" to f.length().toString()))
         }
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 10_000
-            readTimeout = 30_000
-            hdr.forEach { (k, v) -> setRequestProperty(k, v) }
-            if (hdr.keys.none { it.equals("User-Agent", true) }) setRequestProperty("User-Agent", VlcjRuntime.BROWSER_UA)
-            params["range"]?.let { setRequestProperty("Range", it) }
+        // 01-01：手动跟重定向（HttpURLConnection 不跟 http->https 跨协议，Location 又被丢弃，
+        // 原生内核拿到无 Location 的 3xx 空体无限转圈）。最多 5 跳，跨 host 丢 Cookie/Authorization。
+        var conn: HttpURLConnection? = null
+        var curUrl = encodeUrlPath(url)
+        var curHdr = hdr
+        var hops = 0
+        while (true) {
+            val c = (URL(curUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 8_000
+                readTimeout = 20_000
+                curHdr.forEach { (k, v) -> setRequestProperty(k, v) }
+                if (curHdr.keys.none { it.equals("User-Agent", true) }) setRequestProperty("User-Agent", VlcjRuntime.BROWSER_UA)
+                params["range"]?.let { setRequestProperty("Range", it) }
+            }
+            val rc = c.responseCode
+            val loc = c.getHeaderField("Location")
+            if (rc in 301..308 && rc != 304 && !loc.isNullOrBlank() && hops < 5) {
+                val next = try { URL(URL(curUrl), loc).toString() } catch (_: Exception) { loc }
+                val crossHost = try { URL(next).host != URL(curUrl).host } catch (_: Exception) { true }
+                if (crossHost) curHdr = curHdr.filterKeys { !it.equals("Cookie", true) && !it.equals("Authorization", true) }
+                runCatching { c.disconnect() }
+                curUrl = encodeUrlPath(next); hops++; continue
+            }
+            conn = c; break
         }
-        val code = conn.responseCode
-        val type = conn.contentType ?: ""
-        val finalUrl = conn.url.toString()
-        val stream: InputStream? = try { if (code >= 400) conn.errorStream else conn.inputStream } catch (_: Exception) { null }
+        val conn2 = conn!!
+        val code = conn2.responseCode
+        val type = conn2.contentType ?: ""
+        val finalUrl = conn2.url.toString()
+        val stream: InputStream? = try { if (code >= 400) conn2.errorStream else conn2.inputStream } catch (_: Exception) { null }
         val looksList = type.contains("mpegurl", true) || UrlUtil.pathOf(finalUrl).lowercase().endsWith(".m3u8") ||
             UrlUtil.pathOf(url).lowercase().endsWith(".m3u8")
         if (code in 200..299 && looksList && stream != null) {
@@ -115,13 +134,13 @@ object HeaderProxy {
             return arrayOf(code, type.ifBlank { "application/octet-stream" }, text, null)
         }
         val extra = LinkedHashMap<String, String>()
-        listOf("Content-Length", "Content-Range", "Accept-Ranges").forEach { h -> conn.getHeaderField(h)?.let { extra[h] = it } }
+        listOf("Content-Length", "Content-Range", "Accept-Ranges").forEach { h -> conn2.getHeaderField(h)?.let { extra[h] = it } }
         val range = params["range"]?.trim()
         val whole = range == null || range == "bytes=0-"
         // 整段 200 → 边转发边写缓存；播放器正在走网络时预取线程让路（clientDownloads）
         val body: InputStream? = if (cacheKey != null && code == 200 && whole && stream != null && !looksList) {
             SegmentPrefetcher.clientDownloads.incrementAndGet()
-            SegmentDiskCache.Tee(stream, cacheKey, conn.contentLengthLong) { SegmentPrefetcher.clientDownloads.decrementAndGet() }
+            SegmentDiskCache.Tee(stream, cacheKey, conn2.contentLengthLong) { SegmentPrefetcher.clientDownloads.decrementAndGet() }
         } else stream
         return arrayOf(code, type.ifBlank { "application/octet-stream" }, body, extra)
     }
@@ -143,6 +162,19 @@ object HeaderProxy {
             }
         }
         return sb.toString()
+    }
+
+    /** URL 路径里未编码的中文/空格补百分号编码（保留已有 %XX 与 query 原样）。 */
+    fun encodeUrlPath(url: String): String {
+        val q = url.indexOf('?'); val head = if (q >= 0) url.substring(0, q) else url
+        val tail = if (q >= 0) url.substring(q) else ""
+        val sb = StringBuilder()
+        for (ch in head) {
+            if (ch.code > 127 || ch == ' ') {
+                for (b in ch.toString().toByteArray(Charsets.UTF_8)) sb.append('%').append("%02X".format(b.toInt() and 0xFF))
+            } else sb.append(ch)
+        }
+        return sb.toString() + tail
     }
 
     private fun guessType(url: String): String = when (UrlUtil.pathOf(url).substringAfterLast('.', "").lowercase()) {

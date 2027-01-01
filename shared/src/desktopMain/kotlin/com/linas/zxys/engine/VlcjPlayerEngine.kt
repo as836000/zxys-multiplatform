@@ -171,7 +171,10 @@ class VlcjPlayerEngine(private val profile: VlcjProfile = VlcjProfile.VOD) : Pla
         if (!url.startsWith("http", true)) return url
         val extra = HeaderProxy.extraHeaders(headers)
         val cacheVod = vod && url.substringBefore('?').lowercase().contains(".m3u8")
-        if (extra.isNotEmpty() || cacheVod) {
+        // 01-01：非 HLS 的 http 文件（mp4 等）也走本机代理：Java 网络栈手动跟重定向/补 Range/编码中文路径，
+        // libVLC 直连对这类直链常 0.3 秒被拒（防盗链/重定向/中文名）。直播 HLS 仍直连保换台速度。
+        val fileViaProxy = !url.substringBefore('?').lowercase().contains(".m3u8")
+        if (extra.isNotEmpty() || cacheVod || fileViaProxy) {
             HeaderProxy.ensureInstalled()
             HeaderProxy.wrap(url, headers, ua, ref, adFilter, cacheVod)?.let { return it }
         }

@@ -1052,7 +1052,8 @@ class PlayerController(
      */
     private fun autoLiveFallback() {
         if (liveAutoTries >= 3) {
-            showHint("这个台暂时播不了，换个台试试", 4000)
+            runCatching { engine.stop() }; buffering = false; playing = false
+            showHint("这个台暂时播不了，换个台试试", 6000)
             return
         }
         val ch = currentChannel ?: return
@@ -1064,7 +1065,7 @@ class PlayerController(
             playLive(curCh, next, force = true)
             return
         }
-        if (channels.size < 2) return
+        if (channels.size < 2) { runCatching { engine.stop() }; buffering = false; playing = false; showHint("这条线暂时播不了", 6000); return }
         liveAutoTries++
         liveTriedLineIdx.clear()
         playLive((curCh + 1) % channels.size, 0, force = true)
@@ -1115,7 +1116,7 @@ class PlayerController(
         }
         val flowing = firstFrameMs != 0L && engPlaying &&
             (now - lastPosChangeMs < 1_500L || now - lastFrameMoveMs < 1_500L)
-        buffering = !userPaused && ((firstFrameMs == 0L && currentUrl.isNotBlank()) ||
+        buffering = !userPaused && !vodDead && ((firstFrameMs == 0L && currentUrl.isNotBlank()) ||
             (!flowing && (engine.isBuffering || engine.looksStalled())))
         if (!engine.isBuffering || userPaused) lastAdvanceMs = now
         // 2026-12-27 Lin 实测起播一直转圈（时长已出、进度 00:00 不动）：引擎报了 Playing 就被当首帧、

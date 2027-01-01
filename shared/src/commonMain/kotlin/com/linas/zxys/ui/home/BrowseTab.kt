@@ -7,14 +7,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.ui.draw.clip
-import com.linas.zxys.ui.Route
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,19 +63,6 @@ fun BrowseTab() {
 
     Column(Modifier.fillMaxSize().padding(top = if (tv) 132.dp else 0.dp)) {
         if (!tv) PhoneHeader("影视")
-        // 0.4.38：影视页顶部醒目搜索入口（点进现有搜索页，输入框自动获焦；电视端同样可聚焦到达）
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = pad, vertical = if (tv) 2.dp else 8.dp)
-                .clip(RoundedCornerShape(50))
-                .then(if (tv) Modifier.zxFocusable(RoundedCornerShape(50), { app.push(Route.Search()) }, BUTTON_FOCUS_SCALE, glow = false) else Modifier.clickable { app.push(Route.Search()) })
-                .liquidGlass(RoundedCornerShape(50), GlassLevel.Regular)
-                .padding(horizontal = if (tv) 24.dp else 18.dp, vertical = if (tv) 15.dp else 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Outlined.Search, null, tint = c.text2, modifier = Modifier.size(if (tv) 24.dp else 18.dp))
-            Spacer(Modifier.width(12.dp))
-            Text("搜索片名", color = c.text2, fontSize = if (tv) 19.sp else 15.sp)
-        }
         // 0.4.33：电视上源 / 分类 / 年份三行「遥控焦点停哪个就切哪个」（约 280ms 防抖，只切最后停住的）；手机照旧点了才切
         val srcFollow = rememberFocusFollowRow()
         val catFollow = rememberFocusFollowRow()

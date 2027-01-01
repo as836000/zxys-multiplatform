@@ -224,7 +224,7 @@ object VlcjRuntime {
         }
         base += when (profile) {
             VlcjProfile.LIVE -> listOf("--network-caching=1000", "--live-caching=300", "--file-caching=300")
-            VlcjProfile.VOD -> listOf("--network-caching=5000", "--live-caching=300", "--file-caching=1000") // 0.4.25 缓存回升：1500 太薄，慢源一抖冻住转圈
+            VlcjProfile.VOD -> listOf("--network-caching=3000", "--live-caching=300", "--file-caching=1000") // 0.4.25 缓存回升：1500 太薄，慢源一抖冻住转圈
         }
         return base
     }
