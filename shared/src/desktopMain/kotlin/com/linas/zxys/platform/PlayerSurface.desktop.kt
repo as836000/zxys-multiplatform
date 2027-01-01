@@ -28,6 +28,7 @@ actual fun PlatformPlayerSurface(engine: PlayerEngine, modifier: Modifier) {
     // 0.4.9：vlcj（备用）和系统原生（Media Foundation / AVPlayer）都是把帧交给 VideoFrameSink，画法相同
     val (frames, scaleState) = when (engine) {
         is VlcjPlayerEngine -> engine.frames to engine.scaleState
+        is com.linas.zxys.engine.MpvDesktopEngine -> engine.frames to engine.scaleState
         is com.linas.zxys.engine.DesktopNativePlayerEngine -> engine.frames to engine.scaleState
         else -> {
             Box(modifier.background(Color.Black))

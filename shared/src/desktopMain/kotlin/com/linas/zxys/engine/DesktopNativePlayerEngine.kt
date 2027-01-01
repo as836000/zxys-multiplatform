@@ -202,7 +202,7 @@ class DesktopNativePlayerEngine(private val live: Boolean) : PlayerEngine, Watch
         handle = h
         current = req
         runCatching { val b = ByteArray(256); info = ZxNative.str(b, l.zx_info(h, b, b.size)) }
-        l.zx_volume(h, VlcjPlayerEngine.volume.toDouble().coerceIn(0.0, 1.0))
+        l.zx_volume(h, (if (System.getProperty("os.name").lowercase().contains("win")) MpvDesktopEngine.volume else VlcjPlayerEngine.volume).toDouble().coerceIn(0.0, 1.0))
         current = req
         current?.let { if (it.speed != 1f) l.zx_rate(h, it.speed.toDouble()) }
         val audioOnly = req.audioOnly
@@ -281,7 +281,7 @@ class DesktopNativePlayerEngine(private val live: Boolean) : PlayerEngine, Watch
 
     private fun applyRate(speed: Float) { handle?.let { lib?.zx_rate(it, speed.toDouble().coerceIn(0.25, 4.0)) } }
 
-    fun applyVolume() { handle?.let { lib?.zx_volume(it, VlcjPlayerEngine.volume.toDouble().coerceIn(0.0, 1.0)) } }
+    fun applyVolume() { handle?.let { lib?.zx_volume(it, (if (System.getProperty("os.name").lowercase().contains("win")) MpvDesktopEngine.volume else VlcjPlayerEngine.volume).toDouble().coerceIn(0.0, 1.0)) } }
 
     override fun play() { userPausedFlag = false; handle?.let { lib?.zx_play(it) } }
     override fun pause() {

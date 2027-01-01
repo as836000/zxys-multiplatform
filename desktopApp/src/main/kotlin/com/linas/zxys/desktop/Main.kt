@@ -261,24 +261,25 @@ private suspend fun smokePlay(log: (String) -> Unit) {
     )
     vodUrl?.let { log("VOD url host=${it.substringAfter("://").substringBefore('/')} ext=${it.substringBefore('?').substringAfterLast('.')}") }
     for ((tag, url, isVod) in targets) {
-        val eng = com.linas.zxys.engine.VlcjPlayerEngine(if (isVod) com.linas.zxys.engine.VlcjProfile.VOD else com.linas.zxys.engine.VlcjProfile.LIVE)
+        val eng = if (System.getProperty("os.name").lowercase().contains("win")) com.linas.zxys.engine.MpvDesktopEngine(if (isVod) com.linas.zxys.engine.VlcjProfile.VOD else com.linas.zxys.engine.VlcjProfile.LIVE) else com.linas.zxys.engine.VlcjPlayerEngine(if (isVod) com.linas.zxys.engine.VlcjProfile.VOD else com.linas.zxys.engine.VlcjProfile.LIVE)
+        val engFrames = when (eng) { is com.linas.zxys.engine.MpvDesktopEngine -> eng.frames; is com.linas.zxys.engine.VlcjPlayerEngine -> eng.frames; else -> error("engine") }
         eng.play(com.linas.zxys.platform.PlayRequest(url = url, vod = isVod, adFilter = tag == "vod"))
         var bufAfter = 0; var ticks = 0; var firstAt = -1
         for (i in 0 until 40) {
             kotlinx.coroutines.delay(500)
-            if (firstAt < 0 && eng.hasStarted && eng.frames.frameCount > 0) firstAt = i
+            if (firstAt < 0 && eng.hasStarted && engFrames.frameCount > 0) firstAt = i
             if (firstAt >= 0) { ticks++; if (eng.isBuffering) bufAfter++ }
-            if (i % 6 == 0) log("PLAY[$tag] t=${i / 2}s state=${eng.state.value} pos=${eng.positionMs} frames=${eng.frames.frameCount} isBuffering=${eng.isBuffering} img=${eng.frames.image?.width}x${eng.frames.image?.height} sar=${eng.frames.sampleAspect} vis=${eng.frames.visibleW}x${eng.frames.visibleH} aspect=${eng.frames.displayAspect}")
+            if (i % 6 == 0) log("PLAY[$tag] t=${i / 2}s state=${eng.state.value} pos=${eng.positionMs} frames=${engFrames.frameCount} isBuffering=${eng.isBuffering} img=${engFrames.image?.width}x${engFrames.image?.height} sar=${engFrames.sampleAspect} vis=${engFrames.visibleW}x${engFrames.visibleH} aspect=${engFrames.displayAspect}")
         }
-        log("PLAY_RESULT[$tag] firstFrameAt=${if (firstAt < 0) "none" else "${firstAt / 2}s"} frames=${eng.frames.frameCount} bufferingAfterFirstFrame=$bufAfter/$ticks")
-        log("AUDIO[$tag] ${eng.audioDiag()}")
+        log("PLAY_RESULT[$tag] firstFrameAt=${if (firstAt < 0) "none" else "${firstAt / 2}s"} frames=${engFrames.frameCount} bufferingAfterFirstFrame=$bufAfter/$ticks")
+        log("AUDIO[$tag] ${when (eng) { is com.linas.zxys.engine.MpvDesktopEngine -> eng.audioDiag(); is com.linas.zxys.engine.VlcjPlayerEngine -> eng.audioDiag(); else -> "" }}")
         if (firstAt >= 0) {
             // 换集 / 起播重试走的就是这条路（stopCurrent → 新播放器）
-            val reopened = eng.reopenAtCurrent(true)
+            val reopened = when (eng) { is com.linas.zxys.engine.MpvDesktopEngine -> eng.reopenAtCurrent(true); is com.linas.zxys.engine.VlcjPlayerEngine -> eng.reopenAtCurrent(true); else -> false }
             kotlinx.coroutines.delay(6000)
-            log("AUDIO_AFTER_REOPEN[$tag] reopened=$reopened state=${eng.state.value} ${eng.audioDiag()}")
+            log("AUDIO_AFTER_REOPEN[$tag] reopened=$reopened state=${eng.state.value}")
         }
-        eng.frames.image?.let { img ->
+        engFrames.image?.let { img ->
             runCatching {
                 val out = java.io.File(smokeFile!!.parentFile, "frame-$tag.png")
                 val data = org.jetbrains.skia.Image.makeFromBitmap(img.asSkiaBitmap()).encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)
@@ -330,7 +331,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFit(im: android
 private fun RenderSmoke(window: androidx.compose.ui.awt.ComposeWindow, log: (String) -> Unit, exit: () -> Unit) {
     val tag = System.getenv("ZXYS_SMOKE_RENDER_TAG") ?: "default"
     val dir = smokeFile!!.parentFile
-    val eng = androidx.compose.runtime.remember { com.linas.zxys.engine.VlcjPlayerEngine(com.linas.zxys.engine.VlcjProfile.LIVE) }
+    val eng = androidx.compose.runtime.remember { if (System.getProperty("os.name").lowercase().contains("win")) com.linas.zxys.engine.MpvDesktopEngine(com.linas.zxys.engine.VlcjProfile.LIVE) else com.linas.zxys.engine.VlcjPlayerEngine(com.linas.zxys.engine.VlcjProfile.LIVE) }
     val pattern = androidx.compose.runtime.remember { makePattern() }
     var showPattern by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
     if (showPattern) {
@@ -379,15 +380,15 @@ private fun RenderSmoke(window: androidx.compose.ui.awt.ComposeWindow, log: (Str
         var cpu0 = -1L; var t0 = 0L; var f0 = 0; var d0 = 0L
         for (i in 1..12) {
             kotlinx.coroutines.delay(2000)
-            val f = eng.frames.frameCount; val d = com.linas.zxys.platform.SurfaceStats.draws; val nn = com.linas.zxys.platform.SurfaceStats.drawNanos
+            val f = when (eng) { is com.linas.zxys.engine.MpvDesktopEngine -> eng.frames.frameCount; is com.linas.zxys.engine.VlcjPlayerEngine -> eng.frames.frameCount; else -> 0 }; val d = com.linas.zxys.platform.SurfaceStats.draws; val nn = com.linas.zxys.platform.SurfaceStats.drawNanos
             val c = cpuMs(); val t = System.nanoTime()
             if (cpu0 < 0 && f > 30) { cpu0 = c; t0 = t; f0 = f; d0 = d }
             log("RENDER t=${i * 2}s frames+${f - lastF} draws+${d - lastD} drawMs/avg=${if (d > lastD) "%.2f".format((nn - lastN) / 1e6 / (d - lastD)) else "-"} " +
-                "img=${eng.frames.image?.width}x${eng.frames.image?.height} canvas=${window.contentPane.width}x${window.contentPane.height} cpu=${"%.2f".format((c - lastC) / ((t - lastT) / 1e6))}cores")
+                "img=${when (eng) { is com.linas.zxys.engine.MpvDesktopEngine -> eng.frames.image?.width; is com.linas.zxys.engine.VlcjPlayerEngine -> eng.frames.image?.width; else -> null }}x${when (eng) { is com.linas.zxys.engine.MpvDesktopEngine -> eng.frames.image?.height; is com.linas.zxys.engine.VlcjPlayerEngine -> eng.frames.image?.height; else -> null }} canvas=${window.contentPane.width}x${window.contentPane.height} cpu=${"%.2f".format((c - lastC) / ((t - lastT) / 1e6))}cores")
             lastF = f; lastD = d; lastN = nn; lastC = c; lastT = t
         }
         val c1 = cpuMs(); val t1 = System.nanoTime()
-        val f1 = eng.frames.frameCount; val d1 = com.linas.zxys.platform.SurfaceStats.draws
+        val f1 = when (eng) { is com.linas.zxys.engine.MpvDesktopEngine -> eng.frames.frameCount; is com.linas.zxys.engine.VlcjPlayerEngine -> eng.frames.frameCount; else -> 0 }; val d1 = com.linas.zxys.platform.SurfaceStats.draws
         log("RENDER_RESULT api=$api0 steady: videoFrames=${f1 - f0} drawn=${d1 - d0} drawnPct=${if (f1 > f0) (d1 - d0) * 100 / (f1 - f0) else -1}% " +
             "cpu=${if (cpu0 >= 0) "%.2f".format((c1 - cpu0) / ((t1 - t0) / 1e6)) else "?"}cores of ${Runtime.getRuntime().availableProcessors()}")
         runCatching {

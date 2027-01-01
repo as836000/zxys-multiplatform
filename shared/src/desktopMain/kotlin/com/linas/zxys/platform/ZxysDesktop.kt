@@ -13,7 +13,12 @@ object ZxysDesktop {
         // 0.4.4：Windows 滚轮每格 56 → 120（用户：滑动速度慢）；Mac 触控板 / 鼠标保持原手感
         if (!System.getProperty("os.name").lowercase().contains("mac")) com.linas.zxys.ui.kit.ScrollTuning.wheelStepDp = 120f
         else com.linas.zxys.ui.kit.ScrollTuning.wheelStepDp = 56f
-        PlayerEngines.factory = { live -> VlcjPlayerEngine(if (live) VlcjProfile.LIVE else VlcjProfile.VOD) }
+        val isWin = System.getProperty("os.name").lowercase().contains("win")
+        // 01-01：Windows 备用内核换 MPV（libmpv），删 VLC；Mac 本轮维持 VLC
+        PlayerEngines.factory = { live ->
+            if (isWin) com.linas.zxys.engine.MpvDesktopEngine(if (live) VlcjProfile.LIVE else VlcjProfile.VOD)
+            else VlcjPlayerEngine(if (live) VlcjProfile.LIVE else VlcjProfile.VOD)
+        }
         // 0.4.9：背景图按窗口像素预先烤好（CPU 渲染时每帧不再整窗缩放）
         // 0.4.9：系统原生内核（zxnative：Windows Media Foundation / macOS AVPlayer）；组件缺失 / 加载失败就只有 vlcj
         if (System.getenv("ZXYS_NO_NATIVE") != "1" && com.linas.zxys.engine.ZxNative.get() != null) {
@@ -29,7 +34,7 @@ object ZxysDesktop {
             // 2027-01-01：Mac 也默认备用先播（旧 Mac 版视频全走 MPV，没有 AVPlayer 先播再换的逻辑；以前每次都先弹「已换内核」）。
             NativePlayers.defaultKernel = PlayerKernel.Backup
         }
-        NativePlayers.backupName = "VLC"
+        NativePlayers.backupName = if (isWin) "MPV" else "VLC"
         // 0.4.11：下集预载 / 段落磁盘缓存（本机代理里）
         com.linas.zxys.data.MediaPrefetch.impl = { r -> com.linas.zxys.engine.SegmentPrefetcher.prefetchNext(r) }
         com.linas.zxys.data.MediaPrefetch.clear = { com.linas.zxys.engine.SegmentDiskCache.clear() }
@@ -59,10 +64,12 @@ object ZxysDesktop {
                 f.absolutePath
             }.getOrNull()
         }
-        DeviceControls.getVolume = { VlcjPlayerEngine.volume }
+        DeviceControls.getVolume = { if (isWin) com.linas.zxys.engine.MpvDesktopEngine.volume else VlcjPlayerEngine.volume }
         DeviceControls.setVolume = { v ->
             VlcjPlayerEngine.volume = v.coerceIn(0f, 1f)
+            com.linas.zxys.engine.MpvDesktopEngine.volume = v.coerceIn(0f, 1f)
             VlcjPlayerEngine.current?.applyVolume()
+            com.linas.zxys.engine.MpvDesktopEngine.current?.applyVolume()
             com.linas.zxys.engine.DesktopNativePlayerEngine.current_?.applyVolume()
         }
     }

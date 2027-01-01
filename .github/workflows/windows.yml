@@ -8,9 +8,6 @@ on:
       version:
         description: "文件名里的版本号"
         default: "0.4.37"
-      vlc_version:
-        description: "随包带的 VLC 版本（3.0.x）"
-        default: "3.0.24"
       diag_tag:
         description: "顺带诊断的旧绿色版 Release tag（留空跳过）"
         default: "v0.4.2"
@@ -33,16 +30,20 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: 带上 libVLC（官方 win64 zip → desktopApp/resources/windows/vlc，裁剪同旧表）
-        shell: bash
-        env:
-          VLC_VER: ${{ inputs.vlc_version || '3.0.24' }}
+      - name: 带上 libmpv（shinchiro mpv-dev-x86_64 普通版，非 -v3- AVX2 版 → desktopApp/resources/windows/mpv）
+        shell: pwsh
         run: |
-          set -e
-          curl -fL --retry 3 --retry-all-errors -o vlc.zip "https://download.videolan.org/pub/videolan/vlc/$VLC_VER/win64/vlc-$VLC_VER-win64.zip"
-          7z x -y -ovlcx vlc.zip > /dev/null
-          bash scripts/vlc-win-trim.sh "$(ls -d vlcx/vlc-*/ | head -1)" desktopApp/resources/windows/vlc
-          ls desktopApp/resources/windows/vlc
+          $feed = [xml](Invoke-WebRequest -UseBasicParsing 'https://sourceforge.net/projects/mpv-player-windows/rss?path=/libmpv').Content
+          $item = $feed.rss.channel.item | Where-Object { $_.link -match 'mpv-dev-x86_64-2[^/]*\.7z/download$' } | Select-Object -First 1
+          if (-not $item) { throw 'SourceForge feed 里没有 mpv-dev-x86_64' }
+          Write-Host "libmpv: $($item.link)"
+          Invoke-WebRequest -UseBasicParsing $item.link -OutFile mpv-dev.7z
+          7z x -y -ompvx mpv-dev.7z > $null
+          $dll = Get-ChildItem -Path mpvx -Filter 'libmpv-2.dll' -Recurse | Select-Object -First 1
+          if (-not $dll) { throw 'mpv-dev 包里没有 libmpv-2.dll' }
+          New-Item -ItemType Directory -Force -Path desktopApp/resources/windows/mpv | Out-Null
+          Copy-Item $dll.FullName desktopApp/resources/windows/mpv/libmpv-2.dll
+          Get-ChildItem desktopApp/resources/windows/mpv | Format-Table Name, Length
 
       - name: 0.4.9 编译系统原生播放组件 zxnative.dll（MSVC，Media Foundation IMFMediaEngine；失败只是少了原生内核，自动全用 VLC）
         id: zxnative
@@ -83,18 +84,10 @@ jobs:
         run: |
           $app = "desktopApp/build/compose/binaries/main-release/app/ZXYS"
           Get-ChildItem $app | Format-Table Name, Length
-          foreach ($f in @("ZXYS.exe", "runtime/lib/modules", "runtime/bin/server/jvm.dll", "app/ZXYS.cfg", "app/resources/vlc/libvlc.dll", "app/resources/vlc/plugins/video_output/libvmem_plugin.dll", "app/resources/python/python.exe", "app/resources/py/runner.py", "app/resources/py/spider_host.py")) {
+          foreach ($f in @("ZXYS.exe", "runtime/lib/modules", "runtime/bin/server/jvm.dll", "app/ZXYS.cfg", "app/resources/mpv/libmpv-2.dll", "app/resources/python/python.exe", "app/resources/py/runner.py", "app/resources/py/spider_host.py")) {
             if (-not (Test-Path "$app/$f")) { Write-Error "缺 $f"; exit 1 } else { Write-Host "ok $f" }
           }
-          # 0.4.6：音频链路必须在（音频输出 mmdevice/directsound、解码 avcodec、TS/HLS 解复用、采样格式转换）
-          $pl = "$app/app/resources/vlc/plugins"
-          foreach ($f in @("audio_output/libmmdevice_plugin.dll", "audio_output/libdirectsound_plugin.dll", "codec/libavcodec_plugin.dll", "demux/libts_plugin.dll", "demux/libadaptive_plugin.dll", "audio_filter/libaudio_format_plugin.dll", "audio_filter/libnormvol_plugin.dll", "video_filter/libsharpen_plugin.dll")) {
-            if (-not (Test-Path "$pl/$f")) { Write-Error "缺音频相关插件 $f"; exit 1 } else { Write-Host "ok $f" }
-          }
-          Write-Host "audio_output:"; Get-ChildItem "$pl/audio_output" | ForEach-Object { Write-Host "  $($_.Name)" }
-          Write-Host "audio_filter:"; Get-ChildItem "$pl/audio_filter" | ForEach-Object { Write-Host "  $($_.Name)" }
-          Write-Host "audio_mixer:"; Get-ChildItem "$pl/audio_mixer" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.Name)" }
-          Write-Host ("zxnative.dll（系统原生内核）: " + $(if (Test-Path "$app/app/resources/zxnative/zxnative.dll") { "ok" } else { "MISSING（只有 VLC 内核）" }))
+          Write-Host ("zxnative.dll（系统原生内核）: " + $(if (Test-Path "$app/app/resources/zxnative/zxnative.dll") { "ok" } else { "MISSING（只有 MPV 内核）" }))
           Get-Content "$app/app/ZXYS.cfg" | Select-Object -First 20
           if (Test-Path "$app/runtime/bin/java.exe") { & "$app/runtime/bin/java.exe" -version } else { Write-Host "runtime 里没有 java.exe（jlink strip-native-commands），以下用 ZXYS.exe 冒烟" }
 
@@ -197,7 +190,7 @@ jobs:
           Remove-Item Env:SKIKO_RENDER_API -ErrorAction SilentlyContinue
           $env:ZXYS_SMOKE_SCROLL = ""; $env:ZXYS_PERF = ""
 
-      - name: 0.4.9 系统原生内核冒烟（只报告）：Media Foundation 直接播 HLS / MP4，再用双内核看是否自动换 VLC
+      - name: 0.4.9 系统原生内核冒烟（只报告）：Media Foundation 直接播 HLS / MP4，再用双内核看是否自动换 MPV
         shell: pwsh
         continue-on-error: true
         run: |
@@ -216,7 +209,7 @@ jobs:
           Get-ChildItem "C:\zs\ascii\ZXYS" -Filter "hs_err*" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "HS_ERR $($_.FullName)"; Get-Content $_.FullName | Select-Object -First 40 }
           $env:ZXYS_SMOKE_NATIVE = ""
 
-      - name: 冒烟（0.4.5/0.4.6，只报告）：真导入直播台单 + 采集接口，用包里的 VLC 播 20 秒，存画面；记音频（音轨/静音/音量/解码块数，重开后是否仍不静音）
+      - name: 冒烟（0.4.5/0.4.6，只报告）：真导入直播台单 + 采集接口，用包里的 MPV 播 20 秒，存画面；记音频（音轨/静音/音量/解码块数，重开后是否仍不静音）
         shell: pwsh
         continue-on-error: true
         run: |
@@ -282,13 +275,13 @@ jobs:
           画面渲染：0.4.9 起默认用显卡（OpenGL），显卡起不来会自动退到 Direct3D / 软件渲染。
           0.4.7～0.4.8 默认的软件渲染让 CPU 每帧重画整个窗口，首页会很卡；只有显卡驱动有问题（黑屏 / 花屏）时
           才双击「ZXYS-软件渲染.bat」；想强制用 Direct3D：双击「ZXYS-硬件加速.bat」。
-          播放内核：默认「系统原生」（Windows 自带的 Media Foundation），播不了会自动换 VLC；播放页「内核」和设置里都能改。
+          播放内核：默认「系统原生」（Windows 自带的 Media Foundation），播不了会自动换 MPV；播放页「内核」和设置里都能改。
           解压后整个文件夹一起放（ZXYS.exe 依赖同目录的 app\ 和 runtime\），可以给 ZXYS.exe 建桌面快捷方式。
           请解压到只含英文、数字的路径（如 D:\ZXYS）。路径里有中文等字符、而 Windows 的「非 Unicode 程序的语言」不是中文时，
           Java 会报 “Failed setting boot class path” 打不开。msi 安装包装在 %LOCALAPPDATA%\ZXYS，没有这个问题。
           也可以用 msi 安装包（装到当前用户，不需要管理员，自动建开始菜单和桌面快捷方式）。
 
-          自带 Java 17 运行时（runtime\）和 VLC 播放组件（app\resources\vlc\），不用另外安装。
+          自带 Java 17 运行时（runtime\）和 MPV 播放组件（app\resources\mpv\），不用另外安装。
           数据目录：%APPDATA%\ZXYS\files（导入的源、收藏、断点都在这里，和旧版通用）。
           "@
           [IO.File]::WriteAllText("$PWD/pkg/$name/说明.txt", ($txt -replace "(?m)^          ", "" -replace "`r?`n", "`r`n"), (New-Object Text.UTF8Encoding $true))
