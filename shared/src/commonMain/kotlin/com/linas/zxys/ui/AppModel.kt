@@ -316,8 +316,8 @@ class AppModel(val isTv: Boolean, val scope: CoroutineScope, val toaster: Toaste
         else com.linas.zxys.platform.PlayerKernel.of(k)
     })
         private set
-    /** 画质增强（高质量缩放+锐化，默认关；引擎起播时读 VideoEnhance.enabled）。 */
-    var videoEnhance by mutableStateOf(prefsObj().optBoolean("videoEnhance", false))
+    /** 画质增强（高质量缩放+锐化；0.4.38 起默认开，开关在播放页菜单；引擎起播时读 VideoEnhance.enabled）。 */
+    var videoEnhance by mutableStateOf(prefsObj().optBoolean("videoEnhance", true))
         private set
     /** 音量均衡（响压低小拉高，默认开；引擎起播时读 AudioNormalize.enabled）。 */
     var audioNormalize by mutableStateOf(prefsObj().optBoolean("audioNormalize", true))

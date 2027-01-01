@@ -49,6 +49,7 @@ import com.linas.zxys.data.VodSource
 import com.linas.zxys.theme.ZxTheme
 import com.linas.zxys.ui.LocalApp
 import com.linas.zxys.ui.Route
+import com.linas.zxys.ui.home.AggToggle
 import com.linas.zxys.ui.kit.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -223,6 +224,9 @@ fun SearchScreen(route: Route.Search) {
                 onChange = { query = it; if (searched) { stopSearch(); searched = false } },
                 onSubmit = { submit() },
                 onClickWhenKeypad = { query = ""; searched = false; stopSearch() }, onHideKeyboard = { hideKeyboard() })
+            // 0.4.38：聚合开关从影视页顶栏挪进搜索页（同一份 agg_search.json 存档，搜之前在这里切）
+            Spacer(Modifier.width(if (tv) 20.dp else 10.dp))
+            AggToggle()
             if (!keypad) {
                 Spacer(Modifier.width(if (tv) 20.dp else 10.dp))
                 ZxButton("搜索", Icons.Outlined.Search, primary = true, onClick = { submit() })

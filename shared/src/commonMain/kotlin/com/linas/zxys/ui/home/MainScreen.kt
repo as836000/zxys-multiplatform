@@ -121,9 +121,8 @@ private fun TvShell() {
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Lin 2026-12-18：影视页搜索位换聚合开关（主页等其它页搜索保留）
-                if (app.tab == HomeTab.Vod) AggToggle()
-                else IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
+                // 0.4.38：影视页顶栏恢复搜索入口（聚合开关已挪进搜索页内，同一份存档）
+                IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
                 IconCircle(Icons.Outlined.Cast, { app.openCast() })
                 IconCircle(Icons.Outlined.Settings, { app.push(Route.Settings) })
             }
@@ -193,7 +192,7 @@ private fun PhoneBottomBar(modifier: Modifier, onMeasured: (Dp) -> Unit = {}) {
 }
 
 /**
- * 聚合搜索开关（影视页顶栏，替掉搜索位）：开 = 点片聚合搜全源，关 = 只搜当前源。
+ * 聚合搜索开关（0.4.38 起放在搜索页顶栏，进搜索后搜之前切）：开 = 点片聚合搜全源，关 = 只搜当前源。
  * 状态存 agg_search.json（默认开），与设置里的聚合开关同一份；遥控/触控都能切，
  * 开 = 紫蓝底白字带 ✓，关 = 玻璃底，一眼能看清。
  */
@@ -208,16 +207,15 @@ fun AggToggle() {
     )
 }
 
-/** 手机顶部：标题（主页不显示「壳」和图标）+ 搜索（影视页换聚合开关）+ 投屏。 */
+/** 手机顶部：标题（主页不显示「壳」和图标）+ 搜索 + 投屏。 */
 @Composable
-fun PhoneHeader(title: String? = null, aggToggle: Boolean = false) {
+fun PhoneHeader(title: String? = null) {
     val app = LocalApp.current
     val c = ZxTheme.colors
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (title != null) Text(title, color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.weight(1f))
-        if (aggToggle) AggToggle()
-        else IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
+        IconCircle(Icons.Outlined.Search, { app.push(Route.Search()) })
         Spacer(Modifier.width(12.dp))
         Box(Modifier.border(1.dp, c.accent.copy(alpha = 0.0f), RoundedCornerShape(50))) {
             IconCircle(Icons.Outlined.Cast, { app.openCast() })

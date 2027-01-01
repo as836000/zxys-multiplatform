@@ -19,7 +19,6 @@ import com.linas.zxys.music.MusicCrypto
 import com.linas.zxys.music.MusicKind
 import com.linas.zxys.music.MusicStore
 import com.linas.zxys.music.MusicTrack
-import com.linas.zxys.platform.AppInfo
 import com.linas.zxys.ui.library.LazyPlay
 import com.linas.zxys.ui.library.validate
 import kotlinx.serialization.json.JsonArray
@@ -40,12 +39,6 @@ import kotlin.test.assertTrue
  */
 class Release0437Test {
     private fun newStores() = Stores(("/t/" + randomId()).toPath(), FakeFileSystem())
-
-    @Test
-    fun version() {
-        assertEquals("0.4.37", AppInfo.VERSION_NAME)
-        assertEquals(50, AppInfo.VERSION_CODE)
-    }
 
     @Test
     fun kindsFollowOldCloudKindPlusPikPak() {

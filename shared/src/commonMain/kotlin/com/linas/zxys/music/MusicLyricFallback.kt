@@ -290,7 +290,7 @@ object MusicLyricFallback {
         if (remaining() > 1_500) {
             val url = "https://lrclib.net/api/get?artist_name=" + LibUrl.encodeSegment(track.artist) +
                 "&track_name=" + LibUrl.encodeSegment(track.title)
-            val text = getText(url, mapOf("User-Agent" to "ZXYS/0.4.37 (music lyric fallback)"), step())
+            val text = getText(url, mapOf("User-Agent" to "ZXYS/0.4.38 (music lyric fallback)"), step())
             val root = text?.let { parseJsonOrNull(it.trim()) } as? JsonObject
             if (root != null) {
                 val cand = Candidate(

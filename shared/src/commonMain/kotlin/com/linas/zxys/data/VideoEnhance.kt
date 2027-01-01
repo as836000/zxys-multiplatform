@@ -9,5 +9,5 @@ import kotlin.concurrent.Volatile
  * 默认关（盒子性能敏感），设置 → 播放 里开；下次起播生效。开关状态存 ui_prefs.json（AppModel 读写）。
  */
 object VideoEnhance {
-    @Volatile var enabled: Boolean = false
+    @Volatile var enabled: Boolean = true
 }

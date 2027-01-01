@@ -287,6 +287,10 @@ class Stores(
     fun loadAggSearch(): Boolean = readArray("agg_search.json").optBoolean(0, true)
     fun saveAggSearch(on: Boolean) = writeArray("agg_search.json", JsonArray(listOf(JsonPrimitive(on))))
 
+    // ---- 0.4.38 音乐页喜欢：曲目 url 列表（music_likes.json），只在音乐页红心上用 ----
+    fun loadMusicLikes(): List<String> = readArray("music_likes.json").stringList()
+    fun saveMusicLikes(list: List<String>) = writeArray("music_likes.json", JsonArray(list.map { JsonPrimitive(it) }))
+
     // ---- 壁纸：12.16 起只留 "ocean"，旧 id 迁成 ocean 并写回 ----
     fun loadWallpaper(): String {
         val stored = readArray("wallpaper.json").optString(0, "").ifBlank { return "ocean" }

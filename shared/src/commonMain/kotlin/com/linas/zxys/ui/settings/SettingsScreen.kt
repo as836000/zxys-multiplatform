@@ -90,54 +90,6 @@ fun SettingsScreen(standalone: Boolean) {
         Group("多端同步") {
             SyncSettings()
         }
-        // 播放内核：默认先播哪个由平台定（Windows / 安卓 0.4.28 起默认备用，Mac / iOS 默认系统原生；用户选过以存档为准），播不了自动换另一个
-        Group("播放") {
-            if (com.linas.zxys.platform.NativePlayers.factory != null) {
-                SettingRow(
-                    "播放内核",
-                    "默认先播「${app.playerKernel.label}」；播不了会自动换另一个内核（系统原生 ${com.linas.zxys.platform.nativePlayerName()} / 备用 ${com.linas.zxys.platform.backupPlayerName()}）",
-                    app.playerKernel.label,
-                ) {
-                    val next = if (app.playerKernel == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.PlayerKernel.Backup else com.linas.zxys.platform.PlayerKernel.Native
-                    app.changePlayerKernel(next)
-                    app.toast("默认播放内核：${next.label}")
-                }
-            } else {
-                // 本机只有备用内核（系统原生用不了或本平台没注入）：只说一句原因，不放假开关
-                SettingRow(
-                    "播放内核",
-                    com.linas.zxys.platform.NativePlayers.unavailableReason ?: "本机只有备用内核",
-                    com.linas.zxys.platform.backupPlayerName(), onClick = null,
-                )
-            }
-            // 画质增强：高质量缩放+轻锐化（MPV/VLC 内核生效；ExoPlayer/AVPlayer 直出画面无滤镜管线）。
-            // 默认关，盒子性能敏感；开了下次起播生效，卡就关掉。
-            // 音量均衡：默认开（采集/直播音量忽大忽小）；VLC/MPV 滤镜 + 安卓 Exo 系统均衡，AVPlayer/桌面原生不生效。
-            SettingRow(
-                "音量均衡",
-                "响的压低、小的拉高，点播直播都管；备用内核和安卓系统原生内核生效，AVPlayer 与桌面系统原生不生效（切备用内核）",
-                if (app.audioNormalize) "已开" else "已关", toggle = app.audioNormalize,
-            ) {
-                app.changeAudioNormalize(!app.audioNormalize)
-                app.toast(if (app.audioNormalize) "音量均衡已开，下次起播生效" else "音量均衡已关")
-            }
-            SettingRow(
-                "去广告",
-                "按导入配置的广告域名名单拦，插播段只删证据明确的短段；播出问题就关掉",
-                if (app.adFilterOn) "已开" else "已关", toggle = app.adFilterOn,
-            ) {
-                app.changeAdFilter(!app.adFilterOn)
-                app.toast(if (app.adFilterOn) "去广告已开，下次起播生效" else "去广告已关")
-            }
-            SettingRow(
-                "画质增强（超分/锐化）",
-                "低清片放大更锐：MPV 高质量缩放、VLC 锐化滤镜；系统原生内核不生效。费性能，盒子卡就关",
-                if (app.videoEnhance) "已开" else "已关", toggle = app.videoEnhance,
-            ) {
-                app.changeVideoEnhance(!app.videoEnhance)
-                app.toast(if (app.videoEnhance) "画质增强已开，下次起播生效" else "画质增强已关")
-            }
-        }
         // 0.4.18：解析接口区藏起来不显示（Lin 定）；解析功能保留，默认线路照常工作
         Group("投屏与电视") {
             CastSettings()
@@ -148,7 +100,7 @@ fun SettingsScreen(standalone: Boolean) {
                 Text("  在线影视 · 统一版", color = c.text2, fontSize = if (tv) 20.sp else 14.sp)
             }
             InfoLine("版本", "${AppInfo.VERSION_NAME}（${AppInfo.VERSION_CODE}）")
-            InfoLine("本版标记", "12-31：分类闪退修复2")
+            InfoLine("本版标记", "1-01：音乐页定版＋播放设置移走＋影视搜索入口")
             // 0.4.11：检查更新（安卓下载后系统安装器覆盖装；iOS / 电脑打开下载页）
             SettingRow(
                 "检查更新",

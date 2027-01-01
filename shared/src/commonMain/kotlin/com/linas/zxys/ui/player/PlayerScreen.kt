@@ -317,7 +317,7 @@ fun PlayerScreen(args: PlayerArgs, previewEngine: com.linas.zxys.platform.Player
                     }
                     Panel.Speed -> ListPanel("倍速", "", RATES.map { formatSpeed(it) }, RATES.indexOf(ctl.speed), tv) { i -> ctl.changeSpeed(RATES[i]); closePanel() }
                     Panel.Scale -> ListPanel("画面", "", VideoScale.entries.map { it.label }, ctl.scale.ordinal, tv) { i -> ctl.changeScale(VideoScale.entries[i]); closePanel() }
-                    Panel.Kernel -> ListPanel("播放内核", "首选内核播不了会自动换另一个；默认内核在「设置」里改", com.linas.zxys.platform.PlayerKernel.entries.map {
+                    Panel.Kernel -> ListPanel("播放内核", "首选内核播不了会自动换另一个内核", com.linas.zxys.platform.PlayerKernel.entries.map {
                         it.label + "（" + (if (it == com.linas.zxys.platform.PlayerKernel.Native) com.linas.zxys.platform.nativePlayerName() else com.linas.zxys.platform.backupPlayerName()) + "）"
                     }, ctl.kernel.ordinal, tv) { i ->
                         ctl.changeKernel(com.linas.zxys.platform.PlayerKernel.entries[i]); closePanel()
@@ -783,6 +783,11 @@ private fun MorePanel(ctl: PlayerController, tv: Boolean, onPanel: (Panel) -> Un
         items += Triple("字幕/音轨", subtitlePillValue(ctl)) { onPanel(Panel.Subtitles) }
     }
     items += Triple("画面", ctl.scale.label) { onPanel(Panel.Scale) }
+    // 0.4.38：画质增强从设置页搬来播放页菜单（同一存档、默认开；引擎起播时读，播中切了下次起播生效；面板不关，能看清状态）
+    items += Triple("画质增强（超分/锐化）", if (app.videoEnhance) "已开" else "已关") {
+        app.changeVideoEnhance(!app.videoEnhance)
+        app.toast(if (app.videoEnhance) "画质增强已开，下次起播生效" else "画质增强已关")
+    }
     if (ctl.hasKernels) items += Triple("播放内核", ctl.kernel.label) { onPanel(Panel.Kernel) }
     DeviceControls.toggleFullscreen?.let { toggle -> items += Triple("全屏", "F") { toggle(); onDone() } }
     PanelBox("菜单", "", tv) {
