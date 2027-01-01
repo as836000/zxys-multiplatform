@@ -32,7 +32,6 @@ enum MPVLiteEvent {
 final class MPVCoreLite {
     var handle: OpaquePointer?
     var onEvent: ((MPVLiteEvent) -> Void)?
-    private var eventTask: Task<Void, Never>?
     /// 事件循环的退出信号：销毁前必须等循环退出，否则循环正拿着
     /// handle 读事件时销毁就是 use-after-free，切台闪退就是这么来的。
     private let loopGroup = DispatchGroup()
@@ -122,46 +121,57 @@ final class MPVCoreLite {
     }
 
     /// 跳到指定秒数（绝对位置）；前后跳用 seekBy。
+    /// 2027-01-01：拖进度按关键帧跳（absolute+keyframes）。原来精确定位 + 软解（hwdec=no）要从关键帧
+    /// 一帧帧解到落点，拖一下转好几秒；按关键帧快很多，落点可能早几秒（用户同意）。
+    /// 走 commandAsync：同步 seek 在主线程等核心线程，慢源时会卡界面。
     func seekTo(_ seconds: Double) {
-        _ = command(["seek", String(seconds), "absolute"])
+        _ = commandAsync(["seek", String(seconds), "absolute+keyframes"])
     }
 
-    /// 相对跳转：正数往后、负数往前（秒）。
+    /// 相对跳转：正数往后、负数往前（秒）。mpv 默认相对跳本来就按关键帧；同样改异步。
     func seekBy(_ seconds: Double) {
-        _ = command(["seek", String(seconds)])
+        _ = commandAsync(["seek", String(seconds)])
     }
 
     func destroy() {
         guard let h = handle else { return }
         handle = nil
-        eventTask?.cancel()
-        eventTask = nil
+        stopLock.lock(); stopping = true; stopLock.unlock()
         mpv_wakeup(h)
         // 等事件循环退出再销毁：循环可能正拿着 handle 读事件，
         // 直接销毁会 use-after-free。等在后台线程，不卡主线程。
+        // 2027-01-01：原来放 Task.detached 里 group.wait()——阻塞 Swift 协作线程池（iPhone 上只有核数那么几条），
+        // 慢源断流时 terminate_destroy 要等很久；事件循环也一直占一条。换集/换内核几次池子就满了，
+        // 事件送不回主线程 → 一直转圈只能杀进程。改 GCD 全局队列（不占协作池，会自己加线程）。
         let group = loopGroup
-        Task.detached {
+        DispatchQueue.global(qos: .utility).async {
             group.wait()
             mpv_terminate_destroy(h)
         }
     }
 
+    private let stopLock = NSLock()
+    private var stopping = false
+    private var isStopping: Bool { stopLock.lock(); defer { stopLock.unlock() }; return stopping }
+
     private func startEventLoop() {
+        guard let h = handle else { return }
         loopGroup.enter()
         // 这里必须强引用 self：循环退出时才 leave，弱引用可能让
         // core 提前释放、leave 永远等不到、销毁也就永远不执行。
-        eventTask = Task.detached {
-            await self.runEventLoop()
-        }
+        // 2027-01-01：专用线程跑 mpv_wait_event(-1)，不再占 Swift 协作线程池（见 destroy）。
+        let t = Thread { [self] in self.runEventLoop(h) }
+        t.name = "zxys.mpv.events"
+        t.qualityOfService = .userInitiated
+        t.start()
     }
 
-    private func runEventLoop() async {
+    private func runEventLoop(_ h: OpaquePointer) {
         defer { loopGroup.leave() }
-        guard let h = handle else { return }
-        while !Task.isCancelled {
+        while !isStopping {
             guard let eventPtr = mpv_wait_event(h, -1.0) else { continue }
             let event = eventPtr.pointee
-            if Task.isCancelled { break }
+            if isStopping { break }
             if event.event_id == MPV_EVENT_NONE { continue }
             var lite: MPVLiteEvent?
             switch event.event_id {
@@ -190,7 +200,8 @@ final class MPVCoreLite {
                 break
             }
             if let lite {
-                await MainActor.run { [weak self] in
+                // 事件数据已拷成 Swift 值（字符串等），异步丢主线程即可，顺序不变
+                DispatchQueue.main.async { [weak self] in
                     self?.onEvent?(lite)
                 }
             }
